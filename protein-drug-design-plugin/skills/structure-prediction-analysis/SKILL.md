@@ -256,6 +256,12 @@ python3 af3_dualaxis_postprocess.py --target mc2r \
 | **OD rep 姿态必须拉回本地实体** | OD 与 AF3 结构不同，交叉核验/效能分析需双引擎姿态；所有 OD 选出的 rep cif 一律 tar 流式拉回（远端打包→本地解压，软链目标 <REMOTE_DATA_ROOT> 本机同路径落实体；主机A 走 `-p <REMOTE_PORT>`+`<DEPLOY_KEY_PATH>`，主机B 同 key 直连（真实地址见本地 handoff）），交付前 `ls -L` 验证（2026-10-15 用户规则，一次性清零 361 断链） |
 | **BW/残基编号身份校验** | 跨编号体系取残基（构建体 vs UniProt vs BW）时**必须校验氨基酸身份**：同号残基常是不同残基（实测构建体147=ILE 被 UniProt R147 误用、构建体258=GLU 被当 W258，S1 微开关整表作废教训）；正确做法 = c2u 映射候选 + `get_resname()==期望值` 双重校验，都不符返回 None（region_cache 的 c2u 是桥接权威） |
 | **CDR3 范围界定（⚠️ 用户长期规则）** | CDR3 边界必须**双法互检**：①锚定法——FR3 保守锚 YYC(A) 类起、FR4 锚 (W)G(GGG)/EGGG 类前止（VNAR 常见 YSCAQ/YYCAR 起、WGQ/WGE 前止）；②ANARCII 法——`<HOME>/anaconda3/bin/anarcii -t vnar`（transformer, v2.0.5, 本地 base env），IMGT 编号下 **CDR3 = 105–117**（含 111.x/112.x 插入码），118 起 FR4。Python API：`Anarcii(seq_type="vnar").number([seq])` 返回 dict（键 'Sequence 1'，含 numbering/score/chain_type），**方法名是 `number` 不是 `run`**；无 GPU 加 `-c/--cpu`；两法不一致以 ANARCII 为准并人工核对锚点。勿用传统 ANARCI（HMM 无鲨鱼 germline，识别不了 VNAR） |
+| **超长 CDR3 分段严审** | 骆驼 VHH 超长 CDR3（如 38aa=canonical + IMGT 111/112 插入 27aa）新颖性实质在插入段：合规审查拆 canonical(105-110+113-117) 与插入段(111/112) 三路比对（canon vs 库全段 / 插入段 vs 库全段 / 插入段 vs 库插入段）——整段比对会因 canonical 基部保守而虚高（GLP1R 74% 假象，分段后 0 出局实证） |
+| **gate 阈值同分布校准** | 跨几何/跨靶移植绝对阈必翻车：Jaccard 阈（TNFR1 0.5）对宽接触 vs 宽共识不可能达成（GLP1R 59-2 自身仅 0.07）→ 一律**同分布校准**（参照自身分布 P25）；深度阈先看参照带再设（rel_depth 0.7 初版误杀 99，ECD 顶正常带 1.07-1.69）；gate 数据缺失时注记剔除，勿用替代口径硬凑（GLP1R 11-24 三条纠偏实证） |
+| **二值读数单 seed 误判** | ipSAE/姿态"解体 vs 形成"型读数单 seed 采样噪声大：GLP1R AF3 1-seed 12 条零读数 → 5-seeds 挽回 8 条（冠军 2979 0→0.4852）——终选级读数必须多 seed（≥5）取 max 口径 |
+| **退出码 0 假成功** | 断电/换内核后 Mol-1 Fast LayerNorm CUDA 扩展失效：崩溃但**退出码 0 骗过完成 flag**——判完成必须看产出物（cif/summary 实数），退出码不作依据；修复 `LAYERNORM_TYPE=torch`（错误信息自带解法）（内核 149 实证） |
+| **实验室版 AF3 输出布局** | 非官方 fold_* 命名：目录带时间戳且"无时间戳 vs 有时间戳"字典序不可靠（按 sample 数最多取）；`*_confidences.json` glob 会双匹配 summary 版且顺序不保证；ipsae.py 解析前 open 输出文件 → 崩溃留空壳 txt，**不能用 txt 存在性跳过重算** |
+| **pkill -f 自匹配** | 远端 pkill pattern 与当前 ssh 命令行文本重合 = 会话自杀（自身命令行含该串）——改按精确 PID kill |
 | **总量验收禁令** | `find\|wc -l` 出数 ≠ 在跑 ≠ 跑完：必须执行期防线 E1 矩阵对账（应跑×实跑）+ E2 归属核验（GLP1R 邻项目 3,575 cif 误读实证） |
 | **让路无回执** | 移交无回执 = 未移交（102 卡 348 job 滞留两天实证）；状态快照（"就绪未启动"）保鲜期 ≤1 巡检周期，超时必重验 |
 
@@ -332,6 +338,9 @@ python3 af3_dualaxis_postprocess.py --target mc2r \
 - 判读档（探索性）：≥50% 达到天然肽参考 / 30-50% 接近 / <20% 远低（SHU 线性模拟地板，弱参照需注记）
 - 高/低 pair 样本 TM6 差 ~1Å、corr(pair,S1)≈0.4-0.5 普适 → 构象选择信号真实（结构层面）；不外推为功能
 - S1 复合分客观化：熵权法/CRITIC 定权 + simplex 扰动扫描（Kendall τ）+ 帕累托前沿双轨；cAMP≥12 点后切 logistic 回归
+
+- **C2 正交引擎判别力预检（锚点对照先行）**：正交引擎上线前先跑 WT/强/弱参照锚点——若真激动剂读数反而低于弱参照（GLP1R OD 59-2 med 0.692 < 43-77 0.906 判别力倒挂）→ 该引擎在该靶点降级为漂移注记（不 gate、不排序），按预案执行勿硬上
+- **提交表纪律（终选定稿）**：DEMOTE（引擎姿态未形成=零读数降推荐）/ PROMOTE（双引擎信号分歧型补位）逻辑化进脚本勿手改；零读数诚实申报留痕；跨引擎分歧型候选（一引擎冠军另一引擎深负）保留并注记——三引擎冠军互证（2979: ESM +0.107 / Mol-1 0.849 / iptm_max 0.944）是最强推荐信号；跨引擎 Spearman 弱相关第 4 实证（AF3↔ESMFold2 0.167）——绝对值引擎内比，相对信号跨引擎互证
 
 ### 8.3 禁令（对照实验血泪换来的红线）
 
