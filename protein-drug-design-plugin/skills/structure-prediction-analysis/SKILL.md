@@ -290,6 +290,18 @@ python3 af3_dualaxis_postprocess.py --target mc2r \
 - **E3 移交回执闭环**：任务让路/移交他人（或另一对话）必须收到**回执**（对方进程 pid / 任务日志首行 / 输出目录首文件，三选一）方算移交完成；无回执 = 仍归我管，每个巡检周期复检占用状态
 - **E4 状态假设保鲜期**："就绪未启动"等状态是**快照非契约**，有效期 ≤ 1 个巡检周期，超时必重验；跨对话协调的唯一可靠载体是共享账本（handoff/执行清单追加记录），用户口头转述不作完成证据
 
+- **E5 结果声称证据化（反幻觉，2026-11-30 增）**：任何"已完成/已跑/已定稿"声称必须附三件套——①产出物路径（`ls` 可验证存在）②**实际计数**（逐 job/逐条数出，禁用退出码/目录数——退出码 0 假成功实证）③**抽样数值回链**（随机抽 3 个数值回原始文件 grep 核对）。声称无证据 = 视为未完成（与 E3 回执同理）。实证：cartfish"结论未落盘"（W42 周报抓获）、"已拍板实为待拍板"状态漂移（GLP1R 11-27）
+
+### 7.1 反幻觉核查清单（AI 编造的 5 种典型形态 + 一条命令检测）
+
+| 形态 | 检测动作 | 实证 |
+|---|---|---|
+| 声称跑过但无产物 | `ls <目录>` 存在且逐 job 计数 >0（配 E1 矩阵对账） | cartfish 未落盘 |
+| 抄旧批次/旧表数字 | 引用数值当场 `grep` 回源表验证 | boltzgen 漏 v2 致 lb 低报 |
+| 把注记/估计当实测 | 每个读数必带来源文件路径；无路径数字视为编造 | — |
+| 引用不存在的目录/文件 | 引用前 `ls`；时间戳目录按 sample 数取 | GLP1R 实验室版 AF3 布局 |
+| 状态声称漂移（"已定稿"） | 声称与 CSV/handoff 实际状态 grep 核对 | GLP1R"已拍板实为待拍板" |
+
 ## 8. 交付包五道审核防线（⚠️ 2026-10-13 固化，筛选收官→人工核验前必过）
 
 实战教训链：手抄象限笔误×2 + fasta 计数把注释行算入 + 交付集漏新晋 A + 代表结构断软链 + 新晋候选漏能量。**全部防线程序化，禁止目检代替**：
@@ -301,6 +313,7 @@ python3 af3_dualaxis_postprocess.py --target mc2r \
 5. **能量层（⚠️ 2026-11-23 主口径切换：Germinal relax dG）**：能量主轴 = **Germinal FastRelax 后 interface dG**（协议见 [references/germinal-relax-protocol.md](references/germinal-relax-protocol.md)——max_iter200/constrain_to_start/lbfgs_armijo_nonmonotone/MoveMap bbχ+jump锁/ref2015 + IAM pack 双开 + calc_dSASA 显式，运行时 r387+py3.10）；**pack-only dG 已废弃（2026-11-23 用户定稿：不符合 Rosetta 正确用法——能量评估必须在弛豫结构上做，未弛豫 dG 无物理意义；实证 ρ=0.007、top20 交集 0/20，勿复活。recheck 中的 dG_pre 仅为 relax 前基线中间量，供 delta_dG/flag 判读，不作独立口径输出）**；relax 前后对照出 INTERFACE_LOST/DESTABILIZED/STABLE flag（注记级）+ WT 锚对照 + **能量主读数 = 4 观测均值**（原+3 个 N(0,0.03Å) 文本层扰动 rep；勿用 -run:seed，r387 非法；无 rep 段标 NO_REP）+ **std>2 REU = HIGH_VAR 且参与 tier 分层**（实证 35% 候选 HIGH_VAR，单次 relax 排名不可靠）；MMGBSA（Schrodinger 数值在 out.csv 第 2 行）为观察位非硬 gate；rank 全量重排；双前缀归一化 `'mc4r_'+m.split('mc4r_')[-1]` 防混入
 6. **对照链身份层（⚠️ 2026-10-20 增，8QJ2 事故）**：从参考结构取链必须**坐标核验**——在原始沉积坐标中测该链到各伙伴最小距 + 对照 RCSB entity 注释（身份=位置+注释双确认）；**禁止文件名/长度/链字母启发式**。实例：8QJ2 链 N(138aa VHH 长度) 实为 Nb35(Gs 稳定体, 坐标坐 Gα/Gβ 3.1/2.5Å)，真 pN162=链 D(SEQRES 117aa, 坐标坐口袋 2.7Å)——按长度取链导致全部 "pN162 对照" 污染一周后才被发现。同族教训：S1 残基编号身份校验（构建体 147≠BW147）；**一切"身份"假设必须核验**
 
+7. **R 层：独立重算终审（⚠️ 2026-11-30 增，硬门）**：提交表/终选名单/能量排名表/gate 定线记录四类关键产物，交付前**从原始 fasta/json/输入库全量重算**——禁读任何中间 csv/汇总表/handoff 数字；逐数值比对；**独立性要求**：审计脚本不 import 被审管线代码（重写口径）或由无先前上下文的新会话执行。审计记录（维度清单+每维结果+时间+执行者）入 handoff。**无 R 层记录 = 不得称收官、不得提交**。范本：TNFR1 audit_submit.py 7 维 ALL PASS；GLP1R 11-27 全链审核（四指标列与原始 csv 逐一数值相等）
 **交付包标准结构**：`shortlist_structures/` = `candidates.fasta`（header：ID+组名+各引擎象限(lb,iptm)+len+dG+rank+mMG+注记，**排序=实验优先级**）+ `od_rep/`+`af3_rep/`（一一对应平铺命名）+ `relaxed_pdb/`；全指标总表（档/骨架/双引擎/双能量/口袋特征）入 handoff。
 
 ## 8. GPCR 激动剂设计筛选管线 v4（⚠️ 2026-10-18 v3 对照实验校准 + 2026-11-05 Mol-1 迁移；完整版见 protein-design-workflow §7）

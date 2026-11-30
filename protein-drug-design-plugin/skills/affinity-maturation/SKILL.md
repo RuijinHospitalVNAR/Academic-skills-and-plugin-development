@@ -71,7 +71,7 @@ AI 计算作生成与筛选引擎，两者在每个 gate 上交叉验证**。
 | 9 | **级联算力经济**：零 GPU 的（liabilities 序列扫描）最先，其次 5s triage，30s/25s 只给幸存者；**跑与定线解耦**（WT σ 极窄时改池内分位定线） | C0/C0.5 |
 | 10 | 双能量口径分歧（PyRosetta vs MMGBSA ρ=-0.177）→ **秩融合，单口径排名不可信**；融合权重显式（0.5 能量+0.25 表位收敛+0.25 正交） | C4/融合 |
 | 11 | **跨引擎绝对值不可比铁律**：ipSAE/ipTM 只在同引擎同口径内比（ESMFold2 vs Mol-1 系统差 0.077 实证）；正交引擎读数一律注记级 | C2/C5 |
-| 12 | **独立终审不读中间产物**：从原始 fasta/json/库全量重算（fasta↔json 逐字节、CDR 窗 join 逐位 diff、新颖性复核、队内去重） | 阶段 D（ALL PASS） |
+| 12 | **独立终审不读中间产物**：从原始 fasta/json/库全量重算（fasta↔json 逐字节、CDR 窗 join 逐位 diff、新颖性复核、队内去重） | 阶段 D（ALL PASS） | = 交付防线 R 层硬门，见 structure-prediction-analysis §8 第 7 层）
 
 ## 4. C 阶段级联与现有技能的衔接
 
