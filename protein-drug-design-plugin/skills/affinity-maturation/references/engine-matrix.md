@@ -7,7 +7,8 @@ TNFR1 战役五引擎实证 + 历史项目（2D4D2/HCGa1/HER2 冒烟）交叉。
 | 族 | 引擎 | 约束形态 | 位点级可控 | 适用 |
 |---|---|---|---|---|
 | **固定 pose 序列设计族** | LigandMPNN / AntiBMPNN / IgGM | 固定骨架+上下文重设计 | ✅ 完全（固定/允许位集） | 主文库主力 |
-| **界面骨架微调族** | RFD4-Proteina（antibody ckpt） | annotated CIF（C_CRD 坐标钉/C_SEQ 身份锁/hotspot 锚） | ✅（注解级） | 界面重塑+新接触，突变数冲目标带 |
+| **界面骨架微调族** | RFD4-Proteina（antibody ckpt）：partial diffusion 路线 | annotated CIF（C_CRD 坐标钉/C_SEQ 身份锁/hotspot 锚） | ✅（注解级） | 界面重塑+新接触，**增亲和主通道**；可配 beam search+在环 oracle（CD7 pM 案例路线） |
+| **固定骨架序列族（RFD4 路线）** | RFD4-Proteina `inverse_folding` | 同上但骨架 bb_ca t=0 全锁 | ✅ | 只换序列零姿态漂移；奖励退化不宜配束搜索（TNFR1 B4 实用路线） |
 | **全段生成族** | AnewOmni | Chothia 整段 CDR mask | ❌ 段级（段内位点排除不支持） | 无锁位需求的 de novo；**约束体系下出局** |
 
 ## 逐引擎要点
@@ -68,7 +69,18 @@ TNFR1 战役五引擎实证 + 历史项目（2D4D2/HCGa1/HER2 冒烟）交叉。
 | 终门六条 | hotspot≥0.75(4.5Å/3of4) ∧ ptm_coi≥80 ∧ **min_ipae_coi≤1.5Å** ∧ refold rmsd≤2.5 ∧ 序列零违例(含 binder 无 Cys) ∧ **Y33 OH donor adherence=1.0** | **min_ipae 1.5Å = 界面距离级特异性硬门**（比 ipTM 更几何）；残基级氢键供体定制约束可作分子级设计 |
 | 其他 | `recycle_strategy: high/front_loaded`（前载高精度）、num_replicates 2560、`inference_backend: bioir`、save_chain_of_interest | 采样量与批次按硬件适配 |
 
-**适用判断**：高难度靶点（需 pM 级/弱表位/需定制化学约束）优先 Beam Search；常规亲和成熟（有母本+位点约束体系）inverse_folding 已够。参数模板（脱敏）见本节；同款输入仍是 annotated CIF（hotspot 注解+binder 段）。
+**适用判断（⚠️ 2026-12-03 用户纠偏后修正，源码级定案）**：
+
+RFD4 **没有"inverse_folding vs partial diffusion 是模式"的二选一**——两者是 `inference_base.args` 下的平级参数、**互斥的两条路线**（`search/vanilla.py:71` 显式 raise）：
+
+| 路线 | 骨架 | 序列 | 适用 |
+|---|---|---|---|
+| `inverse_folding: true` | **完全锁死**（bb_ca t=0） | 重采样 | 只换序列、姿态零漂移（锁定位体系下的文库扩充） |
+| `partial_t_backbone/latent: 0.3-0.5` | **可微调** | 协同生成 | **亲和成熟增亲和主通道**（界面重塑+新接触生成）；CD7 pM 案例即此路线 |
+
+**搜索策略（`search:` 段 beam_width/n_branch/checkpoints 奖励）是独立挂载的正交层**（`generate.py:329 configure_search_strategy_from_cfg`；`beam_search.py` 不感知 inverse_folding）。两条路线都可配 beam search，**但 inverse_folding 下奖励退化**（骨架锁死 → refold RMSD 恒近 0 无区分度，oracle_ppi 仅反映序列侧）——**要发挥束搜索+在环 oracle 的价值，必须配 partial diffusion**。
+
+**亲和成熟的标准做法**（用户定稿）：锁定位（FR/敏感位/抗原）在 annotated CIF 标 `condition_sequence` + 可变位放开 + `partial_t_backbone 0.3-0.5`（CDR 局部动、FR 不动）+ beam search + 相互作用/oracle 奖励。⚠️ 历史：TNFR1 B4 只跑了 inverse_folding，partial diffusion "待空卡补"**从未真跑**——下一轮亲和成熟必须补此对照。参数模板（脱敏）见本节。
 
 ## 跨引擎共识判读
 
