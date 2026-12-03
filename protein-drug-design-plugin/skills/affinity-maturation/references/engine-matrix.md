@@ -55,6 +55,21 @@ TNFR1 战役五引擎实证 + 历史项目（2D4D2/HCGa1/HER2 冒烟）交叉。
 └─ 否（整段 CDR 自由重设计）→ 三族全开
 ```
 
+
+### RFD4 Beam Search 高级模式（⚠️ 2026-12-03 同事共享：CD7 靶点 pM 级成功案例参数）
+
+我们 B4 只用过 inverse_folding（单次采样+事后筛）；**pM 案例用的是 Beam Search 生成模式**——搜索期实时剪枝，架构差异本质 = **把 C 阶段验证级联压缩进生成过程**：
+
+| 要素 | 设置 | 吸收点 |
+|---|---|---|
+| 搜索 | `search: beam_width 4 × n_branch 4`，diffusion 60 步，checkpoint 30/45/60 三段渐进奖励 | 早期只用轻量相互作用指标、终点才上重量级 oracle（算力经济） |
+| 奖励（WeakInter） | 五类弱相互作用计数各 clip+normalize：hbond(1.0/12) π-stack(1.0/6) π-cation(1.0/4) saltbridge(1.0/4) **hydrophobic(0.8/12 降权)** | **疏水降权防"疏水胶水"假界面**（特异性导向，与我们 Germinal flag 后验同病理前置防） |
+| 在环 oracle | `override /metrics/refolding_oracles: af3`：步 60 奖励含 oracle_ppi(ptm/iptm/min_ipae) + **AF3 重折叠 binder RMSD** | "先让 AF3 在环内认可再出设计"——失败设计不出流水线（vs 我们 C 阶段外挂） |
+| 终门六条 | hotspot≥0.75(4.5Å/3of4) ∧ ptm_coi≥80 ∧ **min_ipae_coi≤1.5Å** ∧ refold rmsd≤2.5 ∧ 序列零违例(含 binder 无 Cys) ∧ **Y33 OH donor adherence=1.0** | **min_ipae 1.5Å = 界面距离级特异性硬门**（比 ipTM 更几何）；残基级氢键供体定制约束可作分子级设计 |
+| 其他 | `recycle_strategy: high/front_loaded`（前载高精度）、num_replicates 2560、`inference_backend: bioir`、save_chain_of_interest | 采样量与批次按硬件适配 |
+
+**适用判断**：高难度靶点（需 pM 级/弱表位/需定制化学约束）优先 Beam Search；常规亲和成熟（有母本+位点约束体系）inverse_folding 已够。参数模板（脱敏）见本节；同款输入仍是 annotated CIF（hotspot 注解+binder 段）。
+
 ## 跨引擎共识判读
 
 - 序列级共识极稀（引擎间序列空间几乎不重叠，B1∩B2 同序 1/7647）→ **共识在位点级**
