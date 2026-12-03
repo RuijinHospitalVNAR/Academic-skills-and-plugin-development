@@ -82,6 +82,31 @@ RFD4 **没有"inverse_folding vs partial diffusion 是模式"的二选一**—�
 
 **亲和成熟的标准做法**（用户定稿）：锁定位（FR/敏感位/抗原）在 annotated CIF 标 `condition_sequence` + 可变位放开 + `partial_t_backbone 0.3-0.5`（CDR 局部动、FR 不动）+ beam search + 相互作用/oracle 奖励。⚠️ 历史：TNFR1 B4 只跑了 inverse_folding，partial diffusion "待空卡补"**从未真跑**——下一轮亲和成熟必须补此对照。参数模板（脱敏）见本节。
 
+
+### 官方定位细查（⚠️ 2026-12-03 二次核实，源码 + 官方文档 + 官方抗体战役示例）
+
+**问题 1：亲和力成熟的主力是哪条？→ 官方答案是 partial diffusion。**
+
+官方 `examples/antibody_design/README.md` 的 VHH 战役三步法：
+```text
+① Discover（best-of-N 全新生成：多框架 × CDR 长度 × 热点 patch → 打分留强）
+② Scale（ promising 组合放量，聚类 passer 追求多样性）
+③ Refine（**partial diffusion**：选簇内 annotated 父本 → 探索邻近设计 → "proliferate passers within a family and potentially improve their metrics"）
+```
+官方**没有 inverse_folding 的抗体示例**；`partial.yaml` 用 `partial_trajectory_fraction_steps=0.4167`（跑后 42% 轨迹）精修**已生成复合物**（非 oracle 重折叠结构），保留父本热点/靶点/框架条件/实际 CDR 长度。README 能力声明："Partial diffusion to **refine or diversify** existing structures"。CD7 pM 案例（partial + beam search + 在环 oracle）是同一思路的加强版。
+
+**问题 2：IV 在流程中的位置？→ "给定格形状求序列"的固定骨架工具，不是增亲和主力。**
+
+官方 `concepts/partial-diffusion.md`："Inverse folding is the special case where you keep the backbone exactly as given and only redesign the sequence"——适用：已有骨架（解析结构/前轮设计/手工 scaffold），要**新序列而非新折叠**。在本插件流程中的正确位置：
+
+| 流程位置 | 用途 | 说明 |
+|---|---|---|
+| **B 阶段文库扩充**（TNFR1 B4 实用路线） | 锁定位体系下在固定 pose 上重采样 CDR 序列 | 姿态零漂移、突变数可控冲目标带；与 LigandMPNN/AntiBMPNN 同属"固定 pose 序列设计族" |
+| **AnewOmni 式整段 CDR 重生成不可用时的替代** | annotated CIF 位点级放开比 Chothia 段 mask 更细 | TNFR1 约束体系兼容性实证 |
+| **不适合** | 增亲和（界面重塑/新接触生成）——骨架锁死时相互作用几何几乎不动 | 束搜索奖励在此路线下退化（refold RMSD 无区分度） |
+
+**⚠️ `partial_t` 方向陷阱（源码级定案）**：用户侧 `partial_t_backbone/latent` 语义 = **近 1 = 几乎不加噪/最保真，近 0 = 重噪声/接近从头**（`_validate_partial_t` 对 `t≥1.0` 报错："conversion divides by 1-t"）。TNFR1 handoff 写的 "partial_t 0.3-0.5" 按**官方语义是重噪声**（大改），若想 CDR 局部微调、FR 不动应取**更高 t 或用 `fraction_steps`**（官方抗体示例 0.4167 = 跑后 42% 轨迹）。另注：inverse_folding 内部 `vanilla.py` 返回 `{"bb_ca": 0.0, "local_latents": 0.0}` 是 `resampled_forward_marginal` 方法的噪声调度键值，**与用户侧 partial_t 语义无关**，勿据此外推方向。
+
 ## 跨引擎共识判读
 
 - 序列级共识极稀（引擎间序列空间几乎不重叠，B1∩B2 同序 1/7647）→ **共识在位点级**
