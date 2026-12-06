@@ -67,9 +67,34 @@ hbond 1.0 / π-stack 1.0 / π-cation 1.0 / saltbridge 1.0 / **hydrophobic 0.8（
 5. **剂量-反应分层** + 按条件分层（检测异质性）+ 双引擎复核
 6. 字段坑：本地 AF3 fork **必须 `modelSeeds`**（`--num_seeds` 生成随机 seed 破坏配对）；Mol-1 无 `chain_pair_pae_min`
 
-## 5. 在环 oracle 接入（架构定稿，⚠️ 未实施）
+## 5. Oracle 选型与接入策略（⚠️ 2026-12-06 修正版，基于 6c/6e 外挂对照实证）
 
-**接入点结论：只接步 60**（成本 ~50s/候选，三点全接成本 ×3；30/45 设计态在差距大时已够粗筛；= 官方推荐结构 + 同事 CD7 形态）。
+### 5.1 两种 oracle 用法（勿混淆）
+- **外挂 oracle 对照/筛选**：AF3/Mol-1 作独立评判器，评设计态取舍或筛候选——**已完成且验证有效**（§1.1），当前主线
+- **在环接入**：oracle 进 beam 步 60 剪枝直接当 reward（架构见 5.3）——未实施，排为 V2 实测项
+
+### 5.2 选型矩阵（同体系 VNAR-MC4R 二元实测）
+
+| 维度 | AF3 | Mol-1 |
+|---|---|---|
+| 判别力（输入级认同率） | 56.1% **不显著** | **63.6% 显著** |
+| 单 seed 前向 | **~8.5s** | ~45s（置信头 <2560 token 强制 FP32） |
+| 单 seed 噪声 | ±0.1–0.17 → 可靠需 3–5 seed | 0.03–0.04 |
+| **在环有效成本** | 3–5 seed ≈ 25–40s/候选 | ~45s/候选 → **两者趋同** |
+| 环境 | py3.11（与 RFD4 py3.12 异环境 → 必须跨进程） | py3.12（可同环境，但同卡显存需核） |
+| 启动开销 | ~3 min（需常驻） | ~4 min（需目录批量/常驻） |
+| 循环敏感性 | — | cycle 20→10 结果差 0.08 > 待检效应，**不可为提速改** |
+| 两引擎一致性 | Spearman ρ=0.336 → **谁都不能单独作终审** | |
+
+**选型逻辑（修正）**：§8 当时"AF3 快所以选 AF3"的直觉在新数据下**不成立**——在环有效成本两者趋同，此时**判别力占优的 Mol-1 应优先评估**。但在环只放一个引擎（成本），**外挂终筛必须双引擎**。Mol-1 作在环的前置风险：MSA 延迟/worker 被杀暴露于内环（外挂批跑可规避）→ 冒烟时用 `--use_msa false` 或预置 MSA 规避。
+
+### 5.3 在环接入——做不做、怎么做
+
+**判断：做，但分两步，不急。**
+- 做的理由（实证）：步 60 终点设计态 reward 失效（6 选 3 并列 35%），该位置换 oracle 收益空间实测存在；88% KEEP ipTM<0.5 本可环内早死
+- 不急的理由：① **外挂 oracle + partial diffusion 已验证可用且便宜**（8 分钟 350 变体，官方抗体流程原生组合）；② 在环增益本质是"省算力"非"提质量"——同一引擎环内外评判标准相同，算力非当前瓶颈（beam 全量 3h/8 卡）；**仅当瓶颈是 oracle 调用数时在环才有数量级意义**；③ 增益幅度未实测（V2 前）
+
+**优先级**：主线 = 外挂 oracle（双引擎）→ partial diffusion → 再外挂验证；在环 = V1 冒烟（~1h，回答"工程通不通"）→ V2 增益实测（回答"值不值"）→ 再决定是否进主线。
 
 **架构（跨进程，仿官方 daemon）**：
 ```
@@ -83,9 +108,11 @@ RFD4 (py3.12, GPU_A)                         AF3 温 worker (py3.11, GPU_B, 常�
 - 接口核实：`make_model_config`/`ModelRunner`/`run_inference`/`extract_inference_results`/`ResultsForSeed` 同名同构；差异仅 `Input.from_mmcif` 是类方法、无 `fix_standalone_glycans`、`ResultsForSeed` 必填 `full_fold_input`
 - 扩展口 = git-ignored `src/rfproteina/metrics/custom_metrics/` + `configs/metrics/custom_metrics/all_custom_metrics.yaml`
 - **必须分卡**：RFD4 beam 峰值 ~20G + AF3 ~18G > 4090 24G
-- reward 键：`oracle.iptm_coi`/`min_ipae_coi`/`plddt_coi`/`ptm_coi`
+- reward 键：`oracle.iptm_coi`/`min_ipae_coi`/`plddt_coi`/`ptm_coi`；AF3 在环需 3–5 seed 取中位（噪声 ±0.1–0.17）
+- Mol-1 变体：`Mol1Oracle(OracleMetric)`，`--use_msa false` + 3 seed 中位 ipTM + `chain_pair_iptm`（mol summary 已有）
 
-**冒烟清单 6 项**（单条件 2 reps）：①温 worker 起、AF3 只加载一次 ②管道协议通 ③`oracle.*` 键与手跑一致 ④分卡不溢 ⑤步 60 按 oracle 做 6 选 3 ⑥每候选耗时
+**V1 冒烟清单 6 项**（单条件 2 reps）：①温 worker 起、oracle 只加载一次 ②管道协议通 ③`oracle.*` 键与手跑一致 ④分卡不溢 ⑤步 60 按 oracle 做 6 选 3（日志 Final beam reward stats）⑥每候选耗时
+**V2 增益实测**：同 16 条件，设计态 beam vs 步 60 oracle beam → 外挂 AF3+Mol-1 双引擎；判据 = 高置信率（ipTM≥0.5）从 11.6% 显著提升
 
 ## 6. 引擎实测（同体系 VNAR-MC4R 二元）
 
