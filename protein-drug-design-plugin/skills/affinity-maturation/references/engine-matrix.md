@@ -107,6 +107,19 @@ RFD4 **没有"inverse_folding vs partial diffusion 是模式"的二选一**—�
 
 **⚠️ `partial_t` 方向陷阱（源码级定案）**：用户侧 `partial_t_backbone/latent` 语义 = **近 1 = 几乎不加噪/最保真，近 0 = 重噪声/接近从头**（`_validate_partial_t` 对 `t≥1.0` 报错："conversion divides by 1-t"）。TNFR1 handoff 写的 "partial_t 0.3-0.5" 按**官方语义是重噪声**（大改），若想 CDR 局部微调、FR 不动应取**更高 t 或用 `fraction_steps`**（官方抗体示例 0.4167 = 跑后 42% 轨迹）。另注：inverse_folding 内部 `vanilla.py` 返回 `{"bb_ca": 0.0, "local_latents": 0.0}` 是 `resampled_forward_marginal` 方法的噪声调度键值，**与用户侧 partial_t 语义无关**，勿据此外推方向。
 
+
+### Beam Search 实战校准（⚠️ 2026-12-06，MC4R VNAR 战役 6 轮实测固化；完整手册见 [rfd4-beam-playbook.md](rfd4-beam-playbook.md)）
+
+- **定性**：设计态 WeakInter beam = "弱但真实"的粗筛——双引擎配对检验胜率 AF3 55.0% / Mol-1 60.9%（方向正确），但 KEEP 中位 ipTM 仅 0.29、88% < 0.5 → **远不足以替代 oracle**
+- **可信阈值**：Δreward < 0.5 ≈ 抛硬币，**≥ 1.5 才可信**（65–66%）；~12% 剪枝决定属噪声区
+- **clip 必须标定**：冒烟分布取 ~90 分位，放量复核饱和率（暂定常数曾致 18/24 饱和、并列最高分无区分度）
+- **步 60 是 6 选 3**（非全出）；终点第 3/4 名并列 35%、差距中位 0.040 → 设计态计数到终点**无区分度** → oracle 接入点定在步 60（只接 60：三点全接成本 ×3，30/45 设计态粗筛够用）
+- **标签坑**：search 模式 `metrics_tags` 含 `antibody`/`*_refolding` 任一 → 最终评估拉起 oracle → 无 Apptainer 即崩（`AF3_IMAGE is not set`）；无 oracle 运行用纯设计态标签
+- **在环 oracle 架构已定稿但未实施**（跨进程温 worker + `LocalAF3Oracle` 只重写 `_dispatch_fold` + 必须分卡 20G+18G>24G + pLDDT 经 `_augment_summary_confidences` 补全可用）——冒烟 6 项清单见 playbook §5
+- **同种子 ≠ 同初始噪声**（批量改变随机数消耗顺序）→ 不同批量不可逐样本配对
+- **partial diffusion**（官方抗体流程第 3 步）：14 亲本 × 25 reps 仅 8 分钟；**二硫状态遗传**（全成键亲本→25/25，有游离→0–3/25）；跳号亲本触发 `Batch invariant violation` 不洗白
+- **引擎实测**：AF3 ~8.5s/seed vs Mol-1 ~45s/seed（本体系 Mol-1 慢 5 倍）；Mol-1 cycle 不可为提速改（20→10 结果差 0.08）；两引擎 ρ=0.336
+
 ## 跨引擎共识判读
 
 - 序列级共识极稀（引擎间序列空间几乎不重叠，B1∩B2 同序 1/7647）→ **共识在位点级**
