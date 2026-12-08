@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+
+# 场景案例数据与具体序列仅保留本地，不上传公开仓库
+skills/protein-design-workflow/scenarios/*/sequences/

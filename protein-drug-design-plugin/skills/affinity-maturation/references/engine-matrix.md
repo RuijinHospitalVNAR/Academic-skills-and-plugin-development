@@ -65,7 +65,7 @@ TNFR1 战役五引擎实证 + 历史项目（2D4D2/HCGa1/HER2 冒烟）交叉。
 |---|---|---|
 | 搜索 | `search: beam_width 4 × n_branch 4`，diffusion 60 步，checkpoint 30/45/60 三段渐进奖励 | 早期只用轻量相互作用指标、终点才上重量级 oracle（算力经济） |
 | 奖励（WeakInter） | 五类弱相互作用计数各 clip+normalize：hbond(1.0/12) π-stack(1.0/6) π-cation(1.0/4) saltbridge(1.0/4) **hydrophobic(0.8/12 降权)** | **疏水降权防"疏水胶水"假界面**（特异性导向，与我们 Germinal flag 后验同病理前置防） |
-| 在环 oracle | `override /metrics/refolding_oracles: af3`：步 60 奖励含 oracle_ppi(ptm/iptm/min_ipae) + **AF3 重折叠 binder RMSD** | "先让 AF3 在环内认可再出设计"——失败设计不出流水线（vs 我们 C 阶段外挂） |
+| 在环 oracle | `override /metrics/refolding_oracles: af3`：步 60 奖励含 oracle_ppi(ptm/iptm/min_ipae) + **AF3 重折叠 binder RMSD** | "先让 AF3 在环内认可再出设计"——失败设计不出流水线（vs 我们 C 阶段外挂）。⚠️ 分段链设计在环拿不到重折叠结构，RMSD 项不可用（playbook §5.4） |
 | 终门六条 | hotspot≥0.75(4.5Å/3of4) ∧ ptm_coi≥80 ∧ **min_ipae_coi≤1.5Å** ∧ refold rmsd≤2.5 ∧ 序列零违例(含 binder 无 Cys) ∧ **Y33 OH donor adherence=1.0** | **min_ipae 1.5Å = 界面距离级特异性硬门**（比 ipTM 更几何）；残基级氢键供体定制约束可作分子级设计 |
 | 其他 | `recycle_strategy: high/front_loaded`（前载高精度）、num_replicates 2560、`inference_backend: bioir`、save_chain_of_interest | 采样量与批次按硬件适配 |
 
@@ -108,18 +108,29 @@ RFD4 **没有"inverse_folding vs partial diffusion 是模式"的二选一**—�
 **⚠️ `partial_t` 方向陷阱（源码级定案）**：用户侧 `partial_t_backbone/latent` 语义 = **近 1 = 几乎不加噪/最保真，近 0 = 重噪声/接近从头**（`_validate_partial_t` 对 `t≥1.0` 报错："conversion divides by 1-t"）。TNFR1 handoff 写的 "partial_t 0.3-0.5" 按**官方语义是重噪声**（大改），若想 CDR 局部微调、FR 不动应取**更高 t 或用 `fraction_steps`**（官方抗体示例 0.4167 = 跑后 42% 轨迹）。另注：inverse_folding 内部 `vanilla.py` 返回 `{"bb_ca": 0.0, "local_latents": 0.0}` 是 `resampled_forward_marginal` 方法的噪声调度键值，**与用户侧 partial_t 语义无关**，勿据此外推方向。
 
 
-### Beam Search 实战校准（⚠️ 2026-12-06，MC4R VNAR 战役 6 轮实测固化；完整手册见 [rfd4-beam-playbook.md](rfd4-beam-playbook.md)）
+### Beam Search 使用规则（通用；场景参数与实测数值见对应场景的 playbook）
 
-- **定性**：设计态 WeakInter beam = "弱但真实"的粗筛。**oracle 外挂对照实验（已完成）**：AF3 / Mol-1 作独立 oracle 评判设计态取舍，认同率 55.0% / 60.9%（Mol-1 输入级 63.6% 显著，AF3 不显著）；Δreward<0.5 两引擎一致看不出差别 → **步 60 换在环 oracle 有实证依据**。KEEP 中位 ipTM 仅 0.29、88% < 0.5
-- **可信阈值**：Δreward < 0.5 ≈ 抛硬币，**≥ 1.5 才可信**（65–66%）；~12% 剪枝决定属噪声区
-- **clip 必须标定**：冒烟分布取 ~90 分位，放量复核饱和率（暂定常数曾致 18/24 饱和、并列最高分无区分度）
-- **步 60 是 6 选 3**（非全出）；终点第 3/4 名并列 35%、差距中位 0.040 → 设计态计数到终点**无区分度** → oracle 接入点定在步 60（只接 60：三点全接成本 ×3，30/45 设计态粗筛够用）
-- **标签坑**：search 模式 `metrics_tags` 含 `antibody`/`*_refolding` 任一 → 最终评估拉起 oracle → 无 Apptainer 即崩（`AF3_IMAGE is not set`）；无 oracle 运行用纯设计态标签
-- **Oracle 选型（修正）**：在环有效成本两者趋同（AF3 8.5s×3–5 seed 补噪声 ≈ Mol-1 45s）→ **判别力占优的 Mol-1 应优先评估**（输入级 63.6% vs 56.1%），推翻"AF3 快所以选 AF3"；但 ρ=0.336 → 在环只放一个、外挂终筛必须双引擎
-- **接入策略：在环做但不急**——外挂 oracle + partial diffusion 已验证可用且便宜（8 分钟 350 变体）；在环增益本质是省算力非提质量，算力非当前瓶颈 → 排为 V1 冒烟（通不通）→ V2 增益实测（值不值）；架构 = 跨进程温 worker + `LocalAF3Oracle` 只重写 `_dispatch_fold` + 必须分卡 20G+18G>24G + pLDDT 经 `_augment_summary_confidences` 补全可用，详见 playbook §5
-- **同种子 ≠ 同初始噪声**（批量改变随机数消耗顺序）→ 不同批量不可逐样本配对
-- **partial diffusion**（官方抗体流程第 3 步）：14 亲本 × 25 reps 仅 8 分钟；**二硫状态遗传**（全成键亲本→25/25，有游离→0–3/25）；跳号亲本触发 `Batch invariant violation` 不洗白
-- **引擎实测**：AF3 ~8.5s/seed vs Mol-1 ~45s/seed（本体系 Mol-1 慢 5 倍）；Mol-1 cycle 不可为提速改（20→10 结果差 0.08）；两引擎 ρ=0.336
+> 场景专属内容已迁出：MC4R VNAR 战役的完整实测（认同率、KEEP 中位、Δreward 分布、步 30/45/60
+> 多样性量测、oracle 选型与定稿接入策略、引擎速率）见
+> [scenarios/mc4r-vnar/playbook.md](../../protein-design-workflow/scenarios/mc4r-vnar/playbook.md)；
+> 该场景的配置见 [scenario.yaml](../../protein-design-workflow/scenarios/mc4r-vnar/scenario.yaml)。
+> 本节只保留**跨场景可迁移的规则**：
+
+- **设计态 WeakInter beam 是「弱但真实」的粗筛**：能富集高置信样本但绝大多数候选仍在低置信区；
+  把它当排序/富集工具，不要当门。
+- **接 oracle 前先量候选多样性**：若候选本身是副本（同胞序列相同、结构差极小），任何裁判都没有选择空间；
+  只有候选真正不同的检查点才值得放 oracle。
+- **单引擎增益须另一引擎确认**：在环只放一个引擎时，增益可能主要是引擎特异的；外挂终筛必须双引擎。
+- **clip 必须按本体系标定**：冒烟分布取 ~90 分位作上限，放量后复核饱和率；照搬他人常数会导致
+  大面积饱和、并列最高分无区分度。
+- **Δreward 可信阈值要实测**：小差值区通常接近抛硬币，只有大差值才可信；噪声区的剪枝决定占比要报出来。
+- **终点是「N 选 K」而非全出**：先读框架源码确认剪枝语义，再谈「产出量」。
+- **同种子 ≠ 同初始噪声**：批量大小改变随机数消耗顺序 → 不同批量**不可逐样本配对**，只能比群体分布。
+- **标签坑**：`metrics_tags` 含 `antibody` / `*_refolding` 任一会拉起 oracle；无 oracle 运行必须用纯设计态标签。
+- **partial diffusion 的二硫状态会遗传**：亲本成键状态决定子代分布；有游离 Cys 的亲本几乎不产成键子代。
+- **引擎速率与循环数不可跨体系外推**：绝对速率、cycle 数对结果的影响都要在本体系实测后再定。
+- **步 45/60 的分叉若只产副本，可以省掉**（质量不降、谱系数上升）；谱系保底在**外挂候选池**里做，
+  优于「每个父状态取一条」式的轮内改动。
 
 ## 跨引擎共识判读
 

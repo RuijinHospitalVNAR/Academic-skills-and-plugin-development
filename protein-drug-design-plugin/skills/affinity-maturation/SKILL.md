@@ -1,7 +1,7 @@
 ---
 name: affinity-maturation
 description: >
-  抗体/纳米抗体多位点突变亲和力成熟设计与级联筛选流水线（TNFR1 实证固化）。Use when
+  抗体/纳米抗体多位点突变亲和力成熟设计与级联筛选流水线。Use when
   用户要对已有抗体做亲和力成熟/affinity maturation（多位点 CDR 突变设计）、从专利或文献
   实验数据挖谱系建突变体数据集、做热点扫描/丙氨酸扫描定设计位与约束、用多引擎
   （LigandMPNN/AntiBMPNN/IgGM/RFD4-Proteina/AnewOmni）建突变文库并做跨引擎共识、
@@ -12,14 +12,16 @@ description: >
   边界（蛋白药物设计插件内置版）：结构预测与批量推理走 structure-prediction-analysis
   （本技能的 C 阶段级联复用其双轴四象限管线）；能量计算走其 Germinal relax 协议；
   跨阶段编排走 protein-design-workflow；MD 验证走 md-simulation-workflow。
+  场景化：本技能只保留通用方法与铁律；具体战役的参数、阈值、命令与坑在
+  protein-design-workflow/scenarios/<场景 id>/（示例：tnfr1-vhh）。
 ---
 
 # 亲和力成熟：多位点突变设计与级联筛选 (Affinity Maturation)
 
-固化自 TNFR1-SDAbs 战役（2026-11 全程，872 行 handoff 实证）：从 GSK/Domantis 专利
-数据出发，经热点扫描→五引擎文库→六端级联漏斗→三源融合排名，交付 7 条提交候选
-（独立终审 ALL PASS）。核心思想：**已有实验数据（谱系/KD/pose）作先验与校准锚，
-AI 计算作生成与筛选引擎，两者在每个 gate 上交叉验证**。
+核心思想：**已有实验数据（谱系/KD/pose）作先验与校准锚，AI 计算作生成与筛选引擎，
+两者在每个 gate 上交叉验证**。方法学由多轮战役固化；文中的具体数值仅作为带来源的实证出处，
+**不是可移植参数**。场景的权威配置、阈值与命令在 [场景注册表](../protein-design-workflow/scenarios/README.md)
+及对应 `scenario.yaml`。
 
 ## 0. 何时使用
 
@@ -45,7 +47,7 @@ AI 计算作生成与筛选引擎，两者在每个 gate 上交叉验证**。
 | C5 终检 | 独立口径引擎（赛方/ESMFold2）WT 基线 | ≥WT 过线名单 |
 | D 交付 | 融合排名 + 合规 + 独立终审 | 提交池 + SPR 建议序 |
 
-命令级全流程实例与坑：[references/tnfr1-playbook.md](references/tnfr1-playbook.md)
+命令级全流程实例与坑：[../protein-design-workflow/scenarios/tnfr1-vhh/playbook.md](../protein-design-workflow/scenarios/tnfr1-vhh/playbook.md)（场景专属；配置见同目录 `scenario.yaml`）
 五引擎对比与约束兼容性：[references/engine-matrix.md](references/engine-matrix.md)
 
 ## 2. 数据资产层（先于一切设计，"已有数据"侧）
@@ -71,7 +73,7 @@ AI 计算作生成与筛选引擎，两者在每个 gate 上交叉验证**。
 | 9 | **级联算力经济**：零 GPU 的（liabilities 序列扫描）最先，其次 5s triage，30s/25s 只给幸存者；**跑与定线解耦**（WT σ 极窄时改池内分位定线） | C0/C0.5 |
 | 10 | 双能量口径分歧（PyRosetta vs MMGBSA ρ=-0.177）→ **秩融合，单口径排名不可信**；融合权重显式（0.5 能量+0.25 表位收敛+0.25 正交） | C4/融合 |
 | 11 | **跨引擎绝对值不可比铁律**：ipSAE/ipTM 只在同引擎同口径内比（ESMFold2 vs Mol-1 系统差 0.077 实证）；正交引擎读数一律注记级 | C2/C5 |
-| 12 | **独立终审不读中间产物**：从原始 fasta/json/库全量重算（fasta↔json 逐字节、CDR 窗 join 逐位 diff、新颖性复核、队内去重） | 阶段 D（ALL PASS） | = 交付防线 R 层硬门，见 structure-prediction-analysis §8 第 7 层）
+| 12 | **独立终审不读中间产物**：从原始 fasta/json/库全量重算（fasta↔json 逐字节、CDR 窗 join 逐位 diff、新颖性复核、队内去重） | 阶段 D（ALL PASS）；即 structure-prediction-analysis §8 第 7 层 R 层硬门 |
 | 13 | **RFD4 两路线分工（官方定案）**：`inverse_folding`（骨架全锁）= 固定 pose 序列文库扩充（B 阶段，TNFR1 实用）；`partial diffusion` = **增亲和主力**（官方抗体战役 Refine 步；可配 beam search + 在环 AF3 oracle，CD7 pM 案例路线）。⚠️ `partial_t` 近 1 保真/近 0 大改（官方语义，TNFR1 的 0.3-0.5 是重噪声）；亲和成熟必须补两路线头对头（TNFR1 B4 只跑了 IF） | 官方 docs + 用户纠偏 |
 
 ## 4. C 阶段级联与现有技能的衔接

@@ -1,0 +1,216 @@
+"""提交前序列去重、已验证缓存复用，以及近门/晋级候选的按需补种子。"""
+from __future__ import annotations
+
+import csv
+import json
+import os
+import re
+import statistics
+from collections import defaultdict
+from typing import Any, Dict, List, Optional
+
+from . import engine_inputs as E
+from .identity import fingerprints, load_cache
+from .scenario import Scenario
+from .seqio import check_protein, read_fasta
+
+GATE_KEYS = {
+    "s05_discard": ("s05", "discard"), "s05_review": ("s05", "review"),
+    "s1_pool_floor": ("s1", "pool_floor"), "s1_axis2_highconf": ("s1", "axis2_highconf"),
+    "s3_pair_gate": ("s3", "pair_gate"),
+}
+
+
+def gate_value(thresholds: Dict[str, Any], name: str) -> Optional[float]:
+    value = thresholds.get("thresholds", {}).get(name, {}).get("value")
+    return float(value) if value is not None else None
+
+
+def _num(value: Any, what: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{what} 不是有效数值: {value!r}")
+    return float(value)
+
+
+def _check_thresholds(scn: Scenario, protocol: str, engines: List[str],
+                      thresholds: Optional[Dict[str, Any]]) -> None:
+    """门值必须来自同一场景、同一协议、同一引擎，避免跨口径误用。"""
+    if not thresholds:
+        return
+    if thresholds.get("scenario") != scn.data["id"]:
+        raise ValueError("阈值表 scenario 与当前场景不一致")
+    noted_engine = thresholds.get("engine_key")
+    if noted_engine and set(engines) != {noted_engine}:
+        raise ValueError(f"阈值表来自引擎 {noted_engine!r}，与本次调度引擎 {sorted(engines)} 不一致")
+    noted_protocol = (thresholds.get("protocol") or {}).get("name")
+    if noted_protocol and noted_protocol != protocol:
+        raise ValueError(f"阈值表来自协议 {noted_protocol!r}，与本次调度协议 {protocol!r} 不一致")
+
+
+def read_candidates(path: str) -> List[Dict[str, str]]:
+    if path.lower().endswith((".fa", ".fasta", ".faa")):
+        rows = [{"id": h.split()[0], "sequence": s} for h, s in read_fasta(path)]
+    else:
+        with open(path, encoding="utf-8-sig", newline="") as fh:
+            reader = csv.DictReader(fh)
+            fields = set(reader.fieldnames or [])
+            id_col = next((k for k in ("id", "binder", "name") if k in fields), None)
+            seq_col = next((k for k in ("sequence", "seq") if k in fields), None)
+            if not id_col or not seq_col:
+                raise ValueError("候选 CSV 必须有 id（或 binder/name）与 sequence（或 seq）列")
+            rows = [{"id": r[id_col], "sequence": r[seq_col]} for r in reader]
+    if not rows:
+        raise ValueError("候选列表为空")
+    out, ids = [], set()
+    for row in rows:
+        name = row["id"].strip()
+        if not name or name in ids:
+            raise ValueError(f"候选 id 为空或重复: {name!r}")
+        ids.add(name)
+        out.append({"id": name, "sequence": check_protein(row["sequence"], name)})
+    return out
+
+
+def config(scn: Scenario, protocol: str) -> Dict[str, Any]:
+    raw = (scn.data.get("scheduling", {}).get("protocols", {}) or {}).get(protocol, {})
+    seeds = scn.protocol_seeds(protocol)
+    return {"enabled": raw.get("enabled", True),
+            "initial_seeds": raw.get("initial_seeds", len(seeds) if seeds else None),
+            "near_gate": raw.get("near_gate"), "near_margin": raw.get("near_margin"),
+            "near_gate_seeds": raw.get("near_gate_seeds"),
+            "promotion_gate": raw.get("promotion_gate"),
+            "promotion_seeds": raw.get("promotion_seeds"),
+            "seed_list": raw.get("seed_list") or seeds,
+            "note": raw.get("note", "")}
+
+
+def _write_csv(path: str, rows: List[Dict[str, Any]], fields: List[str]) -> None:
+    with open(path, "w", encoding="utf-8", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=fields, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
+         engine_keys: Optional[List[str]] = None, cache_paths: Optional[List[str]] = None,
+         thresholds: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    cfg = config(scn, protocol)
+    if not cfg["enabled"]:
+        raise ValueError(f"协议 {protocol} 的 scheduling.enabled=false；请先按场景说明补齐前提")
+    if not cfg["seed_list"]:
+        raise ValueError(f"协议 {protocol} 的 seeds_mode=any；须在 scheduling.protocols.{protocol}.seed_list 显式给种子")
+    pool = [int(s) for s in cfg["seed_list"]]
+    if len(set(pool)) != len(pool):
+        raise ValueError("scheduling.seed_list 不允许重复")
+    engines = engine_keys or scn._protocol_engines(scn.protocol(protocol))
+    for key in engines:
+        if key not in scn._protocol_engines(scn.protocol(protocol)):
+            raise ValueError(f"引擎 {key} 不在协议 {protocol} 中")
+    _check_thresholds(scn, protocol, engines, thresholds)
+    cache = load_cache(cache_paths or [])
+    by_base: Dict[str, Dict[int, List[Dict[str, Any]]]] = defaultdict(lambda: defaultdict(list))
+    for readings in cache.values():
+        for row in readings:
+            by_base[row["base_fingerprint"]][int(row["seed"])].append(row)
+    candidates = read_candidates(candidates_path)
+    representatives: Dict[str, Dict[str, str]] = {}
+    aliases: List[Dict[str, str]] = []
+    unique = []
+    for row in candidates:
+        if row["sequence"] in representatives:
+            aliases.append({**row, "representative": representatives[row["sequence"]]["id"]})
+        else:
+            representatives[row["sequence"]] = row
+            unique.append(row)
+    for key in engines:
+        seen: Dict[str, str] = {}
+        for candidate in unique:
+            cleaned = re.sub(r"[^A-Za-z0-9_.-]+", "_", candidate["id"])
+            if cleaned in seen:
+                raise ValueError(f"候选 ID 规范化后冲突: {seen[cleaned]!r} 与 {candidate['id']!r} "
+                                 f"都会生成 job 名 {cleaned!r}")
+            seen[cleaned] = candidate["id"]
+    os.makedirs(out_dir, exist_ok=True)
+    decisions, submissions, requests = [], [], []
+    for candidate in unique:
+        for key in engines:
+            engine = scn.engine(key)
+            job = E.build_job(scn, name=candidate["id"], engine_key=key,
+                              assembly_name=scn.protocol(protocol).get("assembly", "binary"),
+                              seeds=[pool[0]], design_sequence=candidate["sequence"],
+                              msa_dir=os.path.join(out_dir, "msa"))
+            ids = fingerprints(scn, job, key, protocol, pool[0])
+            base = ids["base_fingerprint"]
+            observed = by_base.get(base, {})
+            values = [_num(row["iptm"], f"缓存 iptm（{row['job_name']} seed {row['seed']}）")
+                      for seed, readings in observed.items() if seed in pool for row in readings]
+            median = statistics.median(values) if values else None
+            target = int(cfg["initial_seeds"])
+            decision = "initial"
+            near_value = gate_value(thresholds, cfg["near_gate"]) if thresholds and cfg["near_gate"] else None
+            promote_value = gate_value(thresholds, cfg["promotion_gate"]) if thresholds and cfg["promotion_gate"] else None
+            if thresholds:
+                for gate_name in (cfg["near_gate"], cfg["promotion_gate"]):
+                    if gate_name and gate_value(thresholds, gate_name) is None:
+                        raise ValueError(f"阈值表缺少调度所需的有效门值: {gate_name}")
+            if median is not None and near_value is not None and cfg["near_margin"] is not None \
+                    and abs(median - near_value) <= float(cfg["near_margin"]):
+                target = max(target, int(cfg["near_gate_seeds"]))
+                decision = "near_gate_topup"
+            if median is not None and promote_value is not None and median >= promote_value:
+                target = max(target, int(cfg["promotion_seeds"]))
+                decision = "promotion_topup"
+            selected = pool[:target]
+            missing = [s for s in selected if s not in observed]
+            reused = [s for s in selected if s in observed]
+            extra_cache = [s for s in observed if s in pool and s not in selected]
+            if not missing:
+                decision = "reuse_complete" if not extra_cache else "reuse_extra_observations"
+            job_dir = os.path.join(out_dir, "jobs", key)
+            for seed in missing:
+                name = re.sub(r"[^A-Za-z0-9_.-]+", "_",
+                              f"{candidate['id']}--{protocol}--{key}--seed{seed}")
+                job = E.build_job(scn, name=name, engine_key=key,
+                                  assembly_name=scn.protocol(protocol).get("assembly", "binary"),
+                                  seeds=[seed], design_sequence=candidate["sequence"],
+                                  msa_dir=os.path.join(out_dir, "msa"))
+                ids = fingerprints(scn, job, key, protocol, seed)
+                input_path = os.path.join(job_dir, name + ".json")
+                E.dump_job(job, engine, input_path)
+                row = {"id": candidate["id"], "sequence": candidate["sequence"],
+                       "engine_key": key, "protocol": protocol, "seed": seed,
+                       "job_name": name, "input": os.path.abspath(input_path), **ids}
+                submissions.append(row)
+                requests.append(row)
+            decisions.append({"id": candidate["id"], "sequence": candidate["sequence"], "engine_key": key,
+                              "protocol": protocol, "decision": decision, "base_fingerprint": base,
+                              "n_cached": len(values), "n_reused": sum(len(observed[s]) for s in reused),
+                              "n_submit": len(missing),
+                              "target_seeds": target, "cached_iptm_median": round(median, 6) if median is not None else None,
+                              "reused_seeds": json.dumps(reused), "extra_cached_seeds": json.dumps(extra_cache),
+                              "submitted_seeds": json.dumps(missing),
+                              "available_pool_seeds": len(pool), "note": cfg["note"]})
+    for alias in aliases:
+        decisions.append({**alias, "engine_key": "", "protocol": protocol,
+                          "decision": "duplicate_sequence", "n_cached": 0, "n_reused": 0,
+                          "n_submit": 0, "target_seeds": 0, "note": "复用 representative 的全部同协议结果"})
+    _write_csv(os.path.join(out_dir, "decisions.csv"), decisions,
+               ["id", "sequence", "representative", "engine_key", "protocol", "decision",
+                "n_cached", "n_reused", "n_submit", "target_seeds", "cached_iptm_median",
+                "reused_seeds", "extra_cached_seeds", "submitted_seeds", "available_pool_seeds", "base_fingerprint", "note"])
+    _write_csv(os.path.join(out_dir, "submissions.csv"), submissions,
+               ["id", "engine_key", "protocol", "seed", "job_name", "input", "fingerprint", "base_fingerprint"])
+    request_path = os.path.join(out_dir, "requests.jsonl")
+    with open(request_path, "w", encoding="utf-8") as fh:
+        for row in requests:
+            fh.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
+    info = {"scenario": scn.data["id"], "protocol": protocol, "candidates": len(candidates),
+            "unique_sequences": len(unique), "duplicate_sequences": len(aliases),
+            "cached_results": sum(int(r["n_reused"]) for r in decisions),
+            "submissions": len(submissions), "requests": request_path,
+            "decisions": os.path.join(out_dir, "decisions.csv"), "jobs": os.path.join(out_dir, "jobs"),
+            "adaptive_enabled": bool(thresholds and (cfg["near_margin"] is not None or cfg["promotion_gate"])),
+            "note": cfg["note"]}
+    with open(os.path.join(out_dir, "plan.json"), "w", encoding="utf-8") as fh:
+        json.dump(info, fh, indent=2, ensure_ascii=False)
+    return info

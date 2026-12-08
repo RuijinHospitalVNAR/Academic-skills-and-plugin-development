@@ -1,0 +1,347 @@
+schema_version: 1
+id: mc4r-vnar
+name: MC4R × VNAR（de novo binder 设计 + Gs 三元效价读数）
+description: >
+  以 MC4R（黑皮质素受体 4）为靶点的 VNAR de novo binder 设计战役。
+  流程 = S0 生成（boltzgen / AnewOmni / RFD4 beam search）→ S0.0 靶点校准 → S0.5 Mol-1 triage
+  → S0.8 RFD4 partial diffusion 精修 → S1 Mol-1+OD 双轴 → S2 sanity → S3 三元（binder+受体+Gs）
+  → S4 能量与交接。本文件是该场景唯一的差异化配置来源；通用规则见
+  skills/protein-design-workflow/SKILL.md 与 core/。
+tags: [GPCR, VNAR, de-novo, ternary-Gs, RFD4-beam]
+
+scaffold:
+  type: VNAR
+  numbering: {tool: ANARCII, mode: vnar}
+  length_range: [95, 130]
+  disulfides:
+    - name: framework
+      required: true
+      note: 框架保守对（所有 VNAR/VHH 都有）
+    - name: cdr1_cdr3_stitch
+      required: true
+      note: >
+        VNAR 特有：CDR1 Cys 与 CDR3 Cys 缝合（本战役设计实例为 Cys33–Cys97）。
+        ⚠️ 不同设计的 Cys 线性位置不同（实测对照：CD3E VNAR 22/32/83/94、ALCAM VNAR 20/81、
+        RFD4 候选 23/36/88/94）→ 残基号必须由结构判定，不能写死；本场景只声明规则，
+        实际配对由核心 geometry.cys_pairs 按 SG–SG 距离判定。
+        缝合对不作为硬门（部分项目内 VNAR 只有框架对），仅由 free_cys 门兜底。
+  qc:
+    free_cys_allowed: false
+    cys_pair_check: true
+    expected_cys_count: null
+    cys_pairs_required: 1
+    cys_bond_cutoff: 2.5
+    cys_ambiguous_cutoff: 4.0
+  notes: >
+    本战役 8 条模板链（1T6V_N/O、2COQ_A、2YWZ_A、4HGK_C/D、7S83_A/B、8HGI_C/D）全为 VNAR（104–108 aa）。
+    流程与判据同时适用于 VHH；骨架差异只在本段与 extras.scaffold_notes 声明，核心不分支骨架。
+
+target:
+  name: MC4R
+  uniprot: P32245
+  class: GPCR
+  construct:
+    name: mc4r_construct_259aa
+    sequence_file: sequences/target_construct.fasta
+    length: 259
+    note: >
+      构建体 259 aa（非连续片段嵌合：不同区段相对实验 auth 编号的偏移不同，
+      已知 39/48/57 三种偏移）→ 任何「构建体号 ↔ 实验号」换算必须用序列比对，
+      不得用单一偏移（核心 geometry.align_pairs 已按序列比对配对）。
+  msa:
+    path: <WORKSPACE_ROOT>/VNAR_design/results/beam_v3_consistency/mol1_input/msa/mc4r_unpaired_12289.a3m
+    n_seqs: 12289
+    kind: unpaired
+    note: 6e 导出的同一份受体 unpaired MSA；S0.0/S0.5/S1/Mol-1 协议共用
+  templates:
+    binary: []
+    ternary: []
+    note: >
+      S0.0/S0.5/S1 的 Mol-1 与 OD 协议均无模板。历史 AF3 三元输入曾用
+      7PIU(活性)+7F4D(MC1R+αMSH+Gs 活性)+6W25×2(非活性) 模板集；AF3 已退役为保险丝。
+  pocket:
+    residues: [75, 136, 145]
+    numbering: construct
+    residues_named: {N123: 75, F184: 136, V193: 145}
+    description: >
+      设计热点（口袋口沿）。pN162 的接触集（auth 122–130、185–194）与此部分重叠，
+      但 pN162 是插入正构口袋并接触 TM6/TM7 深部（261–288）的拟肽纳米抗体，结合模式不同。
+  notes: >
+    UniProt ID 陷阱：MC4R = P32245，勿用 P33032（= MC5R）；拓扑标签用官方 Topological domain。
+
+assemblies:
+  binary:
+    name: binder + 受体
+    chains:
+      - {id: A, role: binder, source: design}
+      - {id: B, role: target, source: target}
+  ternary:
+    name: binder + 受体 + Gs（α/β/γ）
+    chains:
+      - {id: A, role: binder, source: design}
+      - {id: B, role: target, source: target}
+      - {id: C, role: partner, source: file, name: Galpha_s, sequence_file: sequences/gs_ternary.fasta, record_name: Galpha_s}
+      - {id: D, role: partner, source: file, name: Gbeta, sequence_file: sequences/gs_ternary.fasta, record_name: Gbeta}
+      - {id: E, role: partner, source: file, name: Ggamma, sequence_file: sequences/gs_ternary.fasta, record_name: Ggamma}
+    note: >
+      Gs 三链序列取自 7PIU（链 A/B/G），与历史三元输入一致（189/337/55 aa）。
+      多记录 FASTA 用 record_name 按 header 前缀取记录，避免记录顺序变动导致错链。
+
+engines:
+  primary:
+    name: Mol-1
+    dialect: mol
+    top_level: list
+    version: 1
+    msa_mode: unpaired
+    options: {cycles: 20, note: "cycle 20 不可为提速改（20→10 结果差 0.08 > 待检效应）"}
+    results:
+      layout: mol1
+      metric_keys: {pae: token_pair_pae}
+    note: 2026-11-05 起主引擎；Apache-2.0 可商用；本体系实测 ~45s/seed（不比 AF3 快）
+  orthogonal:
+    name: OpenDDE
+    dialect: opendde
+    top_level: list
+    version: 1
+    msa_mode: unpaired
+    results: {layout: opendde, metric_keys: {pae: token_pair_pae}}
+    note: S1 正交 + S3 三元正交复核；免模板
+  fuse:
+    name: AlphaFold3
+    dialect: alphafold3
+    top_level: dict
+    version: 1
+    msa_mode: unpaired
+    results: {layout: af3}
+    trigger: Mol-1 与 OD 双引擎一致判 A、但后续实验阴性（结构-功能背离）时做第三方复核
+    note: CC-BY-NC 退役为保险丝；日常零成本
+
+protocols:
+  seed_root: 87231
+  s05: {engine: primary, seeds: 5, samples: 1, assembly: binary,
+        note: 单引擎 triage；sample=1（ICC 实证 sample 是伪重复）}
+  s1: {engines: [primary, orthogonal], seeds: 100, samples: 1, assembly: binary,
+       note: Mol-1 + OD 各 100s×1}
+  s3: {engine: primary, seeds: 50, samples: 1, assembly: ternary,
+       note: 主读；Mol-1 三元主读能力待首批候选 + 实验回验}
+  extra:
+    s3_orthogonal: {engine: orthogonal, seeds: 20, samples: 1, assembly: ternary,
+                    note: 初期与主读并行双读；必须配几何核验（门控过 ≠ 姿态对）}
+    s35_ablation: {engine: primary, seeds: 25, samples: 1, assembly: binary,
+                   note: 单向 assay：通过=强内在激活证据；失败不结论}
+
+scheduling:
+  protocols:
+    s05:
+      initial_seeds: 1
+      near_gate: s05_discard
+      near_margin: 0.0567
+      near_gate_seeds: 5
+      promotion_gate: s05_review
+      promotion_seeds: 5
+      note: >
+        首轮仅1 seed以降低大规模筛选的初始算力；按完整输入+seed复用历史结果。
+        缓存ipTM中位数距弃置线≤0.0567或达到复核线时，补齐原协议剩余seeds至5。
+        0.0567是本场景seed-SD中位数，不是跨job SD 0.0121。该策略是算力调度选择，
+        不代表已证明比固定5 seeds更高效或统计等价，也不自动淘汰候选。
+
+calibration:
+  controls:
+    - name: pos_pn162
+      role: positive
+      scaffold: VHH
+      same_binding_mode: false
+      label: pN162（8QJ2 链 D，拟肽纳米抗体，插入正态口袋）
+      evidence: >
+        SEQRES 117 aa；坐标核验：到受体最小距 2.66 Å、5 Å 内重原子 98 个、接触受体 22 个残基
+        （含 122–130 / 185–194）。⚠️ 磁盘上历史文件 *pn162*.json 装的是 Nb35 序列
+        （7PIU/8QJ2 链 N，结合 Gs、离受体 14–21 Å），不能用作受体结合的阳性对照。
+      sequence: QVQLVESGGGLVQPGGSLRLSCAASGSAFSLNVMGWYRQTPGNQRALVAEITKDGSTNYADSAKGRFTISRDNAKNTVHLQMDSLKPEDTAVYYCKARTGRIVRPLDYWGQGTQVTV
+      n_seeds: 5
+    - name: neg_cd3e_c0059
+      role: negative
+      label: 抗 CD3E 的 VNAR（同骨架、无关靶点）
+      evidence: Mol-1/bench_switch/reseed/cd3e_c0059_5seed.json 链 A（148 aa，含 C 端延伸）
+      sequence: MAVEQTPTTTTKEAGESLTINCVLKGSNYALCNTYWYFTKKGATKKERLTNGGRYSVTMTKASKDFSLRISDLRVEDSGTYQCKAWGTAGMPYCDLGFYDYYEGGGTILTVKPGKQPSPPIISLHYSATEEQRANGFLQLITSGHRGQ
+      n_seeds: 5
+    - name: neg_alcam_0011
+      role: negative
+      label: 抗 ALCAM 的 VNAR（同骨架、无关靶点）
+      evidence: Mol-1/bench_switch/reseed/yfnb_vnar_0011_alcam_5seed.json 链 A（101 aa）
+      sequence: VDQTPRTITKETGESLTINCVLKDASYALSGTYWYLTKLDATKWDRISIGGRYSETVNKGSKSFSLRLRDLRVEDSGAYHCEAYVDYSSHHEGRGTFLAVK
+      n_seeds: 5
+  background:
+    dedup_by: binder_sequence
+    duplicate_policy: pool_seeds
+    dedup_scope: global
+    min_seeds: 3
+    strata:
+      - name: keep6e
+        results_glob: <WORKSPACE_ROOT>/VNAR_design/results/beam_v3_consistency/mol1_out/shard_g*/mol1_keep_*/seed_*/predictions/*summary_confidence_sample_0.json
+        inputs_glob: <WORKSPACE_ROOT>/VNAR_design/results/beam_v3_consistency/mol1_input/mol1_keep_*.json
+        note: 6e：16 条件，步 60 最优
+      - name: drop6e
+        results_glob: <WORKSPACE_ROOT>/VNAR_design/results/beam_v3_consistency/mol1_out/shard_g*/mol1_drop_*/seed_*/predictions/*summary_confidence_sample_0.json
+        inputs_glob: <WORKSPACE_ROOT>/VNAR_design/results/beam_v3_consistency/mol1_input/mol1_drop_*.json
+        note: 6e：16 条件，步 30 第 4 名（设计态剪枝淘汰的对照）
+      - name: a1_top3
+        results_glob: <WORKSPACE_ROOT>/VNAR_design/results/beam_v3_consistency/step30_arms/mol1_out/shard_g*/a1_*/seed_*/predictions/*summary_confidence_sample_0.json
+        inputs_glob: <WORKSPACE_ROOT>/VNAR_design/results/beam_v3_consistency/step30_arms/mol1_input/a1_*.json
+        note: 12-07：2COQ_A_r0，步 60 前 3
+      - name: s30_rollout
+        results_glob: <WORKSPACE_ROOT>/VNAR_design/results/beam_v3_consistency/step30_arms/mol1_out/shard_g*/s30_*/seed_*/predictions/*summary_confidence_sample_0.json
+        inputs_glob: <WORKSPACE_ROOT>/VNAR_design/results/beam_v3_consistency/step30_arms/mol1_input/s30_*.json
+        note: 12-07：步 30 六条 rollout
+  rules: {}          # 用核心默认（= plugin §7.6：P50–60 / P75–85 / P40–50 / P80–90 + 阳性−0.10 同型）
+  output:
+    thresholds: s00_thresholds_MC4R_mol1.json
+    report: s00_report_MC4R_mol1.md
+  notes: >
+    背景按 binder 序列去重；重复设计用 pool_seeds（合并全部读数后取中位，顺序无关）。
+    2026-12-07 差分验证（通用核心 vs 官方 s00_calibrate.py，同一批真实结果）：
+    旧口径 keep_first/stratum 下 n=687、各层 n 与中位、合并中位、seed SD、三个对照中位**逐值一致**，
+    仅四个门差 0.001–0.002，根因是层内重复序列的保留顺序（官方用 glob 顺序、核心用排序顺序）——
+    证明旧口径本身顺序相关。默认口径 pool_seeds 下 n=672（22 个重复设计合并，合并读数 3515），
+    运行间 SD 中位 0.0121。当前阈值表：弃置 0.501 / 复核 0.682 / 池下限 0.441 / 轴二 0.725。
+    旧口径（已发布）数值：0.499 / 0.680 / 0.440 / 0.722；差异 ≤0.003，远小于 5-seed 中位 SE ≈0.032。
+
+gates:
+  s05: {discard: 0.501, review: 0.682, source: s00}
+  s1: {pool_floor: 0.441, axis2_highconf: 0.725, axis2_frac_min: 0.5, source: s00,
+       note: 轴二 = 主导簇内 ipTM ≥ 轴二门的单元占比 ≥ 0.5 判高置信（0.5 为结构参考，待校准）}
+  s3:
+    pair_gate: null
+    joint_assembly_frac_min: null
+    source: manual
+    note: >
+      Mol-1 标度的三元对照面板未重建 → pair 门未产出。历史 AF3 标度参考：α-MSH 50% 高 pair
+      = 天然激动剂基准（读数=组装难易度排序，非激动检测器）。任何 pair 判读必须伴随几何核验。
+  s4: {energy_flag_reu: 20.0, note: 能量伪影只 flag 不排序（dG > +20 REU）}
+
+geometry:
+  enabled: true
+  contact_cutoff: 5.0
+  criteria:
+    min_contacts: null
+    min_buried_sasa: null
+    epitope_jaccard_min: null
+    epitope_core_coverage_min: null
+    max_pocket_min_dist: 15.0
+    max_binder_rmsd_vs_ref: 4.0
+    min_contact_recall: 0.5
+    interpenetration_cutoff: null
+  reference:
+    structure: <WORKSPACE_ROOT>/VNAR_design/results/inspection_8qj2_mixup/REF_8QJ2_experiment.pdb
+    target_chain: A
+    binder_chain: D
+    applies_to: [control]
+    note: >
+      8QJ2 实验结构：链 A = MC4R（246 解析残基，auth 39–312）、链 D = pN162（85 解析残基）、
+      链 N = Nb35（结合 Gs 的稳定体，勿误当 pN162）。
+      binder_rmsd_vs_ref 与 contact_recall 只对**同序列对照**有意义（预测 pN162 vs 实验 pN162），
+      因此 applies_to=[control]；设计候选的姿态判据用口袋距离，不与异骨架参照比 RMSD。
+  aggregation: {stat: median, min_pass_frac: 0.5}
+  notes: >
+    判据依据（2026-12-07 用通用核心在真实 OD 三元输出上实测，25 样本）：
+    ① max_pocket_min_dist 15 Å = binder 漂离口袋（0094/0000 型伪影）；
+    ② max_binder_rmsd_vs_ref 4 Å：实验–实验对照（7PIU↔8QJ2 受体 CA RMSD 1.09 Å、94% < 2 Å）；
+       OD 预测真 pN162 实测**中位 9.56 Å（6.8–10.9）→ 判不过**；受体自身叠合 RMSD 仅 1.32 Å（受体可信）；
+    ③ min_contact_recall 0.5：实验 pN162 在 5 Å 重原子口径下接触受体 **32** 个残基
+       （auth 39/42/43/97/100/103/104/122/125/126/129/130/133/184/185/188/189/190/194/197/261–288），
+       OD 预测复现 **25** 个（recall 0.78、jaccard 0.63；4.5 Å 口径 22/25=0.88）→ **该项通过**；
+       ⚠️ 更正：此前记录的「实验 22 接触只复现 5–6」在当前口径下无法复现（任何截断下复现数都 ≥8），
+       引用前必须重算；「门控过 ≠ 姿态对」的正确依据是 **binder 取向 RMSD 9.5 Å + 链间严重碰撞**，
+       不是接触复现率；
+    ④ interpenetration_cutoff **暂置 null（只报告不判门）**：实测 OD 三元 25/25 样本的链间最小重原子距
+       中位 1.50 Å（范围 0.71–2.03；binder–受体 1.89、受体–Gα 1.98、受体–Gβ 1.99），
+       真阳性对照也如此 → 该判据在当前三元协议下无区分力，须先解决三元预测的碰撞/取向问题再启用；
+    ⑤ min_contacts / min_buried_sasa / 表位一致性**待标定**（无实验真值锚定设计骨架的接触数；
+       表位集未定义，MC4R 的表位一致性由 S1 双轴 site/pose 指纹承担，不用静态表位集）。
+
+generation:
+  routes:
+    - {name: boltzgen, role: primary, note: VHH/VNAR 既有路线（aneomini/boltzgen 战役实证）}
+    - {name: anewomni, role: primary, note: 同上}
+    - name: rfd4-beam
+      role: optional
+      config: <WORKSPACE_ROOT>/VNAR_design/results/rfd4_vnar/campaign/vnar_beam_final.yaml
+      playbook: playbook.md
+      note: >
+        定稿配置（12-07）：beam 3×2 不变 / 检查点 30-45-60 / 设计态 WeakInter 五类
+        （疏水 0.8 降权）/ clip v3 标定值 / 不设 save_criteria（每检查点全部评分 rollout 落盘）；
+        环内 oracle 不启用。尚未正式运行。
+  pool:
+    strategy: lineage_dedup
+    id_regex: '^(?P<cond>.+)_rep(?P<rep>\d+)_bsc(?P<bsc>\d)_(?P<k>\d+)$'
+    samples_dir: inference_samples
+    metrics_csv: inference_metrics/per_example_metrics.csv
+    reward_column: search.reward
+    structure_suffix: _generated.cif
+    final_checkpoint: 2
+    early_checkpoint: 0
+    survivors: 3
+    n_branch: 2
+    per_lineage: 1
+    dedup_by: sequence
+    note: >
+      方案 A（12-07 用户确认）：每 rep 候选 = 步 60 幸存 3 条 ∪ 步 30 六条 rollout，
+      按谱系（父状态 = k // 2）去重，每谱系 1 条；步 60 被淘汰的谱系用步 30 两条分支里
+      设计态 reward 较高的一条捞回。≈3 谱系/rep（现状 ≈2）。
+
+refinement:
+  enabled: true
+  position: after_s05
+  engine: rfd4-partial
+  partial_t: [0.1, 0.2]
+  children_per_parent: [3, 4]
+  family_unit: parent_plus_children
+  replacement: {min_gain_sigma: 2.0, require_dual_engine: true}
+  pilot: false
+  note: >
+    B2 定稿（12-07 用户确认）：partial diffusion 是**精修工具**，位置在 S0.5 之后、S1 之前；
+    试点不做。配置 `campaign/vnar_partial.yaml` 的重跑比例需从 0.4167 改为 0.1–0.2（待实施）。
+    S1 每家族只出 1 个代表：子代须 > 亲本 + 2σ（≈0.02）且 Mol-1/OD 双引擎同向才替换亲本。
+
+plugins: {}          # 本场景暂无核心不覆盖的指标；如需骨架/家族特定读数，在此挂 metrics.py
+
+extras:
+  campaign_templates: [1T6V_N, 1T6V_O, 2COQ_A, 2YWZ_A, 4HGK_C, 4HGK_D, 7S83_A, 7S83_B, 8HGI_C, 8HGI_D]
+  design_hotspots: {N123: 口袋口沿, F184: 口袋口沿, V193: 口袋口沿}
+  reference_binder_pose: pN162 插入正构口袋并接触 TM6/TM7 深部（auth 261–288），与设计的口沿表位部分重叠
+  oracle_policy: 环内 oracle 不启用（步 45/60 候选是副本；步 30 oracle 增益引擎特异）；外挂筛选用 Mol-1+OD 双引擎
+  ternary_history: AF3 时代三元模板集 7PIU(活性)+7F4D(MC1R+αMSH+Gs 活性)+6W25×2(非活性)；AF3 真 pN162 三元 0/20（假阴性，机制=三元语境组装失败）
+  known_artifacts: [3893 型链间穿插, 0094/0000 型 binder 漂离口袋, 步 60 同胞副本（序列完全相同 73%）]
+  pending:
+    - vnar_partial.yaml 重跑比例 0.4167 → 0.1–0.2
+    - 候选池 family 字段 + 按 S0.5 标签导出 PD 输入（s05_labels / pd_manifest / family_table 三脚本）
+    - vnar_beam_final.yaml 端到端首跑
+    - Mol-1 标度三元对照面板重建（产出 S3 pair 门）
+    - 几何门 min_contacts / min_buried_sasa / 表位一致性标定
+
+docs:
+  handoff: <WORKSPACE_ROOT>/handoff-RFD4-Proteina.md
+  playbook: playbook.md
+  evidence:
+    - {claim: 设计态 WeakInter beam 是"弱但真实"的粗筛；KEEP 中位 ipTM 0.29、88% < 0.5,
+       source: handoff-RFD4-Proteina.md §6a-6k, date: '2026-12-06'}
+    - {claim: 外挂 oracle 认同率 AF3 55.0% / Mol-1 60.9%（输入级 63.6% 显著）；两引擎 ρ=0.336,
+       source: handoff-RFD4-Proteina.md 6c/6e, date: '2026-12-06'}
+    - {claim: 设计在步 30 定型，步 45/60 分叉产副本；方案 A 候选池每 rep ≈3 谱系,
+       source: handoff-RFD4-Proteina.md 12-07 多样性量测, date: '2026-12-07'}
+    - {claim: OD 三元门控可靠但门控过 ≠ 姿态对：真 pN162 受体叠合后 binder CA RMSD 中位 9.56 Å（受体自身 1.32 Å）、接触复现 25/32（recall 0.78）、链间最小重原子距中位 1.50 Å（25/25 样本）,
+       source: 通用核心 geometry 在 opendde_true_output 上的实测, date: '2026-12-07'}
+    - {claim: S0.0 阈值表（弃置 0.501 / 复核 0.682 / 池下限 0.441 / 轴二 0.725；分离度 +0.429 通过）,
+       source: 通用核心 calibrate（pool_seeds 口径）复算, date: '2026-12-07'}
+    - {claim: 旧口径（keep_first/stratum）阈值 0.499 / 0.680 / 0.440 / 0.722，n=687；与新口径差 ≤0.003,
+       source: VNAR_design/results/mc4r_s00_calib/s00_thresholds_MC4R_mol1.json + 官方脚本重跑对拍, date: '2026-12-07'}
+    - {claim: 同一 binder 序列 + 同一受体 + 同一 MSA + 同一 seed 在不同 job 读数不同（例：seed 87231 → 0.3733 / 0.3940 / 0.3689）；运行间 SD 中位 0.0121,
+       source: beam_v3_consistency 与 step30_arms 的 Mol-1 结果对拍, date: '2026-12-07'}
+  limitations:
+    - 阳性对照 pN162 是插入正构口袋的拟肽纳米抗体（VHH），与针对口袋口沿的 VNAR 设计**不同骨架且不同结合模式**；它只锚定「真结合者的 ipTM 水平」，不代表设计模式 → 轴二门主用背景项。
+    - 背景来自 beam_v3（设计态 beam）候选；定稿流程（方案 A）的候选池分布与之接近但不相同，首批运行后应复核。
+    - S1 池下限与轴二门用于 100-seed S1 读数，这里由 5-seed 背景外推，属结构参考。
+    - Mol-1 与 AF3 的 ipTM 绝对值不可互换；本表只对本协议有效（换引擎/版本/seeds/MSA 策略/模板集须重校准）。
+    - 无实验真值：面板校准的是「引擎读数分布」，不是结合真实性。
+    - "引擎跨运行不可复现：同一序列+同一受体+同一 MSA+同一 seed 在不同 job 读数不同（单 seed 差可达 ~0.026，运行间 SD 中位 0.0121）。任何小于该量级的差异都不得当作信号；重复设计必须合并读数（pool_seeds）而不是丢弃。"
+    - 几何门的 min_contacts / min_buried_sasa / 表位一致性尚未标定；穿插判据因当前三元协议无区分力而只报告不判门，当前硬门为口袋漂离与对照 RMSD。

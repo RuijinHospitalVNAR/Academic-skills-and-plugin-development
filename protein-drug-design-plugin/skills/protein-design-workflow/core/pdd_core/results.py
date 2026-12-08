@@ -1,0 +1,171 @@
+"""results — 引擎结果解析（输出布局与读数键名适配）。
+
+布局是引擎特定的目录约定，核心通过 layout 名（或 custom 正则）适配，不硬编码某战役路径：
+  mol1 / opendde : .../<job>/seed_<seed>/predictions/<job>_summary_confidence_sample_<n>.json
+  af3            : .../<job>/seed-<seed>_sample-<n>/<job>_summary_confidences.json
+读数键名同样可适配（mol/OD 用 token_pair_pae，AF3 用 pae）。
+"""
+from __future__ import annotations
+
+import collections
+import glob
+import json
+import os
+import re
+from typing import Any, Dict, Iterable, List, Optional
+
+LAYOUT_REGEX = {
+    "mol1": r"(?P<job>[^/]+)/seed_(?P<seed>\d+)/predictions/[^/]*summary_confidence_sample_(?P<sample>\d+)\.json$",
+    "opendde": r"(?P<job>[^/]+)/seed_(?P<seed>\d+)/predictions/[^/]*summary_confidence_sample_(?P<sample>\d+)\.json$",
+    "af3": r"(?P<job>[^/]+)/seed-(?P<seed>\d+)_sample-(?P<sample>\d+)/[^/]*summary_confidences\.json$",
+}
+DEFAULT_METRIC_KEYS = {"iptm": "iptm", "ptm": "ptm", "chain_pair_iptm": "chain_pair_iptm",
+                       "ranking_score": "ranking_score", "pae": "pae"}
+
+
+def _regex_for(engine: Dict[str, Any]) -> re.Pattern:
+    res = engine.get("results") or {}
+    layout = res.get("layout", "mol1")
+    pat = res.get("path_regex") or LAYOUT_REGEX.get(layout)
+    if not pat:
+        raise ValueError(f"layout={layout} 需要 path_regex")
+    return re.compile(pat)
+
+
+def extract_metrics(summary: Dict[str, Any], metric_keys: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    keys = dict(DEFAULT_METRIC_KEYS)
+    keys.update(metric_keys or {})
+    out: Dict[str, Any] = {}
+    for logical, actual in keys.items():
+        if actual in summary:
+            out[logical] = summary[actual]
+    return out
+
+
+def scan_records(root: str, engine: Dict[str, Any], allowed_seeds: Optional[Iterable[int]] = None,
+                 summary_glob: Optional[str] = None, sample: Optional[int] = None,
+                 exclude_globs: Optional[Iterable[str]] = None) -> List[Dict[str, Any]]:
+    """扁平记录列表：每个 (job, seed, sample) 一条。
+
+    sample=None 收全部样本（几何门用）；sample=0 只收 sample 0（校准/打标用，与
+    「seeds × sample 1」协议一致——多样本输出若不限定会互相覆盖）。
+    """
+    import fnmatch
+    res = engine.get("results") or {}
+    rx = _regex_for(engine)
+    sglob = summary_glob or res.get("summary_glob", "*summary_confidence*.json")
+    st_glob = res.get("structure_glob", "*.cif")
+    allowed = set(int(s) for s in allowed_seeds) if allowed_seeds is not None else None
+    excl = list(exclude_globs or [])
+    out: List[Dict[str, Any]] = []
+    has_glob = any(ch in root for ch in "*?[")
+    pattern = root if has_glob else os.path.join(root, "**", sglob)
+    files = [f for f in sorted(glob.glob(pattern, recursive=True)) if os.path.isfile(f)]
+    if has_glob and not files:
+        # 传入的是「目录级 glob」（如 <root>/<id>_[PN]*）→ 补上 **/summary_glob 再试
+        files = sorted(glob.glob(os.path.join(root, "**", sglob), recursive=True))
+        files = [f for f in files if os.path.isfile(f)]
+    for f in files:
+        norm = f.replace(os.sep, "/")
+        if excl and any(fnmatch.fnmatch(norm, p) for p in excl):
+            continue
+        m = rx.search(norm)
+        if not m:
+            continue
+        seed = int(m.group("seed"))
+        if allowed is not None and seed not in allowed:
+            continue
+        smp = int(m.group("sample")) if m.groupdict().get("sample") else None
+        if sample is not None and smp is not None and smp != sample:
+            continue
+        try:
+            summary = json.load(open(f, encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            continue
+        d = os.path.dirname(f)
+        structs = sorted(glob.glob(os.path.join(d, st_glob)))
+        struct = None
+        if structs:
+            # 优先与本样本编号对应的结构文件
+            tag = f"_sample_{smp}" if smp is not None else None
+            hit = [s for s in structs if tag and tag in os.path.basename(s)] if tag else []
+            struct = (hit or structs)[0]
+        out.append({"job": m.group("job"), "seed": seed, "sample": smp, "summary_path": f,
+                    "structure": struct, "summary": summary,
+                    **extract_metrics(summary, res.get("metric_keys"))})
+    return out
+
+
+def scan(root: str, engine: Dict[str, Any], allowed_seeds: Optional[Iterable[int]] = None,
+         summary_glob: Optional[str] = None, sample: Optional[int] = 0,
+         exclude_globs: Optional[Iterable[str]] = None) -> Dict[str, Dict[int, Dict[str, Any]]]:
+    """返回 {job: {seed: 记录}}（默认只取 sample 0，与 seeds×sample 1 协议一致）。"""
+    out: Dict[str, Dict[int, Dict[str, Any]]] = collections.defaultdict(dict)
+    for rec in scan_records(root, engine, allowed_seeds=allowed_seeds, summary_glob=summary_glob,
+                            sample=sample, exclude_globs=exclude_globs):
+        out[rec["job"]][rec["seed"]] = rec
+    return dict(out)
+
+
+def read_input_sequence(path: str, chain_index: int = 0) -> Optional[str]:
+    """从引擎输入 json 取某条链的序列（用于按序列去重/核验身份）。"""
+    try:
+        d = json.load(open(path, encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return None
+    d0 = d[0] if isinstance(d, list) else d
+    seqs = d0.get("sequences") or []
+    if chain_index >= len(seqs):
+        return None
+    node = seqs[chain_index]
+    for key in ("proteinChain", "protein"):
+        if key in node:
+            return node[key].get("sequence")
+    return None
+
+
+def job_sequences(inputs_glob: str, chain_index: int = 0) -> Dict[str, str]:
+    """{job 名: 序列}。兼容「一文件一 job」与「一文件多 job（顶层 list 多条）」两种输入形态。"""
+    out: Dict[str, str] = {}
+    for f in glob.glob(inputs_glob):
+        try:
+            d = json.load(open(f, encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            continue
+        entries = d if isinstance(d, list) else [d]
+        for d0 in entries:
+            if not isinstance(d0, dict):
+                continue
+            name = d0.get("name") or os.path.splitext(os.path.basename(f))[0]
+            seqs = d0.get("sequences") or []
+            if chain_index >= len(seqs):
+                continue
+            node = seqs[chain_index]
+            for key in ("proteinChain", "protein"):
+                if key in node and node[key].get("sequence"):
+                    out[name] = node[key]["sequence"]
+                    break
+    return out
+
+
+def pair_value(rec: Dict[str, Any], a: int, b: int) -> Optional[float]:
+    """chain_pair_iptm[a][b]（容忍 list/dict 两种形态）。"""
+    cp = rec.get("chain_pair_iptm")
+    if cp is None:
+        return None
+    try:
+        if isinstance(cp, list):
+            return float(cp[a][b])
+        return float(cp[str(a)][str(b)])
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def summarize_seeds(vals: List[float]) -> Dict[str, Optional[float]]:
+    import statistics
+    if not vals:
+        return {"n": 0, "median": None, "mean": None, "sd": None, "min": None, "max": None}
+    return {"n": len(vals), "median": round(statistics.median(vals), 4),
+            "mean": round(statistics.fmean(vals), 4),
+            "sd": round(statistics.pstdev(vals), 4) if len(vals) > 1 else 0.0,
+            "min": round(min(vals), 4), "max": round(max(vals), 4)}

@@ -1,0 +1,322 @@
+schema_version: 1
+id: tnfr1-vhh
+name: TNFR1 × VHH（亲和力成熟：五引擎文库 + 级联漏斗 + 融合排名交付）
+description: >
+  以 TNFR1（TNFRSF1A）胞外域为靶点的 VHH 亲和力成熟战役：从 GSK/Domantis 专利数据出发，
+  经 FR 溯源 → 热点扫描 → 五引擎突变文库 → 级联漏斗（liabilities → triage → 精筛 → 正交 →
+  能量 → 终检）→ 三源融合排名，交付提交候选。
+  本场景把该战役映射到与 de novo 场景**同一套 S0–S4 级联词汇**（生成=文库、triage=C0.5、
+  精筛=C1、正交=C2、能量=C4、终检=C5）；专有阶段（FR 溯源/热点扫描/约束文件/赛规合规/独立终审）
+  放在 extras，核心不执行但会显式列出。
+tags: [TNFR-superfamily, VHH, affinity-maturation, multi-engine-library, competition]
+
+scaffold:
+  type: VHH
+  numbering: {tool: ANARCII, mode: vhh}
+  length_range: [110, 130]
+  disulfides:
+    - name: framework
+      required: true
+      note: 框架保守对；VHH 无 CDR1–CDR3 缝合对
+  qc:
+    free_cys_allowed: false
+    cys_pair_check: true
+    expected_cys_count: null
+    cys_pairs_required: 1
+    cys_bond_cutoff: 2.5
+    cys_ambiguous_cutoff: 4.0
+    max_identity_to_reference: 0.70
+    note: >
+      赛规新颖性口径为 **CDR-only identity ≤ 70%**（vs 专利+家族+母本库），标记不剔除；
+      序列 liabilities 预扫（NG/NS、DG/DS、M/W 氧化、游离 Cys、NXS/T 糖基化、pI 漂移）
+      属零 GPU 前置阶段（C3）。
+  notes: >
+    母本为**非经典 VHH**（hallmark 残基 V42/G49/L50/W52），ANARCII 必须 `seq_type="vhh"`；
+    VHH-only 119 aa（VHH-Fc 成熟链 346 aa）。
+    ANARCII 构体↔IMGT 映射（本项目实证）：33→38、47→52、99→107、106→115；
+    CDR 构体区 = 26-33 / 51-58 / 97-109（区域依赖偏移，必须显式化，禁线性索引）。
+
+target:
+  name: TNFR1
+  uniprot: P19438
+  class: TNFR-superfamily
+  construct:
+    name: TNFR1_ECD_30-211
+    sequence_file: sequences/target_and_parents.fasta
+    record_name: target_ecd_30-211
+    length: 182
+    note: >
+      可溶 ECD 构建体 30-211（182 aa）。备选构建体 32-223（192 aa）见项目
+      `inputs/sequences.fasta`；本场景主体系用 30-211（与 P2 1:1 = 119+182 = 301 aa 吻合）。
+  msa:
+    path: <WORKSPACE_ROOT>/TNFR1-SDAbs-design/inputs/msa_capped/TNFR1_ECD_30-211.a3m
+    n_seqs: 4097
+    kind: unpaired
+    note: >
+      三引擎共用同一份 cap 4096（+query = 4097 条）的 MSA，保证可比并防 24GB OOM。
+      VHH 侧用 `inputs/msa_capped/1206_VHH_only.a3m`（同为 4097 条）。
+  templates:
+    binary: []
+    ternary: []
+    note: >
+      C 阶段协议无模板；亲和力成熟的**热点/pose 基准**用单一最高分结构
+      `od_P2_1206_seed_87239.cif`（ipTM 0.964/0.966，210 seed 全局最高），
+      属场景专属资产（见 extras），不进核心的模板集。
+  notes: >
+    靶点有 MSA、设计链无 MSA 是赛方 ESMFold2 终检口径的前提。
+
+assemblies:
+  binary:
+    name: P2（1:1）VHH + TNFR1 ECD
+    chains:
+      - {id: A, role: binder, source: design}
+      - {id: B, role: target, source: target}
+    note: 301 aa（119 + 182），C 阶段主体系
+  extra:
+    p1_2to2:
+      name: P1（2:2）VHH-Fc 同源二聚 × 2 ECD
+      chains:
+        - {id: A, role: binder, source: file, name: VHH-Fc_1, sequence_file: sequences/target_and_parents.fasta, record_name: vhffc_1206}
+        - {id: B, role: target, source: target}
+        - {id: C, role: binder, source: file, name: VHH-Fc_2, sequence_file: sequences/target_and_parents.fasta, record_name: vhffc_1206}
+        - {id: D, role: target, source: target}
+      note: >
+        1056 aa（2×346 + 2×182）。⚠️ 链 id 与两条 VHH-Fc 的取向须与项目历史输入核对后再用；
+        本场景未在核心里跑过 P1（OD 在该体系 OOM，见 extras.od_p1_oom）。
+    p3_2to1:
+      name: P3（2:1）VHH-Fc 同源二聚 × 1 ECD
+      chains:
+        - {id: A, role: binder, source: file, name: VHH-Fc_1, sequence_file: sequences/target_and_parents.fasta, record_name: vhffc_1206}
+        - {id: B, role: binder, source: file, name: VHH-Fc_2, sequence_file: sequences/target_and_parents.fasta, record_name: vhffc_1206}
+        - {id: C, role: target, source: target}
+      note: >
+        874 aa（2×346 + 182）。全局 ipTM 被柔性铰链稀释（1206 0.39-0.43 / 1208 0.42-0.54），
+        必须用 chain_pair_iptm 分解。
+
+engines:
+  primary:
+    name: Mol-1
+    dialect: mol
+    top_level: list
+    version: 1
+    msa_mode: unpaired
+    results: {layout: mol1, metric_keys: {pae: token_pair_pae}}
+    note: >
+      C0/C0.5/C1 主引擎。⚠️ Mol-1 summary json 只有链级聚合、**无全 PAE** →
+      C 阶段必须加 `--need_atom_confidence true`（dumper 另存 `*_full_data_sample_N.json`
+      含 token_pair_pae；+39% 耗时）。存量 210 结构无 PAE，WT 基线补跑数 seed 即可。
+      输出布局为双层 `<job>/<job>/seed_<s>/predictions/`（核心 mol1 正则已兼容）。
+  orthogonal:
+    name: OpenDDE
+    dialect: opendde
+    top_level: list
+    version: 1
+    msa_mode: unpaired
+    results: {layout: opendde, metric_keys: {pae: token_pair_pae}}
+    note: >
+      C2 正交（top1000 × 25s×1，免 MSA 免模板；confirm_frac 注记级）。
+      OD 默认存 full_data（P2 系全有 PAE）。⚠️ OD 在 P1（1056 token）不可行（OOM）。
+
+protocols:
+  seed_root: 87231
+  s05: {engine: primary, seeds: 5, seeds_mode: contiguous, samples: 1, assembly: binary,
+        note: C0.5 全池 triage（5s×1，双轴 ipTM/ipSAE，任一越线触发）}
+  s1: {engines: [primary], seeds: 25, seeds_mode: contiguous, samples: 1, assembly: binary,
+       note: C1 精筛起步 25s×1（姿态收敛 wilson_lb≥0.5 + 表位 Jaccard gate）}
+  extra:
+    s1_deep: {engine: primary, seeds: 100, seeds_mode: contiguous, samples: 1, assembly: binary,
+              note: C1 深筛上限 100s×1}
+    c2_orthogonal: {engine: orthogonal, seeds: 25, seeds_mode: contiguous, samples: 1, assembly: binary,
+                    note: C2 top1000 OD 25s×1 正交}
+    c0_baseline: {engine: primary, seeds: 20, seeds_mode: contiguous, samples: 1, assembly: binary,
+                  note: C0 WT 基线（20 seeds 重跑带 need_atom_confidence；协议可复现验证）}
+
+scheduling:
+  protocols:
+    s05:
+      initial_seeds: 1
+      promotion_gate: s05_review
+      promotion_seeds: 5
+      note: >
+        C0.5 首轮仅1 seed以降低全池初始算力；按完整输入+seed复用历史结果，达到WT锚复核线者补齐至5 seeds。
+        本场景无候选内跨seed SD中位数，不启用near_gate，不借用其他靶点噪声带宽。
+        该策略是算力调度选择，不自动淘汰，也不改变WT门值与ipSAE双轴/场景C1几何要求。
+
+calibration:
+  positive_control: p2_1206_c0smoke
+  controls:
+    - name: p2_1206_c0smoke
+      role: positive
+      scaffold: VHH
+      same_binding_mode: true
+      label: 1206 WT VHH + TNFR1 ECD（WT 锚）
+      evidence: >
+        序列取自项目 `inputs/sequences.fasta` 的 `1206_VHH_only`（119 aa），
+        与 `inputs/msa_capped/1206_VHH_only.a3m` 的 query 逐字符一致。
+      sequence_file: sequences/target_and_parents.fasta
+      record_name: parent_1206_vhh
+      n_seeds: 1
+      seed_list: [99001]
+      note: >
+        当前校准对照仍只用 seed_99001 单 seed 冒烟；`outputs/mol_c0/` 的同名 20-seed 基线已存在，
+        2026-12-08 已用原输入 `P2_1206_c0.json` 完成 20/20 结果登记核验。
+        正式改用 20-seed WT 基线做校准前，须先把对照 seed_list 与 `--controls-root`/job 名对齐，
+        再重跑 calibrate 复核门值；在此之前门值仍按单 seed 冒烟解释。
+  background:
+    dedup_by: job
+    duplicate_policy: pool_seeds
+    min_seeds: 3
+    strata:
+      - name: mol_c05_pool
+        results_glob: <WORKSPACE_ROOT>/TNFR1-SDAbs-design/outputs/mol_c05/*/*/seed_*/predictions/*summary_confidence_sample_0.json
+        note: >
+          C0.5 全池（7144 条 × 5s×1）。本场景的定线是 **WT 锚 + 池内分位**（跑与定线解耦），
+          不是 §7.6 的背景分位阈值表；背景层在此仅供分布诊断与未来补做阈值表。
+  rules: {}
+  output:
+    thresholds: s00_thresholds_TNFR1_mol1.json
+    report: s00_report_TNFR1_mol1.md
+  notes: >
+    本战役**没有**无关靶点阴性对照，也没有 §7.6 意义上的阳性/阴性面板——
+    校准锚是 WT 本身（C0）+ 池内分位。`calibrate` 在此场景只作分布诊断；
+    对照 seed 数不足会返回 2（未完成锚定），属预期行为。
+
+gates:
+  s05:
+    discard: 0.9511
+    review: 0.9515
+    source: manual
+    note: >
+      C0 WT 锚定线（ipTM 0.9519±0.0004）：弃置 = mean−2σ = 0.9511、复核 = mean−1σ = 0.9515；
+      ipSAE 双轴对应线 0.9087。⚠️ WT σ 极窄（<0.001）→ 此线近乎「不低于 WT」；
+      C0.5 分布出来后若幸存率 <5%，必须改**池内分位定线**（bottom20% 弃置 + 双轴≥WT 直升），
+      跑与定线解耦。
+  s1:
+    pool_floor: null
+    axis2_highconf: null
+    axis2_frac_min: null
+    source: manual
+    note: >
+      C1 = 姿态收敛 wilson_lb≥0.5 + 表位 gate（core7 + extended12：Jaccard≥0.5 主判 +
+      core 覆盖≥60% 辅判）。C1 近饱和（PASS 1341/1343）= C0.5 先验池质量验证，
+      **排序判据留给 C2/C4**（gate 与排序分层）。
+  s3: {pair_gate: null, source: unset, note: 非 GPCR，无三元效价读数}
+  s4:
+    energy_flag_reu: null
+    note: >
+      C4 双能量口径直评 Mol-1 top 结构（**弃 MD**：预测结构做 MD 松弛反而引入 pose 漂移噪声）：
+      ① PyRosetta InterfaceAnalyzer（dG_separated / dG_cross；WT 基线 relax 后 dG_separated=−53.05 REU）
+      ② MM/GBSA（不松弛直算）。HIGH_VAR 分层：std>2 REU。
+      C5 独立口径终检 = ESMFold2（1seed1sample / 无模板 / 仅 TNFR1 链 MSA），≥WT 过线。
+
+geometry:
+  enabled: false
+  contact_cutoff: 5.0
+  criteria:
+    min_contacts: null
+    min_buried_sasa: null
+    epitope_jaccard_min: null
+    epitope_core_coverage_min: null
+    max_pocket_min_dist: null
+    max_binder_rmsd_vs_ref: null
+    min_contact_recall: null
+    interpenetration_cutoff: null
+  notes: >
+    **本场景未启用核心几何硬门**：pose/表位判据由 C1 的 wilson_lb + 表位 Jaccard gate 承担
+    （表位集是 A0 阶段从单一模板重提的 core7 + extended12，属场景专属资产）。
+    未来接入的可用锚点：A0+（61 构象）实测**界面总埋藏 ~640 Å²**、27/28 位双阈值(4.5/5.0 Å)
+    接触频率=1.0、模板 paratope 16（≥2 原子口径 15）/ epitope 12、
+    模板 vs 三引擎共识 Jaccard 0.938；参照结构 `od_P2_1206_seed_87239.cif`。
+
+generation:
+  routes:
+    - {name: LigandMPNN, role: primary, note: B1 多样性主力（T 梯队 0.1/0.2/0.3/0.5；--omit_AA C；301aa batch 128）}
+    - {name: AntiBMPNN, role: primary, note: B2 家族先验锚（家族恢复率 92-98%，高收敛）}
+    - {name: IgGM, role: primary, note: B3 单点位频率谱（每 batch 1 个 X 枚举；病态收敛正常）}
+    - name: RFD4-Proteina
+      role: optional
+      note: >
+        B4 界面微调 + 冲突变数。本战役只跑了 inverse_folding（骨架全锁），
+        partial diffusion 从未真跑——官方定案是 partial diffusion 才是增亲和主力，
+        下一轮必须补两路线头对头。
+    - name: AnewOmni
+      role: disabled
+      note: >
+        B5 本战役出局并已彻底关闭：Chothia 整段 CDR 重生成与位点级约束不兼容
+        （无 indel 的 259 条锁位违例 259/259）；HCDR1-only 补救方案经用户裁决放弃。
+
+refinement:
+  enabled: false
+  position: after_s05
+  engine: rfd4-partial
+  partial_t: [0.3, 0.5]
+  note: >
+    本战役未使用 partial diffusion。⚠️ 官方语义：`partial_t` 近 1 = 几乎不加噪/最保真、
+    近 0 = 重噪声；官方抗体示例用 `partial_trajectory_fraction_steps=0.4167`。
+    历史记录的「partial_t 0.3-0.5」按官方语义是**重噪声**（大改）。
+
+plugins: {}
+
+extras:
+  systems:
+    P1: {stoichiometry: 2:2, tokens: 1056, status: OD 不可行（OOM），由 AF3+Mol-1 覆盖}
+    P2: {stoichiometry: 1:1, tokens: 301, status: C 阶段主体系}
+    P3: {stoichiometry: 2:1, tokens: 874, status: 全局 ipTM 被柔性铰链稀释，须 chain_pair_iptm 分解}
+  od_p1_oom: >
+    1056-token 体系 OOM 点在 diffusion conditioning 的 pair_z layernorm（单次请求 3.97GB 恒定），
+    进程占用 20.5GB 与 MSA 深度无关（1024/2048/4096 三档相同）；triatt torch 反而恶化（6.38GB）；
+    OD CLI 无行分块旗标（Mol-1 有 `--infer_setting.diffusion_conditioning_row_chunk_size` 所以能跑）。
+    Mol-1 P1 r5 方案：4096 MSA + trimul torch + row_chunk_size 256 + chunk_size 256（23.9GB 贴上限存活）。
+  msa_cap: 4096（三引擎共用同一份，保证可比 + 24GB OOM 防护）
+  template: od_P2_1206_seed_87239.cif（ipTM 0.964/0.966；ipSAE(max) 0.936 / ipSAE_d0chn 0.973；210 seed 全局最高）
+  stage0_fr: ANARCII VHH 切分 + 胚系鉴定 + **FR 招募位排查**（W47/H50 招募位 ΔΔG 10.1/8.5 REU → 全 FR 锁死）
+  stageA_hotspot:
+    A0: 模板 paratope 16（≥2 原子口径 15）/ epitope 12；vs 三引擎共识 Jaccard 0.938
+    A1: PyRosetta r387 丙氨酸扫描；WT 笛卡尔约束 relax 0.892 Å、dG_separated −53.05 REU；31 突变（paratope 16 + epitope 12 + 阴性对照 3）；阴性对照 |ΔΔG|≤1.56、ΔΔG-接触原子数 Spearman 0.548 (p=0.028)
+    A0plus: 61 构象接触频率；27/28 位双阈值(4.5/5.0Å) 频率=1.0；界面总埋藏 ~640 Å²
+    constraints: 三约束文件（B1-B3 固定+允许 / B4 抗原锚点 / C1 表位 gate）
+  stageB_library:
+    B6: b6_merge_pool.py 统一池（统一 IMGT → 去重 → new_cys 剔除 → 位点级共识标记 → 排序键）
+    consensus: 30A→S 四引擎一致（最强）；102R→K 双引擎一致且家族实证恰是 K
+    delivery_consensus: D107E 48/49 + Y108H 46/49 = 亲和主驱动推断 → SPR 单点/双点建议序
+  stageC_cascade:
+    C3: liabilities 序列合规预扫（零 GPU 前置）
+    C0: WT 基线 20 seeds（ipTM 0.9519±0.0004；ipSAE 基线）
+    C05: 全池 7144 × Mol-1 5s×1 双轴 triage（分位定线）
+    C1: 幸存者 25-100s×1（wilson_lb≥0.5 + 表位 Jaccard gate）
+    C2: top1000 OD 25s×1 正交（confirm_frac 注记级）
+    C4: 双能量（PyRosetta InterfaceAnalyzer + MM/GBSA；弃 MD）+ HIGH_VAR 分层
+    C45: ANARCII 合规（vs 专利+家族+母本库 identity；标记不剔除）
+    C5: ESMFold2 独立口径终检（1seed1sample / 无模板 / 仅 TNFR1 链 MSA；≥WT 过线）
+    fusion: 0.5·能量秩 + 0.25·表位收敛秩 + 0.25·正交秩；DIVERGENT→EXCLUDE
+  competition_rules:
+    novelty: CDR-only identity ≤ 70%（vs 专利+家族+母本库），标记不剔除
+    final_check: ESMFold2 ipSAE 1seed1sample 无模板（靶点有 MSA、设计链无）
+    independent_audit: 独立终审不读中间产物，从原始 fasta/json/库全量重算（fasta↔json 逐字节、CDR 窗 join 逐位 diff、新颖性复核、队内去重）
+  engineering:
+    sandbox: 长任务 setsid 或阻塞式 run_in_background（nohup 延迟收割实证 4 次）
+    keepalive: crontab 每 2min 拉活 + 远端 watchdog（只杀自家容器名，防误杀共存项目）
+    verification: 判完成用逐 job cif 计数（docker 自动建空目录会让目录计数虚高）+ E1 矩阵对账
+
+docs:
+  handoff: <WORKSPACE_ROOT>/TNFR1-SDAbs-design/handoff-TNFR1-SDAbs-design.md
+  playbook: playbook.md
+  evidence:
+    - {claim: C0 WT 基线 ipTM 0.9519±0.0004（与旧锚 0.952 复现一致 = 协议可复现）,
+       source: handoff-TNFR1-SDAbs-design.md 2026-11-12, date: '2026-11-12'}
+    - {claim: 模板 od_P2_1206_seed_87239.cif ipTM 0.964 / ipSAE(max) 0.936（210 seed 全局最高）,
+       source: handoff-TNFR1-SDAbs-design.md, date: '2026-11'}
+    - {claim: A0 模板 paratope 16 / epitope 12，vs 三引擎共识 Jaccard 0.938,
+       source: handoff-TNFR1-SDAbs-design.md, date: '2026-11'}
+    - {claim: C0.5 全池 7144/7144 收官；C1 近饱和（PASS 1341/1343）→ 排序留给 C2/C4,
+       source: handoff-TNFR1-SDAbs-design.md 2026-11-20, date: '2026-11-20'}
+    - {claim: B5 AnewOmni 彻底关闭（锁位违例 259/259；HCDR1-only 补救经用户裁决放弃）,
+       source: handoff-TNFR1-SDAbs-design.md, date: '2026-11'}
+  limitations:
+    - 无无关靶点阴性对照，也无 §7.6 意义下的阳性/阴性面板：校准锚是 WT 本身 + 池内分位。
+    - C0 基线的 20-seed 输出当前不在 `outputs/mol_c0/`（只有 1 seed 冒烟）→ `calibrate` 会返回「未完成锚定」。
+    - WT σ 极窄（<0.001）使 mean−2σ 线近乎「不低于 WT」；幸存率 <5% 时必须改池内分位定线。
+    - P1 体系 OD 不可行（OOM）；P3 全局 ipTM 被柔性铰链稀释，必须 chain_pair_iptm 分解。
+    - 核心几何硬门未启用；表位/姿态判据依赖场景专属的 A0 表位集与 C1 口径。
+    - partial diffusion 从未真跑（B4 只跑 inverse_folding）→ 增亲和主力路线在本战役缺位。
+    - 引擎跨运行不可复现（另一场景实测）：小于运行间 SD 的差异不得当作信号。

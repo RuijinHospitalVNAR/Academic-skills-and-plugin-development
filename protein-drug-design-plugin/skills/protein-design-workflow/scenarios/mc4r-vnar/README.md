@@ -1,0 +1,142 @@
+# 场景：MC4R × VNAR（`mc4r-vnar`）
+
+de novo binder 设计 + Gs 三元效价读数。本目录是该场景**唯一的差异化配置来源**；
+通用规则在 `../../SKILL.md` 与 `../../core/`，本文件只讲「这个场景怎么用、为什么这么配」。
+
+## 1. 这个场景做什么
+
+```text
+S0 生成（boltzgen / AnewOmni / RFD4 beam search）
+  → S0.0 靶点校准（Mol-1：3 对照 + 候选库背景 → 阈值表）
+  → S0.5 Mol-1 5s×1 triage（弃置 / 复核 / PASS）
+  → S0.8 RFD4 partial diffusion 精修（B2 定稿：S0.5 之后、S1 之前；试点不做）
+  → S1 Mol-1 + OD 各 100s×1 双轴
+  → S2 sanity → S3 三元（binder + 受体 + Gα/Gβ/Gγ）→ S4 能量与交接
+```
+
+## 2. 怎么用（命令）
+
+```bash
+CORE=../../core
+S=.                       # 本目录
+export PDD_WORKSPACE_ROOT=/path/to/workspace     # 替换为实际工作区根目录
+
+# 0) 校验配置（schema + 语义；缺占位符/序列长度不符/MSA 记录数不符都会报错）
+python3 $CORE/pdd.py validate --scenario $S
+
+# 1) S0.0：生成对照的引擎输入（阳性 1 + 阴性 2；落盘后自动校验顶层类型与 MSA 路径）
+python3 $CORE/pdd.py build-controls --scenario $S --out <面板目录> --engine primary --protocol s05
+
+# 2) 跑完引擎后汇总阈值表（对照 + 背景 → s00_thresholds_*.json + 报告）
+python3 $CORE/pdd.py calibrate --scenario $S --out <面板目录> \
+       --controls-root <面板目录>/primary_out
+
+# 2b) 新候选首轮：1 seed；同序列别名不重复生成作业
+python3 $CORE/pdd.py schedule --scenario $S --protocol s05 --candidates <id,sequence.csv> --out <首轮目录>
+# 引擎完成后登记（输入与结果同名同 seed 且指纹匹配才登记）
+python3 $CORE/pdd.py cache --scenario $S --protocol s05 --engine primary \
+       --requests <首轮目录>/requests.jsonl --results '<结果 glob>' --out <缓存目录>
+# 已有读数中位数距弃置线≤0.0567或达到复核线时，只补剩余 seed至原协议5个
+python3 $CORE/pdd.py schedule --scenario $S --protocol s05 --candidates <id,sequence.csv> \
+       --cache <缓存目录>/cache.jsonl --thresholds <本场景阈值.json> --out <补种子目录>
+
+# 3) 用阈值表给任意一批结果打标签
+python3 $CORE/pdd.py label --scenario $S --thresholds <面板目录>/s00_thresholds_MC4R_mol1.json \
+       --results '<结果 glob>' --csv labels.csv
+
+# 4) 候选池（RFD4 生成结果 → 谱系去重 → Mol-1/OD 输入）
+python3 $CORE/pdd.py pool --scenario $S --gen-dir <生成 out_dir> --out <池目录> --protocol s1
+
+# 5) 几何硬门（二元或三元；对照验证用 --role control）
+python3 $CORE/pdd.py geometry --scenario $S --root <引擎输出根> \
+       --engine orthogonal --assembly ternary --role control --all-samples --out <几何目录>
+```
+
+## 3. 配置示例（关键字段，完整见 `scenario.yaml`）
+
+```yaml
+id: mc4r-vnar
+scaffold: {type: VNAR, numbering: {tool: ANARCII, mode: vnar}, length_range: [95, 130]}
+target:
+  construct: {sequence_file: sequences/target_construct.fasta, length: 259}
+  msa: {path: <WORKSPACE_ROOT>/.../mc4r_unpaired_12289.a3m, n_seqs: 12289, kind: unpaired}
+  pocket: {residues: [75, 136, 145], numbering: construct, residues_named: {N123: 75, F184: 136, V193: 145}}
+assemblies:
+  binary:  {chains: [{id: A, role: binder, source: design}, {id: B, role: target, source: target}]}
+  ternary: {chains: [A binder, B target, C/D/E partner(Gα/Gβ/Gγ, sequence_file + record_name)]}
+engines:
+  primary:    {name: Mol-1,     dialect: mol,     top_level: list, results: {layout: mol1}}
+  orthogonal: {name: OpenDDE,   dialect: opendde, top_level: list, results: {layout: opendde}}
+  fuse:       {name: AlphaFold3, dialect: alphafold3, top_level: dict, trigger: 双引擎同判 A 但实验阴性}
+protocols:
+  seed_root: 87231
+  s05: {engine: primary, seeds: 5, samples: 1, assembly: binary}
+  s1:  {engines: [primary, orthogonal], seeds: 100, samples: 1, assembly: binary}
+  s3:  {engine: primary, seeds: 50, samples: 1, assembly: ternary}
+scheduling:
+  protocols:
+    s05: {initial_seeds: 1, near_gate: s05_discard, near_margin: 0.0567,
+          near_gate_seeds: 5, promotion_gate: s05_review, promotion_seeds: 5}
+calibration:
+  controls: [pos_pn162(VHH, same_binding_mode=false), neg_cd3e_c0059, neg_alcam_0011]
+  background: {dedup_by: binder_sequence, duplicate_policy: pool_seeds, strata: [keep6e, drop6e, a1_top3, s30_rollout]}
+gates:
+  s05: {discard: 0.501, review: 0.682, source: s00}
+  s1:  {pool_floor: 0.441, axis2_highconf: 0.725, axis2_frac_min: 0.5, source: s00}
+geometry:
+  criteria: {max_pocket_min_dist: 15.0, max_binder_rmsd_vs_ref: 4.0, min_contact_recall: 0.5, interpenetration_cutoff: null}
+  reference: {structure: <WORKSPACE_ROOT>/.../REF_8QJ2_experiment.pdb, target_chain: A, binder_chain: D, applies_to: [control]}
+generation:
+  routes: [boltzgen, anewomni, rfd4-beam(config=vnar_beam_final.yaml, playbook=playbook.md)]
+  pool: {strategy: lineage_dedup, final_checkpoint: 2, early_checkpoint: 0, survivors: 3, n_branch: 2, per_lineage: 1}
+refinement: {enabled: true, position: after_s05, partial_t: [0.1, 0.2], children_per_parent: [3, 4]}
+```
+
+## 4. 本场景的实测结论（都有计算依据）
+
+| 项 | 数值 | 来源 |
+|---|---|---|
+| S0.0 阈值（pool_seeds 口径） | 弃置 0.501 / 复核 0.682 / 池下限 0.441 / 轴二 0.725；背景 n=672、合并读数 3515 | 核心 `calibrate` 复算 |
+| 旧口径阈值（keep_first/stratum） | 0.499 / 0.680 / 0.440 / 0.722；n=687 | 官方脚本重跑，与核心逐值对拍 |
+| 对照 | 阳性 pN162 0.8967；阴性 CD3E 0.2085、ALCAM 0.1337；分离度 +0.429 通过 | Mol-1 5 seeds |
+| 轴二门 | 背景项 0.725；阳性项 0.797 **不可用**（阳性是 VHH 且结合模式不同 → 不同型） | §7.6 同型铁律 |
+| 引擎跨运行不可复现 | 同一序列+受体+MSA+seed 在不同 job 读数不同（例：seed 87231 → 0.3733 / 0.3940 / 0.3689）；运行间 SD 中位 0.0121 | 6e 与 step30_arms 对拍 |
+| OD 三元真 pN162（25 样本） | 受体叠合 RMSD 1.32 Å；**binder CA RMSD 中位 9.56 Å（6.8–10.9）**；接触复现 25/32（recall 0.78）；链间最小重原子距中位 1.50 Å（0.71–2.03） | 核心 `geometry` |
+
+### ⚠️ 一处历史口径更正
+
+此前记录的「OD 三元：实验 22 个接触只复现 5–6 个」在当前可复现口径下**无法复现**：
+按 5 Å 重原子口径，实验 pN162 接触受体 **32** 个残基、OD 预测复现 **25** 个（recall 0.78）；
+任何截断（3.5/4.0/4.5/5.0/6.0 Å）下复现数都 ≥8。
+「门控过 ≠ 姿态对」的正确依据是 **binder 取向 RMSD 9.5 Å + 链间严重碰撞**，不是接触复现率。
+引用前必须重算。
+
+## 5. 局限与风险
+
+- 阳性对照与设计**不同骨架且不同结合模式** → 轴二门主用背景项。
+- 几何门的 `min_contacts` / `min_buried_sasa` / 表位一致性**尚未标定**；`interpenetration` 因 OD 三元
+  25/25 样本存在严重碰撞而暂置 null（只报告）。
+- S3 pair 门未产出（Mol-1 标度的三元对照面板未重建）。
+- 背景来自 beam_v3 候选；定稿流程（方案 A）的候选池分布接近但不相同，首批运行后应复核。
+- S0.5 首轮使用 1 seed，近门或晋级候选补至 5 seeds，以降低大规模初筛的初始算力。
+  单个案例不能证明 1 seed 与 5 seeds 的效率差异；该策略不声明统计等价，也不自动淘汰。
+  0.0567 是本场景 seed-SD 中位数，不是同 seed 跨 job SD 0.0121。
+- 嵌合构建体在不同区段相对实验编号的偏移不同（39/48/57）→ 一切编号换算必须走序列比对
+  （核心 `geometry.align_pairs` 已如此），不得用单一偏移。
+
+## 6. 待办（见 `scenario.yaml` 的 `extras.pending`）
+
+- `vnar_partial.yaml` 重跑比例 0.4167 → 0.1–0.2
+- 候选池 `family` 字段 + 按 S0.5 标签导出 PD 输入（`s05_labels` / `pd_manifest` / `family_table`）
+- `vnar_beam_final.yaml` 端到端首跑
+- Mol-1 标度三元对照面板重建（产出 S3 pair 门）
+- 几何门三项判据标定
+
+## 7. 文件
+
+| 文件 | 用途 |
+|---|---|
+| `scenario.yaml` | 唯一配置来源 |
+| `playbook.md` | RFD4 beam search 实战手册（命令级，MC4R 战役固化） |
+| `sequences/target_construct.fasta` | MC4R 构建体 259 aa |
+| `sequences/gs_ternary.fasta` | Gα/Gβ/Gγ（189/337/55 aa，取自 7PIU） |

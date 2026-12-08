@@ -1,0 +1,582 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/RuijinHospitalVNAR/Academic-skills-and-plugin-development/protein-drug-design-plugin/skills/protein-design-workflow/core/schema/scenario.schema.json",
+  "title": "PDD scenario configuration",
+  "description": "蛋白质药物设计插件的场景配置契约。核心(core/pdd_core)只认本 schema，不含任何场景特定值；新场景接入 = 新增一个 scenarios/<id>/ 目录（scenario.yaml + 文档 + 可选 metrics.py），无需修改核心。路径中可写 <PLACEHOLDER>，由核心按 --set NAME=VALUE 或环境变量 PDD_NAME 解析。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "id", "scaffold", "target", "engines", "protocols", "assemblies", "calibration", "gates", "docs"],
+  "properties": {
+    "scheduling": {
+      "type": "object", "additionalProperties": false, "required": ["protocols"],
+      "properties": {"protocols": {"type": "object", "additionalProperties": {
+        "type": "object", "additionalProperties": false,
+        "properties": {
+          "enabled": {"type": "boolean"}, "initial_seeds": {"type": "integer", "minimum": 1},
+          "near_gate": {"type": ["string", "null"]}, "near_margin": {"type": ["number", "null"], "minimum": 0},
+          "near_gate_seeds": {"type": ["integer", "null"], "minimum": 1},
+          "promotion_gate": {"type": ["string", "null"]},
+          "promotion_seeds": {"type": ["integer", "null"], "minimum": 1},
+          "seed_list": {"type": ["array", "null"], "items": {"type": "integer", "minimum": 0}, "minItems": 1},
+          "note": {"type": "string"}
+        }
+      }}}
+    },
+    "schema_version": {"const": 1, "description": "本 schema 的版本；破坏性变更时递增"},
+    "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$", "description": "场景唯一 id，须与目录名一致"},
+    "name": {"type": "string", "description": "人类可读名称"},
+    "description": {"type": "string"},
+    "tags": {"type": "array", "items": {"type": "string"}},
+
+    "scaffold": {
+      "type": "object",
+      "description": "设计骨架相关口径（VHH / VNAR / 其他）。骨架差异只在此处与 qc 中声明，核心逻辑不分支骨架。",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": {"type": "string", "enum": ["VHH", "VNAR", "scFv", "IgG", "other"]},
+        "numbering": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "tool": {"type": "string", "description": "如 ANARCII / ANARCI"},
+            "mode": {"type": "string", "description": "如 vhh / vnar / shark / antibody"}
+          }
+        },
+        "length_range": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2},
+        "disulfides": {
+          "type": "array",
+          "description": "需成键的二硫对**规则**（按角色声明，不写死残基号——不同设计的 Cys 线性位置不同，残基号必须由序列/结构判定）。",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name"],
+            "properties": {
+              "name": {"type": "string"},
+              "required": {"type": "boolean", "default": true},
+              "note": {"type": "string"}
+            }
+          }
+        },
+        "qc": {
+          "type": "object",
+          "description": "骨架相关序列/结构 QC 口径",
+          "additionalProperties": false,
+          "properties": {
+            "free_cys_allowed": {"type": "boolean", "default": false},
+            "cys_pair_check": {"type": "boolean", "default": false},
+            "expected_cys_count": {"type": ["integer", "null"], "description": "binder 应含的 Cys 数（如 VNAR 框架对+缝合对=4）；null=不作为判据"},
+            "cys_pairs_required": {"type": "integer", "minimum": 0, "description": "应成键的二硫对数"},
+            "cys_bond_cutoff": {"type": "number", "default": 2.5, "description": "SG–SG ≤ 此值判成键"},
+            "cys_ambiguous_cutoff": {"type": "number", "default": 4.0, "description": "SG–SG 落在 (bond, ambiguous] 记为可疑"},
+            "max_identity_to_reference": {"type": "number", "description": "新颖性上限（赛规/交付口径），无则不设"},
+            "reference_library": {"type": "string", "description": "新颖性比对库路径"},
+            "extra": {"type": "object", "description": "场景特定 QC 项（键值自由），由场景 metrics.py 消费"},
+            "note": {"type": "string"}
+          }
+        },
+        "notes": {"type": "string"}
+      }
+    },
+
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "construct"],
+      "properties": {
+        "name": {"type": "string"},
+        "uniprot": {"type": "string"},
+        "class": {"type": "string", "description": "如 GPCR / 细胞因子受体 / 酶"},
+        "construct": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name"],
+          "properties": {
+            "name": {"type": "string"},
+            "sequence": {"type": "string", "description": "内联序列（与 sequence_file 二选一）"},
+            "sequence_file": {"type": "string", "description": "FASTA 路径（相对场景目录或绝对）"},
+            "record_name": {"type": "string", "description": "多记录 FASTA 时按 header 前缀取记录"},
+            "length": {"type": "integer", "minimum": 1},
+            "numbering_map": {"type": "string", "description": "可选：construct↔auth 残基号映射（两列 TSV 或 JSON）"},
+            "note": {"type": "string"}
+          }
+        },
+        "msa": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "path": {"type": "string"},
+            "n_seqs": {"type": "integer", "minimum": 0},
+            "kind": {"type": "string", "enum": ["unpaired", "paired", "none"], "default": "unpaired"},
+            "note": {"type": "string"}
+          }
+        },
+        "templates": {
+          "type": "object",
+          "description": "可选模板集；模板集变更属 S0.0 重跑触发条件之一",
+          "additionalProperties": false,
+          "properties": {
+            "binary": {"type": "array", "items": {"type": "string"}},
+            "ternary": {"type": "array", "items": {"type": "string"}},
+            "note": {"type": "string"}
+          }
+        },
+        "pocket": {
+          "type": "object",
+          "description": "几何门使用的口袋/热点定义",
+          "additionalProperties": false,
+          "properties": {
+            "residues": {"type": "array", "items": {"type": "integer"}},
+            "numbering": {"type": "string", "enum": ["auth", "label", "construct"], "default": "auth"},
+            "residues_named": {"type": "object", "description": "文档用：名称→残基号"},
+            "description": {"type": "string"}
+          }
+        },
+        "epitope": {
+          "type": "object",
+          "description": "设计表位定义（表位一致性门使用）",
+          "additionalProperties": false,
+          "properties": {
+            "core": {"type": "array", "items": {"type": "integer"}},
+            "extended": {"type": "array", "items": {"type": "integer"}},
+            "numbering": {"type": "string", "enum": ["auth", "label", "construct"], "default": "auth"},
+            "description": {"type": "string"}
+          }
+        },
+        "notes": {"type": "string"}
+      }
+    },
+
+    "assemblies": {
+      "type": "object",
+      "description": "体系定义（链组成）。核心据此生成任意链数的引擎输入，不硬编码二元/三元。",
+      "additionalProperties": false,
+      "required": ["binary"],
+      "properties": {
+        "binary": {"$ref": "#/definitions/assembly"},
+        "ternary": {"$ref": "#/definitions/assembly"},
+        "extra": {
+          "type": "object",
+          "description": "其他自定义体系，键=体系名",
+          "additionalProperties": {"$ref": "#/definitions/assembly"}
+        }
+      }
+    },
+
+    "engines": {
+      "type": "object",
+      "description": "结构预测引擎声明。primary=主读，orthogonal=正交复核，fuse=保险丝（仅特定触发条件使用）。",
+      "additionalProperties": false,
+      "required": ["primary"],
+      "properties": {
+        "primary": {"$ref": "#/definitions/engine"},
+        "orthogonal": {"$ref": "#/definitions/engine"},
+        "fuse": {"$ref": "#/definitions/engine"},
+        "extra": {"type": "object", "description": "其他引擎（如已降级为漂移注记的引擎）", "additionalProperties": {"$ref": "#/definitions/engine"}}
+      }
+    },
+
+    "protocols": {
+      "type": "object",
+      "description": "各级联的 seeds×samples 协议。统计单位=seed；sample 是伪重复。",
+      "additionalProperties": false,
+      "required": ["seed_root", "s05", "s1"],
+      "properties": {
+        "seed_root": {"type": "integer", "description": "contiguous 模式的起始 seed"},
+        "s05": {"$ref": "#/definitions/protocol"},
+        "s1": {"$ref": "#/definitions/protocol"},
+        "s3": {"$ref": "#/definitions/protocol"},
+        "extra": {"type": "object", "additionalProperties": {"$ref": "#/definitions/protocol"}}
+      }
+    },
+
+    "calibration": {
+      "type": "object",
+      "description": "S0.0 靶点校准面板：对照 + 候选库背景 + 定锚规则",
+      "additionalProperties": false,
+      "required": ["controls", "background"],
+      "properties": {
+        "controls": {
+          "type": "array",
+          "minItems": 1,
+          "items": {            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "role"],
+            "properties": {
+              "name": {"type": "string", "pattern": "^[A-Za-z0-9_.-]+$"},
+              "role": {"type": "string", "enum": ["positive", "negative"]},
+              "assembly": {"type": "string", "description": "该对照使用的体系（缺省用协议的 assembly）；多链对照（如 Fab）需要独立体系"},
+              "scaffold": {"type": "string", "description": "对照自身骨架（用于同型判定）"},
+              "same_binding_mode": {"type": "boolean", "description": "与设计是否同结合模式（同型判定第二条件）"},
+              "label": {"type": "string"},
+              "evidence": {"type": "string", "description": "身份核验依据（坐标核验/来源结构链）"},
+              "sequence": {"type": "string"},
+              "sequence_file": {"type": "string"},
+              "record_name": {"type": "string", "description": "多记录 FASTA 时按 header 前缀取记录"},
+              "n_seeds": {"type": "integer", "minimum": 1},
+              "seed_list": {"type": "array", "items": {"type": "integer"},
+                            "description": "该对照实际使用的 seeds（每对照各自随机 seed 的协议用）；给出后覆盖协议 seeds"},
+              "note": {"type": "string"}
+            }
+          }
+        },
+        "positive_control": {"type": "string", "description": "指定用于轴二门/分离度校验的阳性对照名；缺省取第一个 positive"},
+        "background": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["strata"],
+          "properties": {
+            "dedup_by": {"type": "string", "enum": ["binder_sequence", "job", "none"], "default": "binder_sequence"},
+            "duplicate_policy": {"type": "string", "enum": ["pool_seeds", "keep_first"], "default": "pool_seeds",
+                                 "description": "同一 binder 序列重复出现时的处理：pool_seeds=合并全部读数后取中位（推荐，顺序无关）；keep_first=只留先遇到的一条（旧口径，顺序相关且丢弃测量信息）"},
+            "dedup_scope": {"type": "string", "enum": ["global", "stratum"], "default": "global",
+                            "description": "仅 duplicate_policy=keep_first 时生效：binder_sequence 去重范围"},
+            "min_seeds": {"type": "integer", "minimum": 1, "default": 3},
+            "strata": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "results_glob"],
+                "properties": {
+                  "name": {"type": "string"},
+                  "results_glob": {"type": "string", "description": "匹配 summary_confidence json 的 glob"},
+                  "inputs_glob": {"type": "string", "description": "匹配对应输入 json 的 glob（去重/取序列用）"},
+                  "exclude_globs": {"type": "array", "items": {"type": "string"},
+                                    "description": "按完整路径 fnmatch 排除（如把非本骨架的扩展体系挡在背景之外）"},
+                  "note": {"type": "string"}
+                }
+              }
+            }
+          }
+        },
+        "rules": {
+          "type": "object",
+          "description": "定锚规则；缺省用核心默认（= plugin §7.6 规则）",
+          "additionalProperties": false,
+          "properties": {            "s05_discard": {"$ref": "#/definitions/quantile_rule"},
+            "s05_review": {"$ref": "#/definitions/quantile_rule"},
+            "s1_pool_floor": {"$ref": "#/definitions/quantile_rule"},
+            "s1_axis2_highconf": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "quantiles": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                "positive_offset": {"type": "number", "description": "阳性中位 + offset（默认 -0.10）"},
+                "require_same_type": {"type": "boolean", "default": true}
+              }
+            },
+            "separation": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "min_gap": {"type": "number", "default": 0.1},
+                "require_pos_ge_p80": {"type": "boolean", "default": true}
+              }
+            }
+          }
+        },
+        "output": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "thresholds": {"type": "string", "default": "s00_thresholds.json"},
+            "report": {"type": "string", "default": "s00_report.md"}
+          }
+        },
+        "notes": {"type": "string"}
+      }
+    },
+
+    "gates": {
+      "type": "object",
+      "description": "各级联门的数值。source=s00 表示由校准面板产出并可被 calibrate 覆盖；manual 表示人工/外部面板给定。",
+      "additionalProperties": false,
+      "properties": {
+        "s05": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "discard": {"type": ["number", "null"]},
+            "review": {"type": ["number", "null"]},
+            "source": {"type": "string", "enum": ["s00", "manual", "unset"], "default": "unset"},
+            "note": {"type": "string"}
+          }
+        },
+        "s1": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "pool_floor": {"type": ["number", "null"]},
+            "axis2_highconf": {"type": ["number", "null"]},
+            "axis2_frac_min": {"type": ["number", "null"], "description": "轴二判高置信所需的单元占比下限"},
+            "source": {"type": "string", "enum": ["s00", "manual", "unset"], "default": "unset"},
+            "note": {"type": "string"}
+          }
+        },
+        "s3": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "pair_gate": {"type": ["number", "null"]},
+            "joint_assembly_frac_min": {"type": ["number", "null"]},
+            "source": {"type": "string", "enum": ["s00", "manual", "unset"], "default": "unset"},
+            "note": {"type": "string"}
+          }
+        },
+        "s4": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "energy_flag_reu": {"type": ["number", "null"]},
+            "note": {"type": "string"}
+          }
+        }
+      }
+    },
+
+    "geometry": {
+      "type": "object",
+      "description": "几何硬门判据：pair 分数只作必要条件；接触数/埋藏面积/表位一致性/漂移与穿插作充分条件。",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean", "default": true},
+        "contact_cutoff": {"type": "number", "default": 5.0},
+        "criteria": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "min_contacts": {"type": ["integer", "null"]},
+            "min_buried_sasa": {"type": ["number", "null"]},
+            "epitope_jaccard_min": {"type": ["number", "null"]},
+            "epitope_core_coverage_min": {"type": ["number", "null"]},
+            "max_pocket_min_dist": {"type": ["number", "null"], "description": "binder→口袋最小重原子距上限（超=漂离）"},
+            "max_binder_rmsd_vs_ref": {"type": ["number", "null"], "description": "受体叠合后 binder CA RMSD 上限"},
+            "min_contact_recall": {"type": ["number", "null"], "description": "实验接触复现率下限（|预测∩参照| / |参照|）；需 geometry.reference"},
+            "interpenetration_cutoff": {"type": ["number", "null"], "default": 2.2,
+                                        "description": "链间最小重原子距 < 此值 = 物理不可能穿插；null = 只报告不判门"}
+          }
+        },
+        "reference": {
+          "type": "object",
+          "description": "叠合参照结构（可选；缺省则不算 binder RMSD）。applies_to 限定参照类判据适用的记录角色。",
+          "additionalProperties": false,
+          "properties": {
+            "structure": {"type": "string"},
+            "target_chain": {"type": "string"},
+            "binder_chain": {"type": "string"},
+            "applies_to": {"type": "array", "items": {"type": "string", "enum": ["control", "candidate"]},
+                           "default": ["control", "candidate"],
+                           "description": "参照类判据（binder_rmsd_vs_ref）适用的角色；对照=与参照同序列的已知 binder"},
+            "note": {"type": "string"}
+          }
+        },
+        "aggregation": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "stat": {"type": "string", "enum": ["median", "mean", "max"], "default": "median"},
+            "min_pass_frac": {"type": "number", "default": 0.5}
+          }
+        },
+        "notes": {"type": "string"}
+      }
+    },
+
+    "generation": {
+      "type": "object",
+      "description": "S0 生成路线与候选池规则",
+      "additionalProperties": false,
+      "properties": {
+        "routes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name"],
+            "properties": {
+              "name": {"type": "string"},
+              "role": {"type": "string", "enum": ["primary", "optional", "disabled"], "default": "primary"},
+              "config": {"type": "string"},
+              "playbook": {"type": "string"},
+              "note": {"type": "string"}
+            }
+          }
+        },
+        "pool": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "strategy": {"type": "string", "enum": ["lineage_dedup", "all", "top_k"], "default": "lineage_dedup"},
+            "id_regex": {"type": "string", "description": "从样本目录名提取 cond/rep/bsc/k 的正则"},
+            "samples_dir": {"type": "string", "default": "inference_samples"},
+            "metrics_csv": {"type": "string", "default": "inference_metrics/per_example_metrics.csv"},
+            "reward_column": {"type": "string", "default": "search.reward"},
+            "structure_suffix": {"type": "string", "default": "_generated.cif"},
+            "final_checkpoint": {"type": "integer"},
+            "early_checkpoint": {"type": "integer"},
+            "survivors": {"type": "integer", "minimum": 1},
+            "n_branch": {"type": "integer", "minimum": 1},
+            "per_lineage": {"type": "integer", "minimum": 1, "default": 1},
+            "require_early_rollout": {"type": "boolean", "default": false,
+                                      "description": "true=候选谱系只取「早期检查点有 rollout」的谱系（与旧实现一致，会丢掉只在终点出现的幸存谱系）；false=早期 ∪ 终点谱系（方案 A 的字面定义）"},
+            "dedup_by": {"type": "string", "enum": ["sequence", "none"], "default": "sequence"},
+            "binder_chain": {"type": "string", "description": "指定 binder 链 id；缺省取最短蛋白链"},
+            "note": {"type": "string"}
+          }
+        }
+      }
+    },
+
+    "refinement": {
+      "type": "object",
+      "description": "S0.8 精修（partial diffusion）参数与位置",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean", "default": false},
+        "position": {"type": "string", "enum": ["after_s05", "after_s1", "end"], "default": "after_s05"},
+        "engine": {"type": "string"},
+        "partial_t": {"type": "array", "items": {"type": "number"}, "minItems": 1},
+        "children_per_parent": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2},
+        "family_unit": {"type": "string", "enum": ["parent_plus_children", "children_only"], "default": "parent_plus_children"},
+        "replacement": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "min_gain_sigma": {"type": "number"},
+            "require_dual_engine": {"type": "boolean", "default": true}
+          }
+        },
+        "pilot": {"type": "boolean", "default": false},
+        "note": {"type": "string"}
+      }
+    },
+
+    "plugins": {
+      "type": "object",
+      "description": "场景特定业务逻辑的挂载点（核心不改即可扩展）",
+      "additionalProperties": false,
+      "properties": {
+        "metrics_module": {"type": "string", "description": "相对场景目录的 python 模块，须提供 register(registry) 钩子"}
+      }
+    },
+
+    "extras": {
+      "type": "object",
+      "description": "核心不执行的场景特定声明（专有阶段、约束文件、赛规口径、交付要求等）。仅用于文档/报告与人工执行；需要计算的部分必须走 plugins.metrics_module 或 protocols.extra。此处内容不会被核心静默忽略——validate/show 会显式列出。",
+      "additionalProperties": true
+    },
+
+    "docs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["handoff"],
+      "properties": {
+        "handoff": {"type": "string", "description": "项目 handoff（唯一真相源）"},
+        "playbook": {"type": "string"},
+        "readme": {"type": "string", "default": "README.md"},
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["claim", "source"],
+            "properties": {
+              "claim": {"type": "string"},
+              "source": {"type": "string"},
+              "date": {"type": "string"}
+            }
+          }
+        },
+        "limitations": {"type": "array", "items": {"type": "string"}}
+      }
+    }
+  },
+
+  "definitions": {
+    "assembly": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["chains"],
+      "properties": {
+        "name": {"type": "string"},
+        "chains": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "role", "source"],
+            "properties": {
+              "id": {"type": "string", "description": "链 id（引擎输入中的链标识）"},
+              "role": {"type": "string", "enum": ["binder", "target", "partner"]},
+              "source": {"type": "string", "enum": ["design", "target", "file", "inline"]},
+              "name": {"type": "string"},
+              "sequence": {"type": "string"},
+              "sequence_file": {"type": "string"},
+              "record": {"type": "integer", "minimum": 0, "description": "多记录 FASTA 时取第几条（0 起）"},
+              "record_name": {"type": "string", "description": "或按 header 前缀匹配记录"},
+              "msa_path": {"type": "string", "description": "覆盖 target.msa.path"},
+              "msa_kind": {"type": "string", "enum": ["unpaired", "paired", "query_only", "none"]}
+            }
+          }
+        },
+        "note": {"type": "string"}
+      }
+    },
+    "engine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "dialect"],
+      "properties": {
+        "name": {"type": "string"},
+        "dialect": {"type": "string", "enum": ["mol", "opendde", "alphafold3"]},
+        "top_level": {"type": "string", "enum": ["list", "dict"], "default": "list"},
+        "version": {"type": "integer", "default": 1},
+        "options": {"type": "object", "description": "引擎特定选项（自由键值），仅透传到输入 json 或运行器"},
+        "msa_mode": {"type": "string", "enum": ["unpaired", "query_only", "none"], "default": "unpaired"},
+        "results": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "layout": {"type": "string", "enum": ["mol1", "opendde", "af3", "custom"], "default": "mol1"},
+            "path_regex": {"type": "string", "description": "layout=custom 时必填：含 job/seed/sample 命名组"},
+            "summary_glob": {"type": "string", "default": "*summary_confidence*.json"},
+            "structure_glob": {"type": "string", "default": "*.cif"},
+            "metric_keys": {
+              "type": "object",
+              "description": "读数键名适配（如 mol/OD 用 token_pair_pae，AF3 用 pae）",
+              "additionalProperties": {"type": "string"}
+            }
+          }
+        },
+        "trigger": {"type": "string", "description": "fuse 引擎的触发条件"},
+        "note": {"type": "string"}
+      }
+    },
+    "protocol": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["seeds"],
+      "properties": {
+        "engine": {"type": "string", "description": "engines 下的键；缺省 primary"},
+        "engines": {"type": "array", "items": {"type": "string"}},
+        "seeds": {"type": "integer", "minimum": 1},
+        "seeds_mode": {"type": "string", "enum": ["contiguous", "explicit", "any"], "default": "contiguous",
+                       "description": "contiguous=seed_root 起连续 seeds 个；explicit=用 seed_list；any=随机 seed 协议，不按 seed 过滤（结果解析接受全部 seed）"},
+        "seed_list": {"type": "array", "items": {"type": "integer"}, "description": "seeds_mode=explicit 时必填"},
+        "samples": {"type": "integer", "minimum": 1, "default": 1},
+        "assembly": {"type": "string", "description": "assemblies 下的键；缺省 binary"},
+        "note": {"type": "string"}
+      }
+    },
+    "quantile_rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "quantiles": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}
+      }
+    }
+  }
+}

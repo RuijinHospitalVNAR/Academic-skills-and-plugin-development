@@ -1,0 +1,314 @@
+schema_version: 1
+id: glp1r-vhh
+name: GLP-1R × VHH（专利 VHH 家族验证 + de novo 候选分诊）
+description: >
+  以 GLP-1R（胰高血糖素样肽-1 受体）为靶点的 VHH 项目：从 Twist 专利 WO2020176678A1 的 329 条
+  VHH 中取 49 条代表做计算验证，并对其做 pose/表位分诊与双轴四象限判定。
+  引擎按用户指定为 **Mol-1 + AF3 双模型**（与级联 v4 的「Mol-1 主引擎 + OD 正交」不同：
+  OD 在本靶点出现判别力倒挂，已降级为漂移注记）。
+tags: [GPCR, VHH, patent-validation, dual-engine]
+
+scaffold:
+  type: VHH
+  numbering: {tool: ANARCII, mode: vhh}
+  length_range: [105, 130]
+  disulfides:
+    - name: framework
+      required: true
+      note: 框架保守对（IMGT C22–C96）；VHH 无 CDR1–CDR3 缝合对
+  qc:
+    free_cys_allowed: false
+    cys_pair_check: true
+    expected_cys_count: null
+    cys_pairs_required: 1
+    cys_bond_cutoff: 2.5
+    cys_ambiguous_cutoff: 4.0
+  notes: >
+    代表 VHH 长 116 aa（N1_decoy 109 aa）。⚠️ 家族内存在**超长 CDR3**（如 38 aa = canonical +
+    IMGT 111/112 插入 27 aa）：新颖性/合规审查必须拆 canonical(105-110+113-117) 与插入段(111/112)
+    三路比对，整段比对会因 canonical 基部保守而虚高（74% 假象，分段后 0 出局实证）。
+    非传统 VHH（hallmark 残基非常规）在本项目存在，ANARCII 须用 `seq_type="vhh"`。
+
+target:
+  name: GLP-1R
+  uniprot: P43220
+  class: GPCR
+  construct:
+    name: GLP1R_construct_24-440
+    sequence_file: sequences/target_construct.fasta
+    length: 417
+    note: >
+      构建体 = UniProt P43220 的 24-440（截无序 C-tail；成熟链 24-463 为 440 aa 版）。
+      拓扑标签（构建体坐标，UniProt 拓扑实证）：ECD 1-116 / TM1 118-142 / ECL1 143-153 /
+      TM2 154-179 / ICL1 180-205 / TM3 206-229 / … / C-term 382-417。
+  msa:
+    path: <WORKSPACE_ROOT>/GLP1R_VHH_design/pred/1-inputs/msa_glp1r/GLP1R_mature_24-440/non_pairing.a3m
+    n_seqs: 7141
+    kind: unpaired
+    note: >
+      ⚠️ 历史 Mol-1 输入的 `unpairedMsaPath` 指向**目录**（…/GLP1R_mature_24-440），
+      核心写的是具体 a3m 文件路径；若引擎要求目录，须在运行器层做适配（不要改核心）。
+  templates:
+    binary: []
+    ternary: []
+    note: S0.0/分诊/双轴协议均无模板
+  pocket:
+    residues: [7, 8, 9, 12, 13, 16, 20, 44, 45, 46, 65, 66, 67, 68, 98, 100, 105, 114, 115, 118, 121, 122, 125, 129, 167, 171, 174, 178, 182, 187, 188, 191, 192, 198, 207, 210, 211, 214, 218, 275, 276, 277, 283, 286, 287, 290, 349, 357, 361, 364, 365, 368]
+    numbering: construct
+    description: >
+      正构口袋 52 残基（构建体坐标），取自项目 region cache
+      `pred/region_cache_glp1r.json` 的 `ortho_construct`。
+      同文件另有 `agonist_construct`（37 个激动剂热点，来自 6X18 GLP-1 复合物）与
+      `labels`（15 段拓扑）与 `c2u`（construct↔UniProt 全映射）。
+  notes: >
+    膜侧几何由 `validate_epitope_side.py` + region cache 判定（ECD/TMD 裂隙 vs ECL）。
+
+assemblies:
+  binary:
+    name: VHH + 受体
+    chains:
+      - {id: A, role: binder, source: design}
+      - {id: B, role: target, source: target}
+  extra:
+    fab_control:
+      name: Fab 阳性对照（5E94）
+      chains:
+        - {id: A, role: binder, source: file, name: VH, sequence_file: sequences/controls.fasta, record_name: P2_fab5e94_VH}
+        - {id: B, role: binder, source: file, name: VL, sequence_file: sequences/controls.fasta, record_name: P2_fab5e94_VL}
+        - {id: C, role: target, source: target}
+      note: >
+        链序沿用项目历史 AF3 输入约定 A=VH / B=VL / C=受体（5E94 Fab + GLP1R）。
+        多链 binder 体系：几何门只取第一条 binder 链（VH）作接触/二硫判据，VL 需人工复核。
+    scfv_extension:
+      name: 241 scFv 扩展（别构功能表位地图，非设计模板）
+      chains:
+        - {id: A, role: binder, source: file, name: VH, sequence_file: sequences/controls.fasta, record_name: P2_fab5e94_VH}
+        - {id: B, role: binder, source: file, name: VL, sequence_file: sequences/controls.fasta, record_name: P2_fab5e94_VL}
+        - {id: C, role: target, source: target}
+      note: >
+        ⚠️ 241 scFv 的 VH/VL 序列**不是** 5E94 的（此处仅占位说明链序 A=VH/B=VL/C=受体）；
+        真正接入前必须换成 241 的 VH/VL 序列（`pred/build_241_inputs.py`）。
+        该扩展不进 VHH 候选背景（见 calibration.background.strata.exclude_globs）。
+
+engines:
+  primary:
+    name: Mol-1
+    dialect: mol
+    top_level: list
+    version: 1
+    msa_mode: unpaired
+    results: {layout: mol1, metric_keys: {pae: token_pair_pae}}
+    note: >
+      本项目主力（100 seeds × 1 sample）。实测 132s/seed（688 token，14.3GB/卡）。
+      ⚠️ 历史输入 json 无 `dialect` 字段（引擎默认）；核心写 `dialect: mol` + `version: 1`，
+      首跑前建议用 1 个 job 冒烟确认引擎接受。
+  orthogonal:
+    name: AlphaFold3
+    dialect: alphafold3
+    top_level: dict
+    version: 1
+    msa_mode: unpaired
+    results: {layout: af3}
+    note: >
+      用户指定的双模型之一（AF3 100 seeds 做正式双轴四象限；10 seeds 快扫作姿态多样性补充）。
+      本项目 AF3 仍在日常使用（与 MC4R 场景的「AF3 退役为保险丝」不同）。
+      ⚠️ 输出布局为**双层嵌套** `<X>/<X>/seed-<s>_sample-0/`，部分体系是 `<X>/<X>_<时间戳>/`
+      兄弟目录 → 解析出的 job 名会带时间戳后缀，需在汇总时归一。
+  extra:
+    od:
+      name: OpenDDE
+      dialect: opendde
+      top_level: list
+      version: 1
+      msa_mode: unpaired
+      results: {layout: opendde, metric_keys: {pae: token_pair_pae}}
+      note: >
+        **已降级为漂移注记（不 gate、不排序）**：本靶点出现判别力倒挂——
+        真激动剂参照 59-2 的 OD 中位 0.692 低于弱参照 43-77 的 0.906。
+        按预案执行，不得硬上做正交门。
+
+protocols:
+  seed_root: 87231
+  s05: {engine: primary, seeds: 5, seeds_mode: any, samples: 1, assembly: binary,
+        note: Mol-1 5 seeds 分诊（每 job 各自随机 seeds；只做定性 pose + 分诊）}
+  s1: {engines: [primary], seeds: 100, seeds_mode: any, samples: 1, assembly: binary,
+       note: Mol-1 100 seeds × 1 sample 主力（随机 seeds，rng seed=241 分 4 片）}
+  extra:
+    s1_af3: {engine: orthogonal, seeds: 100, seeds_mode: contiguous, samples: 1, assembly: binary,
+             note: AF3 100 seeds（87231..87330）正式双轴四象限}
+    af3_quick: {engine: orthogonal, seeds: 10, seeds_mode: explicit, seed_list: [88101, 88102, 88103, 88104, 88105, 88106, 88107, 88108, 88109, 88110],
+                samples: 1, assembly: binary, note: AF3 快扫（与主力 seed 根区分）}
+    s0_calib_mol1: {engine: primary, seeds: 5, seeds_mode: any, samples: 1, assembly: binary,
+                    note: S0.0 对照面板（Mol-1 5 seeds；三个对照各自随机 seeds，见各对照 seed_list）}
+    s0_calib_af3: {engine: orthogonal, seeds: 100, seeds_mode: contiguous, samples: 1, assembly: binary,
+                   note: S0.0 对照的 AF3 侧（历史输入 modelSeeds = 87231..87330）}
+
+scheduling:
+  protocols:
+    s05:
+      initial_seeds: 1
+      seed_list: [134969, 839127, 714529, 826867, 158364]
+      note: >
+        首轮仅使用以上可复现种子池中的第1个；原 seeds_mode=any 仅保留用于历史随机种子结果。
+        提交前去重与已验证输入缓存可用；正式门值未接受前不自动判近门或晋级，需人工选择后另用 --protocol s1。
+        历史输入的 MSA 为目录形式，本核心只登记能核验为文件内容的输入；新旧输入等价性仍待单作业引擎冒烟。
+
+calibration:
+  positive_control: glp1r_P2_fab5e94
+  controls:
+    - name: glp1r_P2_fab5e94
+      role: positive
+      assembly: fab_control
+      scaffold: Fab
+      same_binding_mode: false
+      label: 5E94 Fab + GLP1R（阳性）
+      evidence: >
+        序列取自 `pred/1-inputs/a3m/P2_fab5e94_{VH,VL}.a3m` 的 query 行，并与
+        `pred/1-inputs/af3_jsons/glp1r_P2_fab5e94.json` 的链 0/1 逐字符一致（123/108 aa）。
+      sequence_file: sequences/controls.fasta
+      record_name: P2_fab5e94_VH
+      n_seeds: 5
+      seed_list: [178090, 311418, 444258, 663982, 910226]
+    - name: glp1r_P1_glp1peptide
+      role: positive
+      scaffold: peptide
+      same_binding_mode: false
+      label: GLP-1(7-36)amide + GLP1R（阳性，6X18 同构）
+      evidence: >
+        30 aa（HAEGTFTSDVSS…），与 `af3_jsons/glp1r_P1_glp1peptide.json` 链 0 逐字符一致。
+      sequence_file: sequences/controls.fasta
+      record_name: P1_glp1peptide
+      n_seeds: 5
+      seed_list: [103036, 430097, 633985, 644762, 884101]
+    - name: glp1r_N1_decoy
+      role: negative
+      scaffold: VHH
+      same_binding_mode: false
+      label: CDR 三段→GlySer 的 VHH 骨架（阴性）
+      evidence: 109 aa，与 `af3_jsons/glp1r_N1_decoy.json` 链 0 逐字符一致
+      sequence_file: sequences/controls.fasta
+      record_name: N1_decoy
+      n_seeds: 5
+      seed_list: [178619, 694995, 784147, 786249, 988339]
+  background:
+    dedup_by: binder_sequence
+    duplicate_policy: pool_seeds
+    min_seeds: 3
+    strata:
+      - name: mol_49cand
+        results_glob: <WORKSPACE_ROOT>/GLP1R_VHH_design/pred/2-outdir-mol/glp1r_2*/seed_*/predictions/*summary_confidence_sample_0.json
+        inputs_glob: <WORKSPACE_ROOT>/GLP1R_VHH_design/pred/1-inputs/shards/*.json
+        exclude_globs: ["*scFv-s*", "*VH-s*"]
+        note: >
+          49 条代表 VHH 的 Mol-1 5-seed 结果。排除 241scFv（4 片）与 59-2VH（4 片）两类扩展体系——
+          它们不是 VHH 设计候选，混入会污染背景分布。
+          输入 json 是**多 job 分片**（顶层 list，每片 7 个 job），核心已支持。
+  rules: {}
+  output:
+    thresholds: s00_thresholds_GLP1R_mol1.json
+    report: s00_report_GLP1R_mol1.md
+  notes: >
+    已做的 S0.0（Mol-1 5 seeds，2026-11-10）只验了**引擎有效性**：
+    阳性 P2_fab5e94 ipTM 0.952±0.003、P1_glp1peptide 0.949±0.001、阴性 N1_decoy 0.253±0.085
+    → 分离度极佳，双引擎在本靶点有效。
+    **尚未产出背景分位阈值表**（当时未做候选库背景快照）→ 用核心 `calibrate` 可一次性补齐
+    （见 README「待办」）。
+    两个阳性对照与设计**都不同骨架**（Fab / 肽 vs VHH）→ 「阳性 −0.10」项不可用，轴二门主用背景项。
+
+gates:
+  s05:
+    discard: null
+    review: null
+    source: manual
+    note: >
+      阈值表未产出（见 calibration.notes）。历史做法：Mol-1 5 seeds 只做定性 pose + 分诊，
+      正式双轴四象限由 AF3 100 seeds 承担。
+  s1:
+    pool_floor: null
+    axis2_highconf: null
+    axis2_frac_min: null
+    source: manual
+    note: >
+      双轴四象限用 `af3_dualaxis_postprocess.py`（需 glp1r 布局适配）。
+      ⚠️ 阈值必须同分布校准：跨几何/跨靶移植绝对阈必翻车——
+      Jaccard 阈（另一场景的 0.5）对宽接触 vs 宽共识不可能达成（本靶点 59-2 自身仅 0.07），
+      一律参照自身分布 P25；深度阈先看参照带再设（rel_depth 0.7 初版误杀 99，
+      ECD 顶正常带 1.07-1.69）；gate 数据缺失时注记剔除，勿用替代口径硬凑。
+  s3: {pair_gate: null, source: unset, note: 本场景无三元效价读数（非 Gs 偶联判读场景）}
+  s4: {energy_flag_reu: null, note: 本场景未做能量阶段}
+
+geometry:
+  enabled: true
+  contact_cutoff: 5.0
+  criteria:
+    min_contacts: null
+    min_buried_sasa: null
+    epitope_jaccard_min: null
+    epitope_core_coverage_min: null
+    max_pocket_min_dist: 15.0
+    max_binder_rmsd_vs_ref: null
+    min_contact_recall: null
+    interpenetration_cutoff: null
+  aggregation: {stat: median, min_pass_frac: 0.5}
+  notes: >
+    本场景几何门**尚未标定**：仅启用口袋漂离判据（15 Å）。
+    可用锚点：`pred/1-inputs/ref_6x18.pdb`（GLP-1 + GLP1R）与 `ref_5e94.pdb`（Fab + GLP1R）
+    可作 geometry.reference 做对照验证（需先确认链 id 再填 reference.target_chain/binder_chain）。
+    表位一致性由 region cache + `validate_epitope_side.py` 膜侧几何 + 双轴 site/pose 指纹承担，
+    不用静态表位集。
+    interpenetration 暂置 null：MC4R 实测显示 OD 三元存在系统性链间碰撞，
+    本靶点未做二元/三元碰撞基线统计前不做硬门。
+
+generation:
+  routes:
+    - name: patent-representatives
+      role: primary
+      note: >
+        49 条代表 VHH 来自专利 WO2020176678A1（Twist，SEQ ID 2411–2739 共 329 条；
+        GLP1R-x 数字克隆 2277-2295 是肽段嫁接人 VH CDR-H3 的构建体，非传统结合抗体，不进预测集）。
+        代表选取与校验见 `GLP1R_VHH_专利序列校验报告.md` 与 `GLP1R_VHH_representatives.fasta`。
+    - name: de-novo-vhh
+      role: optional
+      note: 本项目当前以专利验证为主，de novo 生成未作为主线
+
+refinement:
+  enabled: false
+  position: after_s05
+  engine: rfd4-partial
+  note: 本场景未使用 partial diffusion 精修
+
+plugins: {}
+
+extras:
+  patent: {id: WO2020176678A1, assignee: Twist, total_vhh: 329, seq_id_range: 2411-2739, representatives: 49}
+  family_pharmacology: 43/44 家族为拮抗剂
+  excluded_constructs: GLP1R-x 数字克隆（2277-2295）= GLP1/GLP2/CCL28 肽段嫁接人 VH CDR-H3，非传统结合抗体
+  engine_policy: 用户指定 AF3 + Mol-1 双模型（Mol-1 主力 100s×1；AF3 快扫 10s 作姿态多样性补充）
+  od_degraded: OD 在本靶点判别力倒挂（真激动剂 59-2 中位 0.692 < 弱参照 43-77 0.906）→ 降级为漂移注记
+  seed_readout_lesson: AF3 1-seed 出现 12 条零读数 → 5 seeds 挽回 8 条（冠军 2979 0→0.4852）→ 终选级读数必须多 seed（≥5）取 max 口径
+  cdr3_segmented_review: 超长 CDR3（38 aa）必须拆 canonical 与 IMGT 111/112 插入段三路比对（整段比对 74% 假象）
+  af3_layout: 双层嵌套 <X>/<X>/seed-<s>_sample-0/，部分体系为 <X>/<X>_<时间戳>/ 兄弟目录
+  pending:
+    - 用核心 calibrate 补齐背景分位阈值表（49 候选 Mol-1 5-seed 背景已就绪）
+    - af3_dualaxis_postprocess.py 的 glp1r 布局适配（或软链方案）
+    - region_cache_glp1r.json 的 52 正构口袋残基接入几何门的口袋漂离/接触判据标定
+    - ref_6x18.pdb / ref_5e94.pdb 链 id 确认后填 geometry.reference（对照验证）
+
+docs:
+  handoff: <WORKSPACE_ROOT>/GLP1R_VHH_design/handoff-GLP1R-VHH-design.md
+  evidence:
+    - {claim: S0.0 对照（Mol-1 5 seeds）：P2_fab5e94 0.952±0.003、P1_glp1peptide 0.949±0.001、N1_decoy 0.253±0.085 → 引擎有效,
+       source: handoff-GLP1R-VHH-design.md 2026-11-10, date: '2026-11-10'}
+    - {claim: 49 候选 + 3 对照 × 5 seeds Mol-1 快扫 260/260 零错误；43-77 在 ECD 顶面肽结合槽收敛（5 seeds Jaccard 0.92）,
+       source: handoff-GLP1R-VHH-design.md, date: '2026-11-10'}
+    - {claim: OD 判别力倒挂（59-2 0.692 < 43-77 0.906）→ 降级为漂移注记,
+       source: handoff-GLP1R-VHH-design.md, date: '2026-11'}
+    - {claim: 阈值必须同分布校准（Jaccard 0.5 不可跨靶移植；rel_depth 0.7 误杀 99）,
+       source: handoff-GLP1R-VHH-design.md 11-24 三条纠偏, date: '2026-11-24'}
+  limitations:
+    - 阳性对照是 Fab 与肽，与 VHH 设计**不同骨架且不同结合模式** → 只锚定「真结合者的读数水平」，轴二门主用背景项。
+    - S0.0 只做了对照（引擎有效性），**未产出阈值表**；gates 全部 manual/null。
+    - Mol-1 5 seeds 只够定性 pose + 分诊；正式双轴必须 AF3 100 seeds。
+    - OD 已降级，不得用作正交门。
+    - 历史 Mol-1 输入的 MSA 路径指向目录、且输入 json 无 dialect 字段；核心生成的输入与历史不完全同形，首跑须冒烟。
+    - 引擎跨运行不可复现（MC4R 实测）：小于运行间 SD 的差异不得当作信号。

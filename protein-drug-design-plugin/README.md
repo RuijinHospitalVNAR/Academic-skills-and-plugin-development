@@ -2,11 +2,11 @@
 
 [English](README_EN.md) | 简体中文
 
-蛋白质药物设计**全链路**技能插件（v0.4.0，**48 项技能**）：
+蛋白质药物设计**全链路**技能插件（v0.9.4，**48 项技能**）：
 
-- **计算主线**（4 项自研技能，实证固化）：**序列/结构鉴定 → AI 结构预测与批量分析 → 分子动力学验证 → 结合能与机制深化**
-- **管理与元技能**：skill-manager（技能生命周期管理）
-- **全链路扩展**（39 项收编技能）：文献调研 → 研究构思 → 采集前实验设计与预注册 → 采集后统计分析 → 学术写作 → 论文审查 → 成果展示（PPT/视频/科研配图/专利草稿/实验日志）
+- **计算主线**（5 项自研技能，实证固化）：**序列/结构鉴定 → AI 结构预测与批量分析 → 分子动力学验证 → 结合能与机制深化 → 亲和力成熟**
+- **管理与元技能**（5 项）：skill-manager、periodic-review、project-viz、cognitive-profile、research-dream
+- **全链路扩展**（38 项收编技能）：文献调研 → 研究构思 → 采集前实验设计与预注册 → 采集后统计分析 → 学术写作 → 论文审查 → 成果展示（PPT/视频/科研配图/专利草稿/实验日志）
 
 ## 目录结构
 
@@ -18,8 +18,8 @@ protein-drug-design-plugin/
 ├── data/                             # 技能台账 + 只追加审计日志（skill-manager 产物）
 ├── templates/skill-template/         # 新技能骨架模板（扩展入口）
 └── skills/                           # 48 项技能（含 skill-manager 自管理）
-    ├── (计算主线 4 项)               # seq-struct-analysis / structure-prediction-analysis /
-    │                                 # md-simulation-workflow / protein-design-workflow
+    ├── (计算主线 5 项)               # seq-struct-analysis / structure-prediction-analysis /
+    │                                 # md-simulation-workflow / protein-design-workflow / affinity-maturation
     ├── (管理与元技能 5 项)           # skill-manager（添加/合并/下架+台账审计）/
     │                                 # periodic-review（周期回顾+daily_audit）/ project-viz /
     │                                 # cognitive-profile / research-dream
@@ -31,14 +31,15 @@ protein-drug-design-plugin/
 
 ## 技能清单
 
-### 计算主线（自研 4 项）
+### 计算主线（自研 5 项）
 
 | 技能 | 内容 | 实证来源 |
 |---|---|---|
 | **seq-struct-analysis** | 家族鉴定三步定案法（BLAST/Jackhmmer/MMseqs2 + Foldseek/TM-align）；数据采集（NCBI/UniProt/RCSB/AFDB + **SAbDab2 本地缓存**/CoVAbDab/OAS/IMGT/IEDB）；抗体编号（**ANARCII transformer 优先，VNAR 必用 `-t vnar`**）；MEME motif 发现 | 290aa 未知蛋白→α/β水解酶定案全流程 |
 | **structure-prediction-analysis** | AF3/Protenix/OpenDDE 批量推理（MSA 先行+多卡 round-robin+传输瘦身）；双轴四象限结果分析（含 targeted epitope 与膜侧判定） | MC2R/MC4R VNAR 项目（151 候选×100 seeds） |
 | **md-simulation-workflow** | AMBER 全流程（BCC/RESP 参数化→tleap 三道守卫→平衡生产→cpptraj）；收敛双判据（核心区 RMSD+块平均 SEM）；五引擎对比；CpHMD/QM/MM/MM-GBSA 口径 | A9 尿酸酶 + 48 体系 500-769ns |
-| **protein-design-workflow** | 任务路由、11 阶段数据契约、算力排期基线、扩展接入四步法 | 编排层设计 |
+| **protein-design-workflow** | 任务路由、11 阶段数据契约、算力排期基线、场景配置层与扩展接入 | 编排层设计 + MC4R/GLP1R/TNFR1 场景化 |
+| **affinity-maturation** | 抗体/纳米抗体多位点亲和力成熟、跨引擎突变文库、级联漏斗与融合排名 | TNFR1 战役固化 |
 
 ### 管理与元技能
 
@@ -130,6 +131,11 @@ FASTA ──[seq-struct-analysis]──> 家族归属+结构锚点
 
 ## 版本
 
+- **v0.9.4**（2026-12-08）：GitHub 交付前审查修复——缓存输入与结果绑定校验（计划后改动输入拒绝登记）、候选 ID 规范化碰撞拒绝、阈值表协议/引擎口径校验、`iptm` 非数值拒绝、`validate` 非严格错误路径与占位符友好报错；模板/TNFR1 基线/workflow 阶段口径对齐。公开仓库不含三个案例的 `sequences/`。
+- **v0.9.3**（2026-12-08）：protein-design-workflow 完成场景化核心与 MC4R/GLP1R/TNFR1 三个案例；新增提交前序列去重、完整输入缓存复用、近门/晋级按需补种子；S3 几何硬门与 RFD4 场景 playbook 迁入场景目录。
+- **v0.9.2**（2026-12-08）：S0.5 曾短暂统一为固定 5 seeds（已被 v0.9.3 按需补种子取代）；保留提交前去重与完整输入+seed 缓存复用。
+- **v0.9.1**（2026-12-08）：新增 `schedule` / `cache` 两个核心命令与完整输入指纹（含 MSA 内容 SHA256）；三案例接入按需补种子（GLP1R 仅启用去重与复用）。
+- **v0.9.0**（2026-12-08）：核心与场景解耦——`core/` + `scenarios/`，新增 `_template` 与三案例配置，S3 几何硬门与场景 playbook 迁出通用技能。
 - **v0.8.0**（2026-11-24）：第 48 技能 affinity-maturation（TNFR1 战役固化）；执行期防线 E1-E4；Germinal relax 能量主口径（pack-only 废弃、4 观测均值+方差分层）；pre-commit/CI/进度图钩子链。
 
 - **0.7.0** (2026-11-12)：periodic-review 深化为五层回顾——新增日层（daily_audit 可移植三件套 v1.1：--since-days 时间窗 / BLAST 无表头 TSV 假阳治理 / 同文件去重）、月/季/年程序、新会话冷启动协议；README 对账补登记（bizard / cognitive-profile / research-dream 入列，版本史 0.5-0.6 补录）。

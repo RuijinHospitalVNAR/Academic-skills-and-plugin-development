@@ -1,5 +1,6 @@
 # TNFR1 亲和力成熟全流程实例手册（命令级）
 
+> 本手册是**场景专属**资产，隶属 `scenarios/tnfr1-vhh/`；配置见同目录 `scenario.yaml`，使用说明见 `README.md`。
 > 唯一真相源：`<TNFR1_PROJECT_DIR>/handoff-TNFR1-SDAbs-design.md`（872 行）。本手册为精华浓缩，参数全部实证。
 > 母本：DOM1h-131-206（GSK/Domantis EP2746291B1，KD 0.47nM kon 主导）；模板 = od_P2_1206_seed_87239.cif（ipTM 0.964 全局最高）。
 

@@ -2,11 +2,11 @@
 
 English | [简体中文](README.md)
 
-A **full-chain** protein drug design skill plugin (v0.4.0, **48 skills**):
+A **full-chain** protein drug design skill plugin (v0.9.4, **48 skills**):
 
-- **Computation mainline** (4 in-house skills, empirically distilled): **sequence/structure identification → AI structure prediction & batch analysis → molecular dynamics validation → binding energy & mechanism deepening**
-- **Management & meta**: skill-manager (skill lifecycle governance)
-- **Full-chain extensions** (39 adopted skills): literature research → research ideation → pre-collection experiment design & preregistration → post-collection statistical analysis → academic writing → manuscript review → presentation (slides/video/figures/patent drafts/experiment logs)
+- **Computation mainline** (5 in-house skills, empirically distilled): **sequence/structure identification → AI structure prediction & batch analysis → molecular dynamics validation → binding energy & mechanism deepening → affinity maturation**
+- **Management & meta** (5): skill-manager, periodic-review, project-viz, cognitive-profile, research-dream
+- **Full-chain extensions** (38 adopted skills): literature research → research ideation → pre-collection experiment design & preregistration → post-collection statistical analysis → academic writing → manuscript review → presentation (slides/video/figures/patent drafts/experiment logs)
 
 ## Directory Layout
 
@@ -18,8 +18,8 @@ protein-drug-design-plugin/
 ├── data/                             # Skill ledger + append-only audit log (skill-manager)
 ├── templates/skill-template/         # New-skill skeleton template
 └── skills/                           # 48 skills (incl. skill-manager)
-    ├── (computation mainline, 4)     # seq-struct-analysis / structure-prediction-analysis /
-    │                                 # md-simulation-workflow / protein-design-workflow
+    ├── (computation mainline, 5)     # seq-struct-analysis / structure-prediction-analysis /
+    │                                 # md-simulation-workflow / protein-design-workflow / affinity-maturation
     ├── (management & meta, 5)        # skill-manager / periodic-review / project-viz /
     │                                 # cognitive-profile / research-dream
     ├── (research chain, 18)          # academic-writing / bizard / scispark / experiment-design /
@@ -30,14 +30,15 @@ protein-drug-design-plugin/
 
 ## Skills
 
-### Computation mainline (4 in-house)
+### Computation mainline (5 in-house)
 
 | Skill | Content | Provenance |
 |---|---|---|
 | **seq-struct-analysis** | Three-step family identification (BLAST/Jackhmmer/MMseqs2 + Foldseek/TM-align); data acquisition (NCBI/UniProt/RCSB/AFDB + **local SAbDab2 cache**/CoVAbDab/OAS/IMGT/IEDB); antibody numbering (**ANARCII transformer first — VNAR requires `-t vnar`**); MEME motif discovery | Full case: 290aa unknown protein → α/β-hydrolase verdict |
 | **structure-prediction-analysis** | AF3/Protenix/OpenDDE batch inference (MSA-first + multi-GPU round-robin + slim transfer); dual-axis quadrant analysis (targeted epitope + membrane-side accessibility) | MC2R/MC4R VNAR project (151 candidates × 100 seeds) |
 | **md-simulation-workflow** | Full AMBER pipeline (BCC/RESP parameterization → tleap triple-guards → equilibration/production → cpptraj); convergence dual-criteria (core-region RMSD + block-average SEM); five-engine comparison; CpHMD/QM/MM/MM-GBSA protocols | A9 uricase + 48-system 500–769ns extension |
-| **protein-design-workflow** | Task routing, 11-stage data contracts, compute-scheduling baselines, extension onboarding | Orchestration layer |
+| **protein-design-workflow** | Task routing, 11-stage data contracts, compute scheduling, scenario configuration layer, extension onboarding | Orchestration design + MC4R/GLP1R/TNFR1 scenarios |
+| **affinity-maturation** | Multi-site antibody/nanobody affinity maturation, cross-engine mutant libraries, cascade funnels, fused ranking | TNFR1 campaign |
 
 ### Management & meta
 
@@ -129,6 +130,11 @@ The built-in `skill-manager` skill governs add/merge/remove for all plugin skill
 
 ## Changelog
 
+- **0.9.4** (2026-12-08): pre-release audit fixes — cache input/result binding verification (reject registration after inputs change post-planning), normalized candidate-ID collision rejection, threshold-table engine/protocol provenance checks, non-numeric `iptm` rejection, non-strict `validate` error path with friendly placeholder errors; template/TNFR1 baseline/workflow stage wording aligned. The public repo excludes the three case `sequences/` directories.
+- **0.9.3** (2026-12-08): scenario-agnostic protein-design-workflow core plus MC4R/GLP1R/TNFR1 scenarios; pre-submission sequence deduplication, full-input cache reuse, near-gate/promotion seed top-up; S3 geometry hard gates and RFD4 playbooks moved into scenario directories.
+- **0.9.2** (2026-12-08): S0.5 briefly fixed at 5 seeds (superseded by the on-demand top-up in 0.9.3); deduplication and full-input+seed cache reuse retained.
+- **0.9.1** (2026-12-08): new `schedule` / `cache` core commands and full-input fingerprints (including MSA content SHA256); three scenarios wired for on-demand seed top-up (GLP1R keeps deduplication/reuse only).
+- **0.9.0** (2026-12-08): core and scenarios decoupled — `core/` + `scenarios/`, `_template` plus three case configs, S3 geometry gates and scenario playbooks moved out of the generic skill.
 - **0.7.0** (2026-11-12): periodic-review deepened into the five-layer review — new daily layer (portable daily_audit trio v1.1: --since-days time window / headerless BLAST TSV false-positive guard / same-file dedup), monthly/quarterly/annual procedures, new-session cold-start protocol; README reconciliation (bizard / cognitive-profile / research-dream registered, 0.5–0.6 changelog backfilled).
 - **0.6.0** (2026-10-19): added project-viz (#47, Mermaid progress/pipeline visualization + pre-commit auto-refresh hook).
 - **0.5.0** (2026-10-08): adopted bizard (openbiox/Bizard, CC-BY-NC, 798-example biomedical figure atlas); periodic-review (#46, cross-project periodic review) joined on 2026-10-15 under this version.

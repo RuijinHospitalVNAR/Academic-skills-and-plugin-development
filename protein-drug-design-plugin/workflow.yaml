@@ -25,11 +25,11 @@ stages:
     skill: structure-prediction-analysis
     inputs:
       - target_sequence: "FASTA"
-      - homolog_templates: "阶段1 的结构近邻 (作 AF3 templates / 实验锚点)"
+      - homolog_templates: "阶段1 的结构近邻 (作 Mol-1 模板 / 实验锚点；AF3 已退役为保险丝)"
     outputs:
       - structure: "model.cif / model.pdb"
-      - confidence: "pLDDT / ipTM / summary_confidences.json"
-    proven_case: "AF3 100-seed 批量推理 (两阶段 MSA 先行 + 多卡 round-robin)"
+      - confidence: "pLDDT / ipTM / summary_confidence.json"
+    proven_case: "Mol-1 批量推理 (两阶段 MSA 先行 + 多卡 round-robin)；AF3 100-seed 为历史参照"
 
   structure-analysis:               # 阶段3: 结构质量与功能位点分析
     skill: structure-prediction-analysis
@@ -39,7 +39,7 @@ stages:
     outputs:
       - quadrants: "双轴四象限判定 (A可用/B分散/C待优化/D池空)"
       - pocket: "活性口袋/催化位点几何 (参考 build_region_cache)"
-    proven_case: "af3_dualaxis_postprocess.py 标准模式 + targeted --epitope ortho"
+    proven_case: "双轴四象限后处理脚本（af3_dualaxis_postprocess.py）标准模式 + targeted --epitope ortho"
 
   md-validation:                    # 阶段4: 分子动力学验证 (动力学稳定性/结合模式)
     skill: md-simulation-workflow
@@ -106,7 +106,7 @@ extension_points:
     status: "预留"
   alternative_predictor:            # 例: BoltzGen / OpenDDE / Protenix 作为结构预测备选
     how: "structure-prediction-analysis 已含 Protenix/OpenDDE 档位; 新引擎按同模式补章节"
-    status: "部分已实现 (AF3/Protenix/OpenDDE 三档)"
+    status: "已实现 (Mol-1 主引擎 + Protenix/OpenDDE 正交；AF3 退役为保险丝)"
 
 # ============ 跨技能约定 ============
 conventions:

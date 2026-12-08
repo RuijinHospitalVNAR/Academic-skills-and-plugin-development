@@ -1,0 +1,324 @@
+"""cli — 命令行入口。所有子命令都只读 scenario.yaml，不含场景特定默认值。
+
+用法:
+  python3 <core>/pdd.py <子命令> --scenario <scenarios/<id>/> [--set NAME=VALUE ...]
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from typing import Any, Dict, List
+
+from . import calibration, engine_inputs, geometry, identity, labeling, plugins, pool, report, results, scheduling
+from .paths import UnresolvedPlaceholder
+from .scenario import Scenario, ScenarioError
+
+
+def _parse_set(items: List[str]) -> Dict[str, str]:
+    out: Dict[str, str] = {}
+    for it in items or []:
+        if "=" not in it:
+            raise SystemExit(f"--set 需要 NAME=VALUE，收到 {it!r}")
+        k, v = it.split("=", 1)
+        out[k.strip()] = v.strip()
+    return out
+
+
+def _load(a) -> Scenario:
+    try:
+        return Scenario.load(a.scenario, overrides=_parse_set(getattr(a, "set", []) or []))
+    except (ScenarioError, UnresolvedPlaceholder) as e:
+        raise SystemExit(str(e))
+
+
+def cmd_validate(a) -> int:
+    try:
+        scn = Scenario.load(a.scenario, overrides=_parse_set(getattr(a, "set", []) or []), strict=False)
+    except (ScenarioError, UnresolvedPlaceholder) as e:
+        raise SystemExit(str(e))
+    errs = getattr(scn, "_errors", [])
+    data = scn.data if isinstance(scn.data, dict) else {}
+    target = (data.get("target") or {}).get("name", "?")
+    scaffold = (data.get("scaffold") or {}).get("type", "?")
+    print(f"场景 {data.get('id', '?')}（{scn.path}）")
+    print(f"  占位符: {scn.placeholders or '无'}")
+    print(f"  靶点 {target} / 骨架 {scaffold}")
+    if not errs:
+        print(f"  引擎 {sorted(scn.engines())} / 体系 {sorted(scn.assemblies())} / 协议 {sorted(scn.protocols())}")
+    if errs:
+        print("  语义校验问题:")
+        for e in errs:
+            print(f"   - {e}")
+        return 1
+    print("  schema + 语义校验通过")
+    return 0
+
+
+def cmd_show(a) -> int:
+    scn = _load(a)
+    if a.json:
+        print(json.dumps(scn.data, indent=1, ensure_ascii=False))
+        return 0
+    print(f"id            : {scn.data['id']}")
+    print(f"name          : {scn.data.get('name', '')}")
+    print(f"scaffold      : {scn.data['scaffold']['type']}  长度口径 {scn.data['scaffold'].get('length_range')}")
+    print(f"target        : {scn.data['target']['name']}  序列长度 {len(scn.target_sequence())}")
+    print(f"engines       : " + ", ".join(f"{k}={v['name']}({v['dialect']})" for k, v in scn.engines().items()))
+    for pname, p in scn.protocols().items():
+        print(f"protocol {pname:<6}: seeds {scn.protocol_seeds(pname)} × samples {scn.protocol_samples(pname)}"
+              f" engine {Scenario._protocol_engines(p)} assembly {p.get('assembly', 'binary')}")
+    for gname in ("s05", "s1", "s3", "s4"):
+        g = scn.get("gates", gname)
+        if g:
+            print(f"gates.{gname:<8}: {json.dumps(g, ensure_ascii=False)}")
+    print(f"geometry      : {json.dumps(scn.get('geometry', 'criteria') or {}, ensure_ascii=False)}")
+    print(f"refinement    : {json.dumps(scn.get('refinement') or {}, ensure_ascii=False)}")
+    print(f"docs.handoff  : {scn.get('docs', 'handoff')}")
+    return 0
+
+
+def cmd_build_controls(a) -> int:
+    scn = _load(a)
+    man = engine_inputs.build_controls(scn, a.out, engine_key=a.engine, assembly_name=a.assembly,
+                                       protocol=a.protocol, dry_run=a.dry_run)
+    for j in man["jobs"]:
+        print(f"{'[dry-run] ' if a.dry_run else ''}{j['name']:<20} {j['role']:<9} seeds {len(j['seeds'])}"
+              f"  链 " + " + ".join(f"{c['id']}({c['length']}aa)" for c in j["chains"]))
+    if a.dry_run:
+        return 0
+    errs = engine_inputs.verify_written(scn, a.out, a.engine)
+    if errs:
+        print("落盘校验失败:")
+        for e in errs:
+            print("  -", e)
+        return 1
+    print(f"落盘校验通过 -> {os.path.join(a.out, f'{a.engine}_input')}；清单 controls_manifest.json")
+    return 0
+
+
+def cmd_schedule(a) -> int:
+    scn = _load(a)
+    try:
+        thresholds = None
+        if a.thresholds:
+            with open(a.thresholds, encoding="utf-8") as fh:
+                thresholds = json.load(fh)
+        info = scheduling.plan(scn, a.candidates, a.out, protocol=a.protocol,
+                               engine_keys=a.engine, cache_paths=a.cache, thresholds=thresholds)
+        print(json.dumps(info, ensure_ascii=False, indent=1))
+        print("仅生成作业计划与输入，未启动预测。")
+        return 0
+    except (ValueError, OSError) as e:
+        raise SystemExit(str(e))
+
+
+def cmd_cache(a) -> int:
+    scn = _load(a)
+    try:
+        info = identity.register(scn, a.out, engine_key=a.engine, protocol=a.protocol,
+                                 results_glob=a.results, inputs_glob=a.inputs_glob, requests=a.requests)
+        print(json.dumps(info, ensure_ascii=False, indent=1))
+        return 0 if info["registered"] else 2
+    except (ValueError, OSError) as e:
+        raise SystemExit(str(e))
+
+
+def cmd_calibrate(a) -> int:
+    scn = _load(a)
+    thr = calibration.derive(scn, a.out, engine_key=a.engine, protocol=a.protocol,
+                             controls_root=a.controls_root, min_seeds=a.min_seeds)
+    paths = calibration.write_outputs(scn, thr, a.out)
+    S = thr["background"]["pooled"]
+    print(f"背景（合并 n={S['n']}）: 中位 {S['median']} | P40 {S['p40']} P50 {S['p50']} P60 {S['p60']} "
+          f"P75 {S['p75']} P80 {S['p80']} P85 {S['p85']} P90 {S['p90']}")
+    for k, s in thr["background"]["strata"].items():
+        pr = thr["background"]["strata_pass_rates"][k]
+        print(f"  层 {k:<14} n={s.get('n', 0):>4} 中位 {s.get('median')} | <弃置线 {pr['below_discard']} / "
+              f"复核带 {pr['review_band']} / ≥复核线 {pr['pass']}")
+    print(f"设计内 seed SD 中位: {thr['background']['seed_sd_median']}")
+    bgr = thr["background"]
+    print(f"重复处理: {bgr.get('duplicate_policy')}（去重 {bgr.get('dedup_by')}/{bgr.get('dedup_scope')}）"
+          f" | 重复设计 {bgr.get('duplicate_designs')} | 合并读数 {bgr.get('n_readings_pooled')}"
+          f" | 运行间 SD 中位 {bgr.get('between_run_sd_median')}")
+    for n, c in thr["controls"].items():
+        print(f"对照 {n:<20} {c['role']:<9} seeds {c['n_seeds_found']} 中位 {c['median']}")
+    if thr["missing_controls"]:
+        print(f"⚠️ 对照 seed 数不足: {thr['missing_controls']} —— 阈值表标为未完成锚定")
+    for k, v in thr["thresholds"].items():
+        print(f"阈值 {k:<18} = {v['value']}   [{v['rule']}]")
+    print("校验:", json.dumps(thr["checks"], ensure_ascii=False))
+    print("->", paths["thresholds"])
+    print("->", paths["report"])
+    if a.update_gates:
+        changed = calibration.apply_gates(scn, thr)
+        print("已写回 gates（source=s00 项）:", json.dumps(changed, ensure_ascii=False))
+    return 2 if thr["missing_controls"] else 0
+
+
+def cmd_label(a) -> int:
+    scn = _load(a)
+    thr = json.load(open(a.thresholds, encoding="utf-8"))
+    rows = labeling.label(scn, thr, a.results, engine_key=a.engine, csv_path=a.csv)
+    s = labeling.summarize_labels(rows)
+    t = thr["thresholds"]
+    print(f"阈值表: {a.thresholds}（弃置 <{t['s05_discard']['value']}，复核 "
+          f"[{t['s05_discard']['value']}, {t['s05_review']['value']})，PASS ≥{t['s05_review']['value']}）")
+    print(f"{s['n']} 个设计: DROP {s['DROP']} / REVIEW {s['REVIEW']} / PASS {s['PASS']}")
+    if s["low_seed_jobs"]:
+        print(f"⚠️ seed 数 <3 的设计 {len(s['low_seed_jobs'])} 个（标签不可靠）: {s['low_seed_jobs'][:8]}")
+    if a.csv:
+        print("->", a.csv)
+    return 0
+
+
+def cmd_geometry(a) -> int:
+    scn = _load(a)
+    if not scn.get("geometry", "enabled", default=True):
+        print(f"场景 {scn.data['id']} 未启用几何硬门（geometry.enabled=false）；"
+              "判据由场景自己的流程承担，见 scenario.yaml 的 geometry.notes。")
+        return 0
+    seeds = None
+    if a.seeds:
+        seeds = [int(s) for s in a.seeds.split(",")]
+    elif a.protocol:
+        seeds = scn.protocol_seeds(a.protocol)
+    recs = geometry.collect_records(scn, a.root, engine_key=a.engine, allowed_seeds=seeds,
+                                    sample=None if a.all_samples else 0)
+    if not recs:
+        print("未找到可用记录（检查 --root 与引擎 results 布局）")
+        return 1
+    custom = plugins.load_metrics(scn) if scn.get("plugins", "metrics_module") else None
+    rows, srows = geometry.evaluate_batch(scn, recs, assembly=a.assembly, custom_metrics=custom,
+                                          role=a.role)
+    out_dir = a.out or os.path.join(a.root, "geometry")
+    os.makedirs(out_dir, exist_ok=True)
+    geometry.write_csv(rows, os.path.join(out_dir, "geometry_samples.csv"))
+    geometry.write_csv(srows, os.path.join(out_dir, "geometry_summary.csv"))
+    report.geometry_report(scn, rows, srows, os.path.join(out_dir, "geometry_report.md"))
+    print(f"{len(rows)} 个样本 / {len(srows)} 个候选 -> {out_dir}")
+    for r in srows:
+        print(f"  {r['candidate']:<24} [{r.get('role')}] n={r['n']:<3} pair={r.get('pair_binder_target')} "
+              f"contacts={r.get('n_contacts_binder')} jaccard={r.get('epitope_jaccard')} "
+              f"rmsd_ref={r.get('binder_rmsd_vs_ref')} "
+              f"pass_frac={r.get('geometry_pass_frac')} pass={r.get('geometry_pass')} {r.get('fails', '')}")
+    return 0
+
+
+def cmd_pool(a) -> int:
+    scn = _load(a)
+    rows = pool.build(scn, a.gen_dir, protocol=a.protocol,
+                      engine_keys=a.engines.split(",") if a.engines else None)
+    if not rows:
+        print("未解析到候选（检查 --gen-dir 与 generation.pool.id_regex / samples_dir）")
+        return 1
+    info = pool.write_pool(scn, rows, a.out, protocol=a.protocol,
+                           engine_keys=a.engines.split(",") if a.engines else None)
+    s = pool.summarize(rows)
+    info.update({"sources": s["sources"], "len_ok": s["len_ok"]})
+    report.pool_report(scn, rows, info, os.path.join(a.out, "pool_report.md"))
+    print(f"候选池: {s['n']} 条 / {s['reps']} reps（每 rep {s['per_rep_min']}–{s['per_rep_max']} 条，"
+          f"均值 {s['per_rep_mean']}） | 来源 {s['sources']} | 唯一序列 {s['unique_seqs']}")
+    print(f"引擎输入: {info['inputs']}（seeds {info['seeds'][0]}..{info['seeds'][-1]}）-> {info['manifest']}")
+    return 0
+
+
+def cmd_selftest(a) -> int:
+    from .selftest import run
+    return run(verbose=not a.quiet)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="pdd", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    def common(p):
+        p.add_argument("--scenario", required=True, help="场景目录或 scenario.yaml 路径")
+        p.add_argument("--set", action="append", metavar="NAME=VALUE",
+                       help="解析 <PLACEHOLDER>（也可用环境变量 PDD_NAME）")
+        return p
+
+    p = common(sub.add_parser("validate", help="schema + 语义校验"))
+    p.set_defaults(func=cmd_validate)
+
+    p = common(sub.add_parser("show", help="打印场景摘要"))
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_show)
+
+    p = common(sub.add_parser("build-controls", help="生成 S0.0 对照的引擎输入"))
+    p.add_argument("--out", required=True)
+    p.add_argument("--engine", default="primary")
+    p.add_argument("--assembly", default="binary")
+    p.add_argument("--protocol", default="s05")
+    p.add_argument("--dry-run", action="store_true")
+    p.set_defaults(func=cmd_build_controls)
+
+    p = common(sub.add_parser("schedule", help="提交前去重、缓存复用与按需补种子；不运行引擎"))
+    p.add_argument("--candidates", required=True, help="FASTA 或含 id,sequence 列的 CSV")
+    p.add_argument("--protocol", default="s05")
+    p.add_argument("--out", required=True)
+    p.add_argument("--engine", action="append", help="默认取协议声明的全部引擎；可重复指定子集")
+    p.add_argument("--cache", action="append", default=[], help="cache 命令生成的 cache.jsonl，可重复")
+    p.add_argument("--thresholds", help="提供后按场景配置执行近门/晋级补种子；不提供则仅首轮计划")
+    p.set_defaults(func=cmd_schedule)
+
+    p = common(sub.add_parser("cache", help="将核验一致的输入与结果登记为缓存"))
+    p.add_argument("--protocol", required=True)
+    p.add_argument("--engine", default="primary")
+    p.add_argument("--results", required=True, help="历史结果 summary glob")
+    p.add_argument("--inputs-glob", help="历史输入 JSON glob（与 --requests 二选一）")
+    p.add_argument("--requests", action="append", help="schedule 生成的 requests.jsonl（可重复）")
+    p.add_argument("--out", required=True)
+    p.set_defaults(func=cmd_cache)
+
+    p = common(sub.add_parser("calibrate", help="对照 + 背景 → 阈值表与报告"))
+    p.add_argument("--out", required=True)
+    p.add_argument("--engine", default="primary")
+    p.add_argument("--protocol", default="s05")
+    p.add_argument("--controls-root", default=None, help="对照结果根目录（默认 <out>/<engine>_out）")
+    p.add_argument("--min-seeds", type=int, default=None)
+    p.add_argument("--update-gates", action="store_true", help="把 source=s00 的门写回内存中的场景（不落盘）")
+    p.set_defaults(func=cmd_calibrate)
+
+    p = common(sub.add_parser("label", help="用阈值表给结果打标签"))
+    p.add_argument("--thresholds", required=True)
+    p.add_argument("--results", nargs="+", required=True, help="summary_confidence 的 glob")
+    p.add_argument("--engine", default="primary")
+    p.add_argument("--csv", default=None)
+    p.set_defaults(func=cmd_label)
+
+    p = common(sub.add_parser("geometry", help="几何硬门"))
+    p.add_argument("--root", required=True, help="引擎输出根目录")
+    p.add_argument("--engine", default="primary")
+    p.add_argument("--assembly", default="binary")
+    p.add_argument("--protocol", default=None, help="用该协议的 seeds 过滤")
+    p.add_argument("--seeds", default=None, help="逗号分隔的 seed 列表")
+    p.add_argument("--role", default=None, choices=["control", "candidate"],
+                   help="强制记录角色；缺省按候选名是否命中 calibration.controls 自动判定")
+    p.add_argument("--all-samples", action="store_true", help="评估每个 seed 的全部样本（默认只取 sample 0）")
+    p.add_argument("--out", default=None)
+    p.set_defaults(func=cmd_geometry)
+
+    p = common(sub.add_parser("pool", help="生成结果 → 候选池 + 引擎输入"))
+    p.add_argument("--gen-dir", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--protocol", default="s1")
+    p.add_argument("--engines", default=None, help="逗号分隔；默认取该协议的引擎")
+    p.set_defaults(func=cmd_pool)
+
+    p = sub.add_parser("selftest", help="核心自检（无场景 token / 合成场景可跑通）")
+    p.add_argument("--quiet", action="store_true")
+    p.set_defaults(func=cmd_selftest)
+    return ap
+
+
+def main(argv: List[str] | None = None) -> int:
+    ap = build_parser()
+    a = ap.parse_args(argv)
+    return a.func(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

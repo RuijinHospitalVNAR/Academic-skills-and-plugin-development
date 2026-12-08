@@ -1,0 +1,178 @@
+# 场景配置模板 —— 复制本目录为 scenarios/<你的 id>/ 后逐段填写。
+# 字段契约见 ../core/schema/scenario.schema.json；未声明字段会被拒绝（additionalProperties=false）。
+# 路径请写 <PLACEHOLDER>，运行时用 --set NAME=VALUE 或环境变量 PDD_NAME 解析。
+# 注意：本目录名与 id 故意保持 _template，因此不能原样通过 validate；
+#       复制为 scenarios/<新id>/ 后必须把 id 改成新目录名，再补齐序列与门值。
+
+schema_version: 1
+id: _template                 # 必须等于目录名
+name: 场景名称
+description: 一句话说明这个场景做什么
+tags: []
+
+# ---------- 骨架 ----------
+scaffold:
+  type: VHH                   # VHH | VNAR | scFv | IgG | other
+  numbering: {tool: ANARCII, mode: vhh}
+  length_range: [100, 140]
+  # 二硫对按「角色规则」声明，不要写死残基号（不同设计 Cys 线性位置不同）
+  disulfides:
+    - {name: framework, required: true}
+  qc:
+    free_cys_allowed: false
+    cys_pair_check: true
+    cys_pairs_required: 1     # 至少成键几对；expected_cys_count 可留空
+    expected_cys_count: null
+    cys_bond_cutoff: 2.5
+    cys_ambiguous_cutoff: 4.0
+
+# ---------- 靶点 ----------
+target:
+  name: TARGET_NAME
+  uniprot: ""
+  class: ""
+  construct:
+    name: construct_name
+    sequence_file: sequences/target_construct.fasta   # 或直接写 sequence
+    # length: 123            # 填实际长度，核心会与序列核对（模板留空）
+  msa:
+    path: <WORKSPACE_ROOT>/path/to/target.a3m
+    n_seqs: 0                # 核心会与文件记录数核对
+    kind: unpaired           # unpaired | paired | none
+  templates: {binary: [], ternary: []}
+  pocket:
+    residues: []             # 几何门用；numbering 指明口径
+    numbering: auth          # auth | label | construct（construct 需要 construct.numbering_map）
+  epitope:
+    core: []
+    extended: []
+    numbering: auth
+
+# ---------- 体系（任意链数） ----------
+assemblies:
+  binary:
+    chains:
+      - {id: A, role: binder, source: design}
+      - {id: B, role: target, source: target}
+  # 需要三元/更多链时照此追加：
+  # ternary:
+  #   chains:
+  #     - {id: A, role: binder, source: design}
+  #     - {id: B, role: target, source: target}
+  #     - {id: C, role: partner, source: file, name: partner1,
+  #        sequence_file: sequences/partners.fasta, record_name: partner1}
+
+# ---------- 引擎 ----------
+engines:
+  primary:
+    name: Mol-1
+    dialect: mol              # mol | opendde | alphafold3
+    top_level: list           # list | dict（必须与该引擎历史可用输入一致）
+    version: 1
+    msa_mode: unpaired        # unpaired | query_only | none
+    results: {layout: mol1}   # mol1 | opendde | af3 | custom（custom 需 path_regex）
+  # orthogonal: {...}         # 正交复核
+  # fuse: {...}               # 保险丝（写明 trigger）
+
+# ---------- 协议（统计单位 = seed；sample 是伪重复） ----------
+protocols:
+  seed_root: 1000
+  s05: {engine: primary, seeds: 5, samples: 1, assembly: binary}
+  s1: {engines: [primary], seeds: 100, samples: 1, assembly: binary}
+  # s3: {engine: primary, seeds: 50, samples: 1, assembly: ternary}
+
+# ---------- S0.0 校准面板 ----------
+scheduling:
+  protocols:
+    s05:
+      initial_seeds: 1
+      # near_gate/promotion_gate 仅在同靶点同协议有噪声与门值依据时配置；seeds_mode=any 时必须显式给 seed_list。
+      note: 首轮少量seeds以降低初始算力；补种子是调度选择，不等于已证明效率或统计等价。
+
+calibration:
+  controls:
+    - name: pos_xxx
+      role: positive          # positive | negative
+      scaffold: VHH           # 与设计同骨架？
+      same_binding_mode: true # 与设计同结合模式？（两者都满足，「阳性+offset」项才可用）
+      label: 阳性对照说明
+      evidence: 身份核验依据（坐标核验 / 来源结构链；禁止按文件名或长度猜）
+      sequence: MXXXXXXXXXX
+      n_seeds: 5
+    - name: neg_xxx
+      role: negative
+      label: 阴性对照说明
+      evidence: 来源
+      sequence: MXXXXXXXXXX
+      n_seeds: 5
+  background:
+    dedup_by: binder_sequence          # binder_sequence | job | none
+    duplicate_policy: pool_seeds        # pool_seeds（推荐）| keep_first
+    min_seeds: 3
+    strata:
+      - name: pool_snapshot
+        results_glob: <WORKSPACE_ROOT>/path/to/out/**/seed_*/predictions/*summary_confidence_sample_0.json
+        inputs_glob: <WORKSPACE_ROOT>/path/to/input/*.json
+  rules: {}                 # 留空 = 用核心默认（§7.6 规则）
+  output: {thresholds: s00_thresholds.json, report: s00_report.md}
+
+# ---------- 门（source=s00 的项可被 calibrate 覆盖） ----------
+gates:
+  s05: {discard: null, review: null, source: s00}
+  s1: {pool_floor: null, axis2_highconf: null, axis2_frac_min: 0.5, source: s00}
+  s3: {pair_gate: null, source: manual, note: 由三元对照面板给出}
+  s4: {energy_flag_reu: 20.0}
+
+# ---------- 几何硬门 ----------
+geometry:
+  enabled: true
+  contact_cutoff: 5.0
+  criteria:
+    min_contacts: null            # 标定后再填
+    min_buried_sasa: null
+    epitope_jaccard_min: null
+    epitope_core_coverage_min: null
+    max_pocket_min_dist: 15.0     # 漂离
+    max_binder_rmsd_vs_ref: null   # 需 reference
+    interpenetration_cutoff: 2.2  # 物理不可能穿插
+  # reference:
+  #   structure: <WORKSPACE_ROOT>/path/to/experiment.pdb
+  #   target_chain: A
+  #   binder_chain: D
+  #   applies_to: [control]        # 参照类判据只对同序列对照有意义
+  aggregation: {stat: median, min_pass_frac: 0.5}
+
+# ---------- S0 生成与候选池 ----------
+generation:
+  routes:
+    - {name: generator_a, role: primary}
+  pool:
+    strategy: lineage_dedup
+    id_regex: '^(?P<cond>.+)_rep(?P<rep>\d+)_bsc(?P<bsc>\d)_(?P<k>\d+)$'
+    final_checkpoint: 2
+    early_checkpoint: 0
+    survivors: 3
+    n_branch: 2
+    per_lineage: 1
+    dedup_by: sequence
+
+# ---------- S0.8 精修（可选） ----------
+refinement:
+  enabled: false
+  position: after_s05         # after_s05 | after_s1 | end（end 会被核心拒绝：失去验证基准）
+  engine: rfd4-partial
+  partial_t: [0.1, 0.2]
+  children_per_parent: [3, 4]
+
+# ---------- 场景特定业务逻辑 ----------
+plugins: {}                  # 例：{metrics_module: metrics.py}
+extras: {}                   # 核心不执行的场景声明（专有阶段、赛规、交付要求…）
+
+# ---------- 文档与证据 ----------
+docs:
+  handoff: <WORKSPACE_ROOT>/handoff-<HANDOFF_NAME>.md
+  playbook: playbook.md
+  evidence:
+    - {claim: 结论, source: 出处, date: 'YYYY-MM-DD'}
+  limitations:
+    - 局限与风险
