@@ -3,10 +3,12 @@
 口径来源（与项目内既有可用输入逐字段对齐，见 core/tests 对拍用例）:
   * mol / opendde : 顶层 list；sequences[].proteinChain{id:[..],count,sequence,unpairedMsaPath}
   * alphafold3    : 顶层 dict；sequences[].protein{id,sequence,templates} + MSA 二选一封装：
-                    - v1（msa_delivery=inline，缺省）：unpairedMsa = A3M **正文**（官方 v1 解析器
+                    - v1（msa_delivery=inline，缺省，**当前入口**）：unpairedMsa = A3M **正文**（官方 v1 解析器
                       把该字段当正文读；写成文件路径会被当成一条乱序序列）；
-                    - v2（msa_delivery=path）：unpairedMsaPath = A3M 文件路径。
-                    仅有 unpaired MSA 时 pairedMsa 保持 ""；两字段均不写 = 引擎自动生成 MSA，
+                    - v2（msa_delivery=path，**备用**）：unpairedMsaPath = A3M 文件**绝对路径**（AF3 从 JSON
+                      所在目录解析相对路径，相对 --out 会找不到文件）。
+                    仅有 unpaired MSA 时 pairedMsa 保持 ""（显式禁用；pairedMsaPath: "" 会在官方解析后成为
+                    「未设置」，数据管线拒绝只设了一半的字段）。两字段均不写 = 引擎自动生成 MSA，
                     均写 "" = 无外部 MSA 运行。两种封装只要正文/配对/模板一致，缓存身份相同。
   * 顶层类型必须与该引擎的历史可用输入一致——mol 传 dict 会在 msa 预处理阶段报 TypeError。
 """
@@ -92,10 +94,14 @@ def _chain_entry(dialect: str, c: Dict[str, Any], engine: Optional[Dict[str, Any
     if dialect == "alphafold3":
         engine = engine or {}
         protein = {"id": c["id"], "sequence": c["sequence"], "templates": []}
-        if msa_delivery(engine) == "path":
-            protein["unpairedMsaPath"] = c["msa_path"] or ""
-            protein["pairedMsaPath"] = ""
+        if msa_delivery(engine) == "path" and c.get("msa_path"):
+            # v2 路径模式（备用入口；当前案例用 v1 inline）：AF3 从 **JSON 所在目录**解析相对路径，
+            # 相对 --out 生成的输入会找不到 A3M → 统一写绝对路径。配对 MSA 用 pairedMsa: "" 显式禁用；
+            # 不能写 pairedMsaPath: ""（官方解析后成为「未设置」，数据管线会拒绝只设了一半的字段）。
+            protein["unpairedMsaPath"] = os.path.abspath(os.path.expanduser(c["msa_path"]))
+            protein["pairedMsa"] = ""
         else:
+            # v1 inline（缺省）：unpairedMsa 必须是 A3M 正文；无 MSA 链为 ""（显式无外部 MSA）
             protein["unpairedMsa"] = _inline_msa(c)
             protein["pairedMsa"] = ""
         return {"protein": protein}

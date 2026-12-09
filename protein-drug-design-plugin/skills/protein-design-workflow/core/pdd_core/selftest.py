@@ -6,9 +6,10 @@
   3. 核心源码与 schema 中不含场景 token（靶点名/项目名/具体阈值数字）
   4. 用一份**合成场景**（虚构靶点与序列）跑通 validate → build-controls → calibrate → apply-gates → label
   5. 占位符解析：未提供时报错，提供后通过
-  6. 提交前去重、缓存复用、按需补种子、缓存归属、阈值元数据、候选级打标
+  6. 提交前去重、缓存复用、按需补种子、缓存归属、阈值元数据、候选×输入版本打标、缺结果状态
+  6b. 双引擎共用一份计划时分别登记缓存
   7. AF3 v1 MSA 内联 / v2 路径封装、落盘校验、按内容计算的指纹、按协议选择的对照 seeds
-  8. 几何三态判定：缺必需读数 → INCOMPLETE；显式关闭 / 角色不适用 → 不参与
+  8. 几何三态判定：缺必需读数 / 样本解析失败 → INCOMPLETE；按候选×输入指纹分组
 """
 from __future__ import annotations
 
@@ -338,6 +339,15 @@ def _test_scheduling() -> None:
                       results_glob=os.path.join(tmp, "dup_results", "**", "*summary_confidence_sample_0.json"),
                       inputs_glob=os.path.join(dup_dir, "*.json"),
                       needle="对应多个不同输入指纹", what="一果多指纹")
+        # --inputs-glob 分两次登记（各带一份输入）→ 单次各自通过，但两份缓存一起加载时必须判来源冲突
+        dup_caches = []
+        for i in (0, 1):
+            info_i = identity.register(scn, os.path.join(tmp, f"cache_dup{i}"), engine_key="primary", protocol="s05",
+                                       results_glob=os.path.join(tmp, "dup_results", "**", "*summary_confidence_sample_0.json"),
+                                       inputs_glob=os.path.join(dup_dir, f"in_{i}.json"))
+            assert info_i["registered"] == 1 and "provenance" in info_i, info_i
+            dup_caches.append(info_i["cache"])
+        _expect_error(identity.load_cache, dup_caches, needle="来源冲突", what="跨缓存一果多指纹")
         # 缓存里的 iptm 必须是有限数值，null/NaN/字符串一律拒绝。
         for bad_val in (None, float("nan"), "0.5"):
             bad_cache = os.path.join(tmp, "bad_cache.jsonl")
@@ -393,10 +403,110 @@ def _test_scheduling() -> None:
         assert summ["INCOMPLETE"] == 1 and summ["PASS"] == 0, summ
         # 没有结果文件的作业 → 不出现在打标行里（而不是空 PASS）
         assert all(r["candidate"] != "near_alias" for r in rows)
+        # ---- P0 回归：同一候选 ID 改过输入 → 两版 base_fingerprint 必须分别输出，不得混成一个中位数 ----
+        new_fp = changed_reqs[0]["base_fingerprint"]
+        old_fp = requests[0]["base_fingerprint"]
+        assert new_fp != old_fp
+        # 清单即预期集合：改过输入的新作业已排期但还没结果 → INCOMPLETE「已排期但无结果文件」，而不是消失
+        rows_mix0 = labeling.label(scn, thr, globs, requests=[request_path, second_req, changed_plan["requests"]])
+        miss = [r for r in rows_mix0 if r["candidate"] == "near" and r["base_fingerprint"] == new_fp]
+        assert len(miss) == 1 and miss[0]["s05"] == "INCOMPLETE" and labeling.NO_RESULT in miss[0]["reason"], miss
+        assert labeling.summarize_labels(rows_mix0)["no_result_jobs"] == ["near"]
+        # 新输入出了结果（0.20/DROP）；旧输入 0.53/REVIEW —— 混用两份清单必须得到两行，而不是 0.55/REVIEW
+        for req in changed_reqs:
+            _fake_result(tmp, req["job_name"], req["seed"], 0.20, root="results_changed")
+        changed_glob = os.path.join(tmp, "results_changed", "**", "*summary_confidence_sample_0.json")
+        rows_mix = labeling.label(scn, thr, globs + [changed_glob],
+                                  requests=[request_path, second_req, changed_plan["requests"]])
+        near_rows = [r for r in rows_mix if r["candidate"] == "near"]
+        assert len(near_rows) == 2, near_rows
+        assert {r["base_fingerprint"] for r in near_rows} == {old_fp, new_fp}
+        med = {r["base_fingerprint"]: (r["median_iptm"], r["s05"]) for r in near_rows}
+        assert med[old_fp] == (0.53, "REVIEW") and med[new_fp] == (0.2, "DROP"), med
+        assert all(abs(r["median_iptm"] - 0.55) > 0.01 for r in near_rows), "不同输入的读数被合并"
+        summ = labeling.summarize_labels(rows_mix)
+        assert list(summ["multi_version_candidates"]) == ["near"], summ
+        # 只传一版清单 = 选定该版本（不会把另一版的结果拉进来）
+        rows_old_only = labeling.label(scn, thr, globs + [changed_glob], requests=[request_path, second_req])
+        assert len([r for r in rows_old_only if r["candidate"] == "near"]) == 1
+        # ---- CLI：整批没有匹配结果 → rc=1，且 --csv 只写表头覆盖旧文件 ----
+        thr_path = os.path.join(tmp, "thr.json")
+        json.dump(thr, open(thr_path, "w"))
+        stale_csv = os.path.join(tmp, "labels_stale.csv")
+        with open(stale_csv, "w", encoding="utf-8") as fh:
+            fh.write("stale,content\nmust,vanish\n")
+        import contextlib
+        import io
+        from . import cli
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            rc = cli.main(["label", "--scenario", scene, "--set", "SELFTEST_TMP=" + tmp,
+                           "--thresholds", thr_path, "--protocol", "s05",
+                           "--results", os.path.join(tmp, "no_such_dir", "**", "*.json"), "--csv", stale_csv])
+        assert rc == 1, rc
+        assert "没有任何可打标" in buf.getvalue()
+        stale = open(stale_csv, encoding="utf-8").read()
+        assert stale.startswith("candidate,base_fingerprint,") and "stale" not in stale, stale
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            rc = cli.main(["label", "--scenario", scene, "--set", "SELFTEST_TMP=" + tmp,
+                           "--thresholds", thr_path, "--protocol", "s05", "--results", *globs,
+                           "--requests", request_path, "--requests", second_req,
+                           "--requests", changed_plan["requests"]])
+        assert rc == 0 and "多个输入版本" in buf.getvalue(), buf.getvalue()[-600:]
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+# ============================================================
+# 6b) 双引擎共用一份计划：分别登记缓存
+# ============================================================
+def _test_dual_engine_cache() -> None:
+    from . import identity, scheduling
+    tmp = tempfile.mkdtemp(prefix="pdd_dual_")
+    try:
+        data = _synthetic_scenario_dict()
+        data["engines"]["orthogonal"] = {"name": "DemoOD", "dialect": "opendde", "top_level": "list",
+                                         "msa_mode": "query_only", "results": {"layout": "opendde"}}
+        data["protocols"]["s1"] = {"engines": ["primary", "orthogonal"], "seeds": 3, "samples": 1, "assembly": "binary"}
+        data["scheduling"] = {"protocols": {"s1": {"initial_seeds": 1}}}
+        data["gates"] = {"s05": {"source": "s00"}, "s1": {"source": "s00"}}
+        scene = _write_scene(tmp, data)
+        scn = Scenario.load(scene, overrides={"SELFTEST_TMP": tmp})
+        cand = os.path.join(tmp, "cand.csv")
+        with open(cand, "w", encoding="utf-8") as fh:
+            fh.write("id,sequence\ndual,M" + "A" * 109 + "\n")
+        plan = scheduling.plan(scn, cand, os.path.join(tmp, "plan"), protocol="s1")
+        assert plan["submissions"] == 2, plan  # Mol-1 与 OpenDDE 各 1 个作业
+        with open(plan["requests"], encoding="utf-8") as fh:
+            reqs = [json.loads(line) for line in fh if line.strip()]
+        assert {r["engine_key"] for r in reqs} == {"primary", "orthogonal"}
+        for req in reqs:
+            _fake_result(tmp, req["job_name"], req["seed"], 0.61, root=f"results_{req['engine_key']}")
+        caches = {}
+        for ekey in ("primary", "orthogonal"):
+            info = identity.register(scn, os.path.join(tmp, f"cache_{ekey}"), engine_key=ekey, protocol="s1",
+                                     results_glob=os.path.join(tmp, f"results_{ekey}", "**", "*summary_confidence_sample_0.json"),
+                                     requests=[plan["requests"]])
+            assert info["registered"] == 1 and not info["missing"], info  # 旧版：另一引擎的行用当前引擎重算指纹 → 误报
+            caches[ekey] = info["cache"]
+        # 同一候选两个引擎的指纹不同（引擎进入身份），两份缓存可同时加载、互不冲突
+        rows_p = identity.load_cache([caches["primary"]])
+        rows_o = identity.load_cache([caches["orthogonal"]])
+        fp_p = next(iter(rows_p)); fp_o = next(iter(rows_o))
+        assert fp_p != fp_o
+        assert set(identity.load_cache([caches["primary"], caches["orthogonal"]])) == {fp_p, fp_o}
+        # 清单里没有该引擎/协议的作业 → 明确报错，而不是静默登记 0 条
+        _expect_error(identity.register, scn, os.path.join(tmp, "cache_none"), engine_key="primary", protocol="s05",
+                      results_glob=os.path.join(tmp, "results_primary", "**", "*.json"),
+                      requests=[plan["requests"]], needle="没有引擎", what="清单无该协议作业")
+        # 双引擎结果也能各自按候选 × 引擎归并打标（同一候选两条记录，engine_key 不同）
+        thr = {"scenario": scn.data["id"], "status": "ready", "accepted": True,
+               "protocol": {"name": "s1", "seeds": [1000, 1001, 1002]},
+               "thresholds": {"s05_discard": {"value": 0.5}, "s05_review": {"value": 0.8}}}
+        rows = labeling.label(scn, thr, [os.path.join(tmp, "results_primary", "**", "*.json")],
+                              requests=[plan["requests"]])
+        assert len(rows) == 1 and rows[0]["engine_key"] == "primary" and rows[0]["s05"] == "REVIEW", rows
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 # ============================================================
 # 7) AF3 MSA 封装 / 落盘校验 / 内容指纹 / 按协议选择对照 seeds
 # ============================================================
@@ -480,14 +590,21 @@ def _test_af3_msa() -> None:
         # 指纹：内联（v1）与路径（v2）封装同一份正文 → 同一身份；改 MSA 正文 → 身份改变
         job_v1 = engine_inputs.build_job(scn, name="pos_demo", engine_key="orthogonal", assembly_name="binary",
                                          seeds=[1000], design_sequence=binder_seq, msa_dir=os.path.join(tmp, "panel", "msa"))
-        qpath = os.path.join(tmp, "panel", "msa", "binder_queryonly.a3m")
-        open(qpath, "w", encoding="utf-8").write(job_v1["sequences"][0]["protein"]["unpairedMsa"])
-        job_v2 = json.loads(json.dumps(job_v1))
-        job_v2["name"], job_v2["modelSeeds"] = "pos_demo_renamed", [1001]
-        job_v2["sequences"] = [{"protein": {"id": c["protein"]["id"], "sequence": c["protein"]["sequence"],
-                                            "unpairedMsaPath": p, "pairedMsaPath": "", "templates": []}}
-                               for c, p in zip(job_v2["sequences"], [qpath, scn.target_msa()])]
-        af3_v2 = dict(scn.engine("orthogonal"), version=2)
+        af3_v2 = dict(scn.engine("orthogonal"), version=2, msa_delivery="path")
+        scn.data["engines"]["orthogonal"]["msa_delivery"] = "path"
+        job_v2 = engine_inputs.build_job(scn, name="pos_demo_renamed", engine_key="orthogonal", assembly_name="binary",
+                                         seeds=[1001], design_sequence=binder_seq, msa_dir=os.path.join(tmp, "panel", "msa"))
+        scn.data["engines"]["orthogonal"].pop("msa_delivery")
+        v2b, v2t = job_v2["sequences"][0]["protein"], job_v2["sequences"][1]["protein"]
+        # v2 路径模式：绝对路径（AF3 从 JSON 目录解析相对路径会找不到）+ pairedMsa: "" 显式禁用（不写 pairedMsaPath: ""）
+        assert os.path.isabs(v2b["unpairedMsaPath"]) and os.path.isabs(v2t["unpairedMsaPath"]), (v2b, v2t)
+        assert v2b["pairedMsa"] == "" and v2t["pairedMsa"] == ""
+        assert "pairedMsaPath" not in v2b and "unpairedMsa" not in v2b
+        # v2 路径模式整份对照输入落盘后可通过校验（路径字段查文件 + query 一致）
+        scn.data["engines"]["orthogonal"]["msa_delivery"] = "path"
+        engine_inputs.build_controls(scn, os.path.join(tmp, "panel_v2"), engine_key="orthogonal", protocol="s05_af3")
+        assert engine_inputs.verify_written(scn, os.path.join(tmp, "panel_v2"), "orthogonal") == []
+        scn.data["engines"]["orthogonal"].pop("msa_delivery")
         p1 = identity.normalized_payload(job_v1, scn.engine("orthogonal"))
         p2 = identity.normalized_payload(job_v2, af3_v2)
         assert p1["sequences"] == p2["sequences"], (p1["sequences"], p2["sequences"])
@@ -575,35 +692,62 @@ def _test_geometry_states() -> None:
     scn.data["gates"]["s3"]["pair_gate"] = None
     off = geometry._verdict(scn, {"n_contacts_binder": 10}, scn.get("geometry", "criteria"), role="control")
     assert off["geometry_status"] == "PASS", off
-    # 候选级聚合：按候选归并首轮+补跑作业；3 PASS + 2 INCOMPLETE → INCOMPLETE；3 PASS + 2 FAIL → PASS（通过率口径）
+    # 候选级聚合：按「候选 × 输入指纹」归并首轮+补跑作业；3 PASS + 2 INCOMPLETE → INCOMPLETE；3 PASS + 2 FAIL → PASS（通过率口径）
     scn2 = Scenario(path="x", dir="x", data={
         "id": "g", "geometry": {"criteria": {}, "aggregation": {"stat": "median", "min_pass_frac": 0.5}, "reference": {}},
         "gates": {}, "scaffold": {}, "calibration": {"controls": []}})
-    rows = [{"candidate": "c1", "job": f"c1--s05--primary--seed{s}--abcdef12", "seed": s, "sample": 0,
-             "structure": f"s{s}.cif", "role": "candidate", "n_contacts_binder": 10,
+    rows = [{"candidate": "c1", "base_fingerprint": "fpA", "job": f"c1--s05--primary--seed{s}--abcdef12",
+             "seed": s, "sample": 0, "structure": f"s{s}.cif", "role": "candidate", "n_contacts_binder": 10,
              "geometry_fails": "", "geometry_missing": ""} for s in range(5)]
-    def with_status(statuses: List[str]) -> Dict[str, Any]:
+    def with_status(statuses: List[str]) -> List[Dict[str, Any]]:
         for r, st in zip(rows, statuses):
             r["geometry_status"], r["geometry_pass"] = st, int(st == "PASS")
         return _aggregate_rows(scn2, rows)
-    srow = with_status(["PASS", "PASS", "INCOMPLETE", "PASS", "INCOMPLETE"])
-    assert srow["geometry_status"] == "INCOMPLETE" and srow["geometry_pass"] == 0 and srow["n_incomplete"] == 2, srow
-    srow = with_status(["PASS", "PASS", "FAIL", "PASS", "FAIL"])
+    srows = with_status(["PASS", "PASS", "INCOMPLETE", "PASS", "INCOMPLETE"])
+    srow = srows[0]
+    assert len(srows) == 1 and srow["geometry_status"] == "INCOMPLETE" and srow["geometry_pass"] == 0 \
+        and srow["n_incomplete"] == 2 and srow["base_fingerprint"] == "fpA", srow
+    srow = with_status(["PASS", "PASS", "FAIL", "PASS", "FAIL"])[0]
     assert srow["geometry_status"] == "PASS" and srow["geometry_pass"] == 1 and srow["geometry_pass_frac"] == 0.6, srow
-    srow = with_status(["PASS", "FAIL", "FAIL", "FAIL", "FAIL"])
+    srow = with_status(["PASS", "FAIL", "FAIL", "FAIL", "FAIL"])[0]
     assert srow["geometry_status"] == "FAIL" and srow["geometry_pass"] == 0, srow
-    srow = with_status(["FAIL"] * 5)
+    srow = with_status(["FAIL"] * 5)[0]
     assert srow["geometry_status"] == "FAIL", srow
     assert srow["candidate"] == "c1" and srow["n_seeds"] == 5 and srow["n"] == 5, srow
+    # 1 PASS + 1 解析失败 → 不是 PASS：错误样本进分母，无失败实证 → INCOMPLETE
+    mixed = [dict(rows[0], candidate="c2", base_fingerprint="fpB", job="c2--j0", seed=0, structure="m0.cif",
+                  geometry_status="PASS", geometry_pass=1),
+             dict(rows[1], candidate="c2", base_fingerprint="fpB", job="c2--j1", seed=1, structure="m1.cif",
+                  err="boom", geometry_status="INCOMPLETE", geometry_pass=0,
+                  geometry_missing="structure_error(boom)")]
+    srow = _aggregate_rows(scn2, mixed)[0]
+    assert srow["geometry_status"] == "INCOMPLETE" and srow["geometry_pass"] == 0, srow
+    assert srow["n"] == 1 and srow["n_err"] == 1 and srow["geometry_pass_frac"] == 0.5, srow
+    assert "解析失败" in srow["missing"], srow
+    # 1 PASS + 3 解析失败：通过率不足但没有任何判据失败实证 → INCOMPLETE（不是 FAIL）
+    mixed3 = [dict(rows[0], candidate="c3", base_fingerprint="fpC", job="c3--j0", seed=0, structure="n0.cif",
+                   geometry_status="PASS", geometry_pass=1)] + \
+              [dict(rows[1], candidate="c3", base_fingerprint="fpC", job=f"c3--j{i}", seed=i, structure=f"n{i}.cif",
+                    err="boom", geometry_status="INCOMPLETE", geometry_pass=0) for i in (1, 2, 3)]
+    srow = _aggregate_rows(scn2, mixed3)[0]
+    assert srow["geometry_status"] == "INCOMPLETE" and srow["geometry_pass_frac"] == 0.25, srow
+    # 同一候选两个输入版本（不同 base_fingerprint）→ 两条汇总，不合并
+    two_fp = [dict(rows[0], candidate="c4", base_fingerprint="fp1", job="c4--a", seed=0, structure="a.cif",
+                   geometry_status="PASS", geometry_pass=1),
+              dict(rows[1], candidate="c4", base_fingerprint="fp2", job="c4--b", seed=0, structure="b.cif",
+                   geometry_status="FAIL", geometry_pass=0, geometry_fails="min_contacts(1 vs >=3)")]
+    srows = _aggregate_rows(scn2, two_fp)
+    assert len(srows) == 2 and {s["base_fingerprint"] for s in srows} == {"fp1", "fp2"}, srows
+    assert {s["base_fingerprint"]: s["geometry_status"] for s in srows} == {"fp1": "PASS", "fp2": "FAIL"}
     # 全部样本解析失败 → 候选 INCOMPLETE，而不是空 PASS
-    err_rows = [{"candidate": "c9", "job": "c9--j", "seed": 1, "sample": 0, "structure": "x.cif",
-                 "role": "candidate", "err": "boom", "geometry_status": "INCOMPLETE", "geometry_pass": 0,
-                 "geometry_fails": "", "geometry_missing": "structure_error(boom)"}]
-    srow = _aggregate_rows(scn2, err_rows)
+    err_rows = [{"candidate": "c9", "base_fingerprint": "fpE", "job": "c9--j", "seed": 1, "sample": 0,
+                 "structure": "x.cif", "role": "candidate", "err": "boom", "geometry_status": "INCOMPLETE",
+                 "geometry_pass": 0, "geometry_fails": "", "geometry_missing": "structure_error(boom)"}]
+    srow = _aggregate_rows(scn2, err_rows)[0]
     assert srow["geometry_status"] == "INCOMPLETE" and srow["n"] == 0 and srow["n_err"] == 1, srow
 
 
-def _aggregate_rows(scn: Scenario, rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+def _aggregate_rows(scn: Scenario, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """只跑 evaluate_batch 的聚合段（用已判定的样本行替代结构解析）。"""
     real = geometry.evaluate_structure
     by_path = {r["structure"]: r for r in rows}
@@ -611,12 +755,14 @@ def _aggregate_rows(scn: Scenario, rows: List[Dict[str, Any]]) -> Dict[str, Any]
         return dict(by_path[path_])
     try:
         geometry.evaluate_structure = fake
-        recs = [{"candidate": r["candidate"], "job": r["job"], "seed": r["seed"], "sample": 0,
+        recs = [{"candidate": r["candidate"], "base_fingerprint": r.get("base_fingerprint"),
+                 "protocol": r.get("protocol"), "engine_key": r.get("engine_key"),
+                 "job": r["job"], "seed": r["seed"], "sample": 0,
                  "structure": r["structure"], "summary": {}} for r in rows]
         _, srows = geometry.evaluate_batch(scn, recs)
     finally:
         geometry.evaluate_structure = real
-    return srows[0]
+    return srows
 
 
 def run(verbose: bool = True) -> int:
@@ -733,9 +879,10 @@ def run(verbose: bool = True) -> int:
         shutil.rmtree(tmp2, ignore_errors=True)
 
     # 6-8) 回归用例
-    for label_, fn in (("[6] 去重 / 缓存复用 / 补种子 / 缓存归属 / 阈值元数据 / 候选级打标", _test_scheduling),
+    for label_, fn in (("[6] 去重 / 缓存复用 / 补种子 / 缓存归属 / 阈值元数据 / 候选×输入版本打标", _test_scheduling),
+                       ("[6b] 双引擎共用计划：按引擎筛选清单分别登记缓存", _test_dual_engine_cache),
                        ("[7] AF3 MSA 内联与路径 / 落盘校验 / 内容指纹 / 对照按协议取 seeds", _test_af3_msa),
-                       ("[8] 几何三态判定（缺读数 → INCOMPLETE）", _test_geometry_states)):
+                       ("[8] 几何三态判定（缺读数/解析失败 → INCOMPLETE；按输入指纹分组）", _test_geometry_states)):
         try:
             fn()
             say(f"{label_}: 通过")

@@ -6,8 +6,9 @@
 - 新场景接入 = 新增一个 `scenarios/<id>/` 目录，**核心代码不改**。
 - 运行依赖：Python ≥3.10 + `pyyaml`（配置）+ `numpy`（分位数）+ `biopython`（几何，按需导入）。
   schema 校验器零依赖；`selftest` 只用合成场景，不需要任何外部资产。
-- 核心自检：`python3 pdd.py selftest`（8 组：schema / 非法配置拒绝 / 无场景 token / 端到端 /
-  占位符 / 调度与缓存归属 / AF3 MSA 封装 / 几何三态）。GitHub Actions 在 push/PR 时跑同一入口。
+- 核心自检：`python3 pdd.py selftest`（9 组：schema / 非法配置拒绝 / 无场景 token / 端到端 /
+  占位符 / 调度与缓存归属与候选×输入版本打标 / 双引擎登记 / AF3 MSA 封装 / 几何三态）。
+  GitHub Actions 在 push/PR 时跑同一入口。
 
 ## 目录
 
@@ -62,7 +63,8 @@ scenario.yaml = 接受）→ `schedule` →（跑引擎）→ `cache` → `sched
 生成侧：`pool` →（跑引擎）→ `geometry --requests`。
 
 退出码：`calibrate` 在对照 seed 数不足时返回 2（阈值表 `status=provisional`）；`cache` 没有可登记项返回 2；
-`validate`/`build-controls`/`label` 校验失败返回 1。
+`label` 整批没有可打标的结果返回 1（`--csv` 只写表头，旧文件被覆盖）；`validate`/`build-controls`/`label`
+校验失败返回 1。
 
 ## 提交前去重、结果复用与按需补种子
 
@@ -90,15 +92,21 @@ python3 pdd.py schedule --scenario ../scenarios/<id> --protocol s05 \
 旧结果不会被归到新输入。
 
 **缓存归属**：一份结果文件只能登记给一个输入指纹；同名同 seed 的输入只能对应一个输入；`--requests`
-登记时重算指纹并与计划时记录对账，计划后改动输入直接拒绝。`cache` 也接受 `--inputs-glob`（与
-`--requests` 二选一）登记历史作业，但必须有原始输入 JSON。只有 job 名与 seed 配对且结果含有限 ipTM
-才登记；缺结果写入 `missing`。
+登记时重算指纹并与计划时记录对账，计划后改动输入直接拒绝。**双引擎共用一份计划**（如 `s1` 同时声明
+Mol-1 与 OpenDDE）分别登记时，登记器只处理清单中**本次引擎与协议**的行，并用该作业自己的引擎重算指纹；
+清单里没有该引擎/协议的作业会明确报错。`cache` 也接受 `--inputs-glob`（与 `--requests` 二选一）登记历史
+作业，但必须有原始输入 JSON——该模式只按 job 名 + seed 配对、不核验计划指纹，**调用方必须保证输入就是
+当时实际运行的那份**；跨多次登记把同一旧结果绑给两个不同输入，会在 `load_cache` 时被判为来源冲突并拒绝。
+只有 job 名与 seed 配对且结果含有限 ipTM 才登记；缺结果写入 `missing`。
 
 **指纹规则（format_version=2）**：场景、引擎/版本/执行选项、协议/samples/assembly、完整链序列、MSA
 **正文**哈希、seed。路径字段按文件内容哈希，内联字段按正文哈希——同一份 A3M 不论封装方式身份相同；
 字段缺省（引擎自动生成 MSA）、空串（无外部 MSA）、有内容是三种不同身份。旧规则（v1）缓存行不匹配、
-不报错、直接跳过；历史结果要用当前规则重新 `schedule` 生成同内容输入后 `cache --requests` 登记核实。
-目录形式的历史 MSA 不支持自动登记；不要猜目录内文件。
+不报错、直接跳过。目录形式的历史 MSA 不支持自动登记；不要猜目录内文件。
+
+**历史结果迁移（2026-12-09 更正）**：重新 `schedule` 会生成**带输入指纹的新作业名**，旧输出通常无法用
+新清单直接登记。旧名结果要复用，应改用 `cache --inputs-glob` 指向**当时实际运行的原始输入 JSON**
+（不是新计划生成的输入），并接受来源校验：同一结果不得再登记给其他输入。
 
 `scheduling.protocols.<协议>` 支持：
 
@@ -130,13 +138,20 @@ python3 pdd.py schedule --scenario ../scenarios/<id> --protocol s05 \
 有限数（NaN/inf 拒绝）、已接受。临时表一律拒绝；ready 但未接受的表只能 `label --allow-unaccepted`
 做探索性标注。跨场景或跨引擎的表直接拒绝。
 
-## 候选级归并与三态判定
+## 候选 × 输入版本归并与三态判定
 
-- `label --requests`：按「候选 × 引擎 × 协议 × 体系」归并首轮与补跑的不同作业名，seed 是统计单位
-  （同 seed 多次读数先取中位，再对 seed 取中位）。不给 `--requests` 则按作业名，兼容既有多 seed 单作业。
-  缺有限读数 → `INCOMPLETE`（附原因），不会被当作 PASS/DROP；seed 数 <3 标 `LOW_SEEDS`。
-- `geometry --requests`：同样按候选归并；样本级三态 PASS / FAIL / INCOMPLETE，候选级：PASS 占比不足或
-  存在穿插 → FAIL；无 FAIL 但有样本缺必需读数 → INCOMPLETE；否则 PASS。
+- `label --requests`：按请求清单把作业名映射回候选与输入指纹，按「候选 × 引擎 × 协议 × 体系 ×
+  **base_fingerprint**」归并首轮与补跑的不同作业名，seed 是统计单位（同 seed 多次读数先取中位，再对
+  seed 取中位）。**同一候选 ID 改过输入后重新排期 = 两个输入版本，分别输出两行**（`base_fingerprint`
+  列可辨），CLI 对多版本候选告警，要求选定一版再下结论——把两版结果合并成一个中位数会把 0.90/PASS 与
+  0.20/DROP 混成 0.55/REVIEW。只传一版清单 = 选定该版本。不给 `--requests` 则按作业名，兼容既有多 seed
+  单作业。清单同时是**预期结果集合**：已排期但无结果文件的候选输出 `INCOMPLETE`（原因「已排期但无结果
+  文件」），不会从结果里消失；整批没有匹配结果时命令返回 1，`--csv` 只写表头覆盖旧文件，旧 CSV 不会
+  被当成本轮产物。缺有限读数 → `INCOMPLETE`（附原因），不会被当作 PASS/DROP；seed 数 <3 标 `LOW_SEEDS`。
+- `geometry --requests`：同样按「候选 × 输入指纹」归并，汇总行带 `base_fingerprint` / `protocol` /
+  `engine_key`。样本级三态 PASS / FAIL / INCOMPLETE；候选级：**通过率以全部样本为分母**（解析失败或缺
+  结构的样本计入分母、不计为通过）——有判据不满足的实证或穿插 → FAIL；无失败实证但有样本缺必需读数或
+  解析失败 → INCOMPLETE；否则 PASS。给了清单但作业没有结构文件的记录不会被静默丢弃（评估报错 → INCOMPLETE）。
 - 「已启用且对该角色适用」的判据缺读数才算 INCOMPLETE；显式关闭（null）、仅报告、参照类判据不在
   `applies_to` 内的指标不参与判定。
 
@@ -147,10 +162,12 @@ python3 pdd.py schedule --scenario ../scenarios/<id> --protocol s05 \
 2. **顶层类型跟随引擎**：`engines.*.top_level`（list/dict）必须与该引擎历史可用输入一致——
    写错会在引擎的预处理阶段才报错，白等很久；`build-controls` 会做落盘校验。
 3. **MSA 封装跟随引擎**：Mol-1 / OpenDDE 写 `unpairedMsaPath`（路径）；AlphaFold3 v1 写
-   `unpairedMsa` = A3M **正文**（`msa_delivery: inline`，缺省），v2 可改 `msa_delivery: path` 写
-   `unpairedMsaPath`。同一链只写一种封装；`pairedMsa` 仅在有配对 MSA 时给值。`build-controls`
-   落盘校验按字段类型分支：路径查文件存在，内联查 A3M 正文与 query 一致；`--dry-run` 在 query-only
-   A3M 尚未落盘时也能预览内联正文。
+   `unpairedMsa` = A3M **正文**（`msa_delivery: inline`，缺省，**当前入口**），v2 可改 `msa_delivery: path`
+   写 `unpairedMsaPath`（**备用**：路径一律写**绝对路径**，因为 AF3 从 JSON 所在目录解析相对路径，相对
+   `--out` 生成的输入会找不到 A3M）。同一链只写一种封装；配对 MSA 用 `pairedMsa: ""` **显式禁用**，
+   不能写 `pairedMsaPath: ""`（官方解析后成为「未设置」，数据管线拒绝只设了一半的字段）。
+   `build-controls` 落盘校验按字段类型分支：路径查文件存在，内联查 A3M 正文与 query 一致；`--dry-run`
+   在 query-only A3M 尚未落盘时也能预览内联正文。
 4. **对照 seeds 按协议绑定**：`control.seed_list_by_protocol[协议]` → `control.seed_list`（仅当
    `seed_list_protocols` 未声明或包含该协议）→ 协议自身 seeds。对照已按协议绑定时，未绑定的协议用其
    **全部** seeds（`n_seeds` 不截断）。`calibrate` 先识别对照再按对照自身 seed 集过滤，对照的自定义

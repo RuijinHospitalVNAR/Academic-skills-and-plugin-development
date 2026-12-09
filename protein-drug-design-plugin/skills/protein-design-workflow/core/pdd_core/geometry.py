@@ -422,10 +422,11 @@ def collect_records(scn: Scenario, root: str, *, engine_key: str = "primary",
                     allowed_seeds: Optional[Iterable[int]] = None,
                     sample: Optional[int] = None,
                     requests: Optional[List[str]] = None) -> List[Dict[str, Any]]:
-    """从引擎输出目录收集 (候选, job, seed, sample, 结构, summary) 记录。sample=None 收全部样本。
+    """从引擎输出目录收集 (候选, 输入指纹, job, seed, sample, 结构, summary) 记录。sample=None 收全部样本。
 
-    给 requests（schedule 的 requests.jsonl）时按作业名映射回候选：首轮与补跑的不同作业名
-    归并到同一候选；不在清单内的作业名跳过（含改过输入前的旧作业）。
+    给 requests（schedule 的 requests.jsonl）时按作业名映射回候选与输入指纹：首轮与补跑的不同作业名
+    归并到同一候选同一输入版本；不在清单内的作业名跳过（含改过输入前的旧作业）。
+    给了清单但某作业没有结构文件 → 仍保留记录（structure=None，评估时报错 → INCOMPLETE），不静默丢弃。
     """
     engine = scn.engine(engine_key)
     job_map = {}
@@ -434,17 +435,18 @@ def collect_records(scn: Scenario, root: str, *, engine_key: str = "primary",
         job_map = load_request_map(requests)
     recs: List[Dict[str, Any]] = []
     for rec in R.scan_records(root, engine, allowed_seeds=allowed_seeds, sample=sample):
-        if not rec.get("structure"):
-            continue
         if job_map:
             meta = job_map.get(rec["job"])
             if meta is None or meta["engine_key"] != engine_key:
                 continue
-            cand = meta["id"]
+            cand, base_fp, proto, ekey = meta["id"], meta["base_fingerprint"], meta["protocol"], meta["engine_key"]
         else:
-            cand = rec["job"]
-        recs.append({"candidate": cand, "job": rec["job"], "seed": rec["seed"], "sample": rec.get("sample"),
-                     "structure": rec["structure"], "summary": rec.get("summary")})
+            if not rec.get("structure"):
+                continue
+            cand, base_fp, proto, ekey = rec["job"], None, None, engine_key
+        recs.append({"candidate": cand, "base_fingerprint": base_fp, "protocol": proto, "engine_key": ekey,
+                     "job": rec["job"], "seed": rec["seed"], "sample": rec.get("sample"),
+                     "structure": rec.get("structure"), "summary": rec.get("summary")})
     return recs
 
 
@@ -475,26 +477,30 @@ def evaluate_batch(scn: Scenario, records: List[Dict[str, Any]], *, assembly: st
                                      ref_contacts=ref_contacts,
                                      custom_metrics=custom_metrics, role=r_role)
         except Exception as e:  # noqa: BLE001
-            row = {"structure": rec["structure"], "err": str(e)[:160], "role": r_role,
+            row = {"structure": rec.get("structure"), "err": str(e)[:160], "role": r_role,
                    "geometry_status": "INCOMPLETE", "geometry_pass": 0,
                    "geometry_fails": "", "geometry_missing": f"structure_error({str(e)[:60]})"}
-        row = {"candidate": rec["candidate"], "job": rec.get("job"), "seed": rec["seed"],
-               "sample": rec.get("sample"), **row}
+        row = {"candidate": rec["candidate"], "base_fingerprint": rec.get("base_fingerprint"),
+               "protocol": rec.get("protocol"), "engine_key": rec.get("engine_key"),
+               "job": rec.get("job"), "seed": rec["seed"], "sample": rec.get("sample"), **row}
         rows.append(row)
-    # 候选级聚合（首轮与补跑、不同 seed/sample 全部归并到同一候选）
+    # 候选级聚合：按「候选 × 输入指纹」归并（同一候选改过输入 = 不同版本，分别输出）
     agg_stat = (geo.get("aggregation") or {}).get("stat", "median")
     min_pass_frac = float((geo.get("aggregation") or {}).get("min_pass_frac", 0.5))
     fn = {"median": statistics.median, "mean": statistics.fmean, "max": max}[agg_stat]
-    by_cand: Dict[str, List[Dict[str, Any]]] = {}
+    by_cand: Dict[Tuple[str, Optional[str]], List[Dict[str, Any]]] = {}
     for r in rows:
-        by_cand.setdefault(r["candidate"], []).append(r)
+        by_cand.setdefault((r["candidate"], r.get("base_fingerprint")), []).append(r)
     summary_rows: List[Dict[str, Any]] = []
-    for cand, rs in sorted(by_cand.items()):
+    for (cand, base_fp), rs in sorted(by_cand.items(), key=lambda kv: (kv[0][0], kv[0][1] or "")):
         ok = [r for r in rs if "err" not in r]
-        srow: Dict[str, Any] = {"candidate": cand, "n": len(ok), "n_err": len(rs) - len(ok),
+        srow: Dict[str, Any] = {"candidate": cand, "base_fingerprint": base_fp,
+                                "protocol": rs[0].get("protocol") if rs else None,
+                                "engine_key": rs[0].get("engine_key") if rs else None,
+                                "n": len(ok), "n_err": len(rs) - len(ok),
                                 "n_seeds": len({r["seed"] for r in ok}),
                                 "jobs": ";".join(sorted({r.get("job", "") for r in rs if r.get("job")})),
-                                "role": ok[0].get("role") if ok else None}
+                                "role": ok[0].get("role") if ok else (rs[0].get("role") if rs else None)}
         if ok:
             for key in ("pair_binder_target", "iptm", "n_contacts_binder", "n_contacts_target",
                         "buried_sasa", "epitope_jaccard", "epitope_core_coverage", "pocket_min_dist",
@@ -505,25 +511,32 @@ def evaluate_batch(scn: Scenario, records: List[Dict[str, Any]], *, assembly: st
                 if vals:
                     srow[key] = round(float(fn(vals)), 3)
             srow["interpenetration_n"] = sum(int(r.get("interpenetration") or 0) for r in ok)
-            srow["geometry_pass_frac"] = round(sum(r.get("geometry_pass", 0) for r in ok) / len(ok), 3)
-            n_inc = sum(1 for r in ok if r.get("geometry_status") == "INCOMPLETE")
-            n_fail = sum(1 for r in ok if r.get("geometry_status") == "FAIL")
+            # 通过率以**全部样本**为分母：解析失败/缺结构的样本不能被排除在外把候选抬成 PASS
+            n_total = len(rs)
+            n_pass = sum(int(r.get("geometry_status") == "PASS") for r in ok)
+            n_fail = sum(int(r.get("geometry_status") == "FAIL") for r in ok)
+            n_inc = sum(int(r.get("geometry_status") == "INCOMPLETE") for r in ok)
+            n_err = len(rs) - len(ok)
+            srow["geometry_pass_frac"] = round(n_pass / n_total, 3) if n_total else 0.0
             srow["n_incomplete"] = n_inc
             srow["n_fail"] = n_fail
-            if srow["geometry_pass_frac"] < min_pass_frac or srow["interpenetration_n"] > 0:
-                status = "FAIL"  # 原口径：PASS 占比不足或存在穿插 → 判不过
-            elif n_inc > 0:
-                status = "INCOMPLETE"  # 无 FAIL 定论，但有样本缺必需读数 → 不能宣称通过
+            if srow["interpenetration_n"] > 0 or (n_fail > 0 and srow["geometry_pass_frac"] < min_pass_frac):
+                status = "FAIL"  # 有判据不满足的实证，或穿插；通过率按全样本计不足
+            elif n_inc > 0 or n_err > 0 or srow["geometry_pass_frac"] < min_pass_frac:
+                status = "INCOMPLETE"  # 无失败实证，但有样本缺必需读数/解析失败 → 不能宣称通过
             else:
                 status = "PASS"
             fails = [f for r in ok for f in (r.get("geometry_fails") or "").split(";") if f]
             srow["fails"] = ";".join(sorted(set(fails)))
             srow["missing"] = ";".join(sorted({f for r in ok for f in (r.get("geometry_missing") or "").split(";") if f}))
+            if n_err:
+                srow["missing"] = ";".join(filter(None, [srow["missing"], f"{n_err} 个样本解析失败"]))
             srow["geometry_status"] = status
             srow["geometry_pass"] = int(status == "PASS")
         else:
             srow.update({"geometry_status": "INCOMPLETE", "geometry_pass": 0, "fails": "",
-                         "missing": "all_samples_errored"})
+                         "missing": "all_samples_errored", "geometry_pass_frac": 0.0,
+                         "n_incomplete": 0, "n_fail": 0})
         summary_rows.append(srow)
     return rows, summary_rows
 

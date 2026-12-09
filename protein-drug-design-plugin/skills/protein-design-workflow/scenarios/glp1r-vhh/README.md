@@ -59,13 +59,16 @@ python3 $CORE/pdd.py geometry --scenario $S --root <引擎输出根> --engine pr
 AF3 输入封装（v1）：核心把 A3M **正文**写入 `protein.unpairedMsa`，`pairedMsa` 为 ""；`build-controls`
 落盘后自动按正文校验 query 一致性。部署源码核对（本地 `alphafold3-main.zip` 2025-11-04 版
 `folding_input.py`）：内联正文按原文使用；`unpairedMsa` 与 `unpairedMsaPath` 互斥；短于 256 字符且指向
-存在文件的 `unpairedMsa` 会被拒绝并提示用 `unpairedMsaPath`。因此 **inline 对 v1/v2 都安全**；需要路径
-形式时把 `engines.orthogonal.msa_delivery` 改为 `path`。两种封装只要正文相同，缓存身份相同（按正文哈希）。
+存在文件的 `unpairedMsa` 会被拒绝并提示用 `unpairedMsaPath`。因此 **inline 对 v1/v2 都安全**，是当前入口。
+v2 路径模式是备用：`msa_delivery: path` 写**绝对路径** `unpairedMsaPath` + `pairedMsa: ""`（AF3 从 JSON
+目录解析相对路径；`pairedMsaPath: ""` 会在官方解析后成为「未设置」）。两种封装只要正文相同，缓存身份相同。
 
 2026-12-09 核对：历史项目 AF3 输入（`pred/1-inputs/af3_jsons/*.json`）本身就是内联形式，其靶点 MSA 正文
 与当前 `non_pairing.a3m` 以及核心重建的对照输入三者逐字节一致（sha256 前缀 `8f75918b7fb13dce`）。
 官方解析器本地不可运行（需编译 `alphafold3.cpp` 扩展），「官方解析读出的 MSA 与原文件一致」待部署端
-一次冒烟确认；复用历史结果前仍须用当前规则重新 schedule + `cache --requests` 登记核实。
+一次冒烟确认。**历史结果迁移**：重新 `schedule` 会生成带指纹的新作业名，旧输出通常不能用新清单登记；
+要复用旧结果须用 `cache --inputs-glob` 指向**当时实际运行的原始输入 JSON**，同一结果不得再绑给其他输入
+（跨缓存来源冲突会在加载时被拒绝）。
 
 ## 3. 配置要点
 

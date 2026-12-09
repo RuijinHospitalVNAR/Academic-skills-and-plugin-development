@@ -35,7 +35,7 @@ python3 $CORE/pdd.py schedule --scenario $S --protocol s05 --candidates <id,sequ
 # 本场景无候选内 seed-SD 估计，不启用 near_gate 带宽；不得借用 MC4R 的 0.0567。
 python3 $CORE/pdd.py cache --scenario $S --protocol s05 --engine primary \
        --requests <首轮目录>/requests.jsonl --results '<结果 glob>' --out <缓存目录>
-# 候选级打标（首轮+补跑归并；seed 为统计单位）
+# 候选级打标（首轮+补跑按「候选 × 输入指纹」归并；seed 为统计单位；缺结果 → INCOMPLETE）
 python3 $CORE/pdd.py label --scenario $S --thresholds <已接受的阈值表> \
        --results '<首轮 glob>' '<补跑 glob>' --requests <首轮>/requests.jsonl --requests <补跑>/requests.jsonl
 

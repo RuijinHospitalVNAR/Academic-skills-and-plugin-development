@@ -94,21 +94,25 @@ def geometry_report(scn: Scenario, rows: List[Dict[str, Any]], summary_rows: Lis
          f"聚合 {(scn.get('geometry', 'aggregation') or {}).get('stat', 'median')}，"
          f"通过率下限 {(scn.get('geometry', 'aggregation') or {}).get('min_pass_frac', 0.5)}。", "",
          "pair 分数是**必要条件**；接触数 / 埋藏面积 / 表位一致性 / 漂移 / 穿插是**充分条件**。", "",
-         "## 候选级汇总", "",
          "状态三态: PASS（全部启用判据有读数且满足）/ FAIL（判据不满足或穿插）/ "
-         "INCOMPLETE（无 FAIL 但缺必需读数，见 missing 列）。", ""]
-    keys = ["candidate", "n_seeds", "n", "n_err", "role", "pair_binder_target", "n_contacts_binder", "n_contacts_target",
+         "INCOMPLETE（无 FAIL 但缺必需读数或样本解析失败，见 missing 列）。"
+         "同一候选有多个输入版本时按 base_fingerprint 分别输出，不合并。", ""]
+    keys = ["candidate", "base_fingerprint", "n_seeds", "n", "n_err", "role", "pair_binder_target",
+            "n_contacts_binder", "n_contacts_target",
             "buried_sasa", "epitope_jaccard", "pocket_min_dist", "binder_rmsd_vs_ref", "contact_recall",
-            "min_interchain", "interpenetration_n", "geometry_pass_frac", "n_incomplete", "geometry_status",
-            "geometry_pass", "fails", "missing"]
-    L += _table(keys, [[r.get(k) for k in keys] for r in summary_rows])
+            "min_interchain", "interpenetration_n", "geometry_pass_frac", "n_incomplete", "n_fail",
+            "geometry_status", "geometry_pass", "fails", "missing"]
+    L += _table(keys, [[(str(r.get(k))[:12] if k == "base_fingerprint" and r.get(k) else r.get(k)) for k in keys]
+                       for r in summary_rows])
     L += ["", "## 样本级明细", ""]
-    keys2 = ["candidate", "job", "seed", "sample", "pair_binder_target", "n_contacts_binder", "n_contacts_target",
+    keys2 = ["candidate", "base_fingerprint", "job", "seed", "sample", "pair_binder_target",
+             "n_contacts_binder", "n_contacts_target",
              "buried_sasa", "epitope_jaccard", "pocket_min_dist", "pocket_centroid_dist",
              "binder_rmsd_vs_ref", "target_superpose_rmsd", "contact_reproduced", "contact_recall",
              "min_interchain", "interpenetration", "n_cys", "n_bond", "n_free",
              "geometry_status", "geometry_pass", "geometry_fails", "geometry_missing", "err"]
-    L += _table(keys2, [[r.get(k) for k in keys2] for r in rows])
+    L += _table(keys2, [[(str(r.get(k))[:12] if k == "base_fingerprint" and r.get(k) else r.get(k)) for k in keys2]
+                        for r in rows])
     with open(path, "w", encoding="utf-8") as fh:
         fh.write("\n".join(L) + "\n")
 

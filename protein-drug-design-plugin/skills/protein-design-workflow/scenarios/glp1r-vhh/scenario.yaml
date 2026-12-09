@@ -111,14 +111,16 @@ engines:
     results: {layout: af3}
     note: >
       AF3 v1 输入：核心把 A3M **正文**写入 `protein.unpairedMsa`（v1 解析器把该字段当正文读，
-      写成文件路径会被当成一条乱序序列）；`pairedMsa` 保持 ""。若部署端确认是 v2，再把
-      `msa_delivery` 改为 `path`（写 `unpairedMsaPath`），同一链只保留一种封装。
+      写成文件路径会被当成一条乱序序列）；`pairedMsa` 保持 ""。v2 路径模式是备用入口：把
+      `msa_delivery` 改为 `path` 即写**绝对路径** `unpairedMsaPath` + `pairedMsa: ""`（AF3 从 JSON 目录
+      解析相对路径；`pairedMsaPath: ""` 会在官方解析后成为「未设置」），同一链只保留一种封装。
       部署源码核对（本地 alphafold3-main.zip，2025-11-04 版 `common/folding_input.py`）：
       `unpairedMsa` 与 `unpairedMsaPath` 同时给出会报错；短于 256 字符且指向存在的文件的 `unpairedMsa`
       会被拒绝并提示改用 `unpairedMsaPath`；内联正文在 v1/v2 都按原文使用 → **保留 inline 对两版都安全**。
       历史项目 AF3 输入（`pred/1-inputs/af3_jsons/*.json`）本身就是内联形式，靶点 MSA 正文与当前
       `non_pairing.a3m` 逐字节一致（sha256 前缀 8f75918b7fb13dce）；2026-12-09 用核心重建的对照输入
-      与之逐字节一致。复用历史结果前仍须用当前规则重新 schedule + `cache --requests` 登记核实。
+      与之逐字节一致。**历史结果迁移**：重新 schedule 会生成带指纹的新作业名，旧输出不能用新清单登记；
+      要复用须用 `cache --inputs-glob` 指向当时实际运行的原始输入 JSON，且同一结果不得再绑给其他输入。
       本项目 AF3 用于按需复核与双轴对照（与 MC4R 场景的「AF3 退役为保险丝」不同）。
       ⚠️ 输出布局为**双层嵌套** `<X>/<X>/seed-<s>_sample-0/`，部分体系是 `<X>/<X>_<时间戳>/`
       兄弟目录 → 解析出的 job 名会带时间戳后缀，需在汇总时归一。

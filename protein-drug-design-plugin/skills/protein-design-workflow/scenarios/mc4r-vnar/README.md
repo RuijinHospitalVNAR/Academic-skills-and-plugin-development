@@ -42,11 +42,12 @@ python3 $CORE/pdd.py cache --scenario $S --protocol s05 --engine primary \
 python3 $CORE/pdd.py schedule --scenario $S --protocol s05 --candidates <id,sequence.csv> \
        --cache <缓存目录>/cache.jsonl --out <补种子目录>
 
-# 3) 候选级打标：首轮 + 补跑按候选归并（seed 为统计单位）；不给 --requests 则按作业名（兼容多 seed 单作业）
+# 3) 候选级打标：首轮 + 补跑按「候选 × 输入指纹」归并（seed 为统计单位）；不给 --requests 则按作业名
 python3 $CORE/pdd.py label --scenario $S --thresholds <面板目录>/s00_thresholds_MC4R_mol1.json \
        --results '<首轮 glob>' '<补跑 glob>' \
        --requests <首轮目录>/requests.jsonl --requests <补种子目录>/requests.jsonl --csv labels.csv
-# 缺有限读数的候选标为 INCOMPLETE（附原因），不会被当作 PASS/DROP
+# 同一候选改过输入 = 两个输入版本，分别输出并告警（只传一版清单 = 选定该版本）
+# 已排期但无结果 / 缺有限读数的候选标为 INCOMPLETE（附原因），不会被当作 PASS/DROP；整批无结果 rc=1
 
 # 4) 候选池（RFD4 生成结果 → 谱系去重 → Mol-1/OD 输入）
 python3 $CORE/pdd.py pool --scenario $S --gen-dir <生成 out_dir> --out <池目录> --protocol s1

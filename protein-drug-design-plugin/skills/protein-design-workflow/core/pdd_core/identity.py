@@ -119,9 +119,15 @@ def input_seeds(job: Dict[str, Any]) -> List[int]:
 
 def _input_records(scn: Scenario, engine_key: str, protocol: str,
                    inputs_glob: Optional[str], requests: Optional[List[str]]) -> List[Dict[str, Any]]:
-    """把输入 json 展开为 (job_name, seed) → 指纹 的记录；同名同 seed 不允许对应多个输入指纹。"""
+    """把输入 json 展开为 (job_name, seed) → 指纹 的记录；同名同 seed 不允许对应多个输入指纹。
+
+    双引擎清单（一次 schedule 同时产出 Mol-1 与 OpenDDE 作业）分别登记时，只处理**本次引擎与协议**的
+    清单行，指纹必须用该作业自己的引擎重算；用当前引擎重算另一引擎作业的指纹必然不匹配，会误报
+    「输入在计划后已改变」。
+    """
     jobs: List[Dict[str, Any]] = []
     recorded: Dict[tuple, str] = {}
+    matched_rows = 0
     if requests:
         for manifest in requests:
             base = os.path.dirname(os.path.abspath(manifest))
@@ -130,12 +136,19 @@ def _input_records(scn: Scenario, engine_key: str, protocol: str,
                     if not line.strip():
                         continue
                     req = json.loads(line)
+                    if req.get("engine_key") not in (None, engine_key):
+                        continue
+                    if req.get("protocol") not in (None, protocol):
+                        continue
+                    matched_rows += 1
                     path = req.get("input")
                     if not os.path.isabs(path):
                         path = os.path.join(base, path)
                     jobs.extend(iter_input_jobs(path))
                     if req.get("fingerprint") and req.get("seed") is not None:
                         recorded[(req.get("job_name"), int(req["seed"]))] = req["fingerprint"]
+        if not matched_rows:
+            raise ValueError(f"请求清单中没有引擎 {engine_key!r} / 协议 {protocol!r} 的作业，无可登记项")
     else:
         for path in sorted(glob.glob(os.path.expanduser(inputs_glob or ""), recursive=True)):
             if os.path.isfile(path):
@@ -223,7 +236,10 @@ def register(scn: Scenario, out_dir: str, *, engine_key: str, protocol: str,
         for row in sorted(rows, key=lambda r: r["fingerprint"]):
             fh.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
     info = {"inputs": len(requests_in), "results": len(scanned), "registered": len(rows),
-            "missing": missing, "cache": cache_path}
+            "missing": missing, "cache": cache_path, "mode": "requests" if requests else "inputs_glob"}
+    if not requests:
+        info["provenance"] = ("inputs_glob 模式只按 job 名 + seed 配对，不核验计划指纹：调用方必须保证"
+                              "输入 JSON 就是当时实际运行的那份；同一结果不得再登记给其他输入（load_cache 会拒绝）")
     with open(os.path.join(out_dir, "cache_report.json"), "w", encoding="utf-8") as fh:
         json.dump(info, fh, indent=2, ensure_ascii=False)
     return info
@@ -232,11 +248,12 @@ def register(scn: Scenario, out_dir: str, *, engine_key: str, protocol: str,
 def load_cache(paths: List[str]) -> Dict[str, List[Dict[str, Any]]]:
     """文件改变拒绝复用；同输入的历史重复读数保留，提交时合并而非丢弃。
 
-    旧指纹规则（format_version < 当前）的行不会与新计划匹配，直接跳过而不报错；
-    历史结果若要复用，用当前规则重新 schedule 生成同内容输入后再 cache --requests 登记核实。
+    归属：同一份结果文件只能属于一个输入指纹。跨多个缓存文件出现「同一结果、不同指纹」= 至少有一方
+    登记错了（典型：--inputs-glob 分两次把同一旧结果绑给两个不同输入），直接拒绝而不是静默取先遇到的一条。
+    旧指纹规则（format_version < 当前）的行不会与新计划匹配，直接跳过而不报错。
     """
     out: Dict[str, List[Dict[str, Any]]] = {}
-    seen_results: set = set()  # 同一结果文件跨多个缓存文件登记 = 同一次读数，不是独立重复测量
+    owner: Dict[str, str] = {}  # result_path → fingerprint
     for path in paths:
         with open(path, encoding="utf-8") as fh:
             for n, line in enumerate(fh, 1):
@@ -250,12 +267,16 @@ def load_cache(paths: List[str]) -> Dict[str, List[Dict[str, Any]]]:
                     finite(row["iptm"], "iptm")
                     if int(row.get("format_version", 1)) != FORMAT_VERSION:
                         continue  # 旧规则指纹：不可能匹配，跳过
-                    if row["result_path"] in seen_results:
-                        continue
                     result = row["result_path"]
+                    prev = owner.get(result)
+                    if prev is not None:
+                        if prev != row["fingerprint"]:
+                            raise ValueError(f"同一结果 {result} 被登记给多个输入指纹"
+                                             f"（{prev[:12]}… 与 {row['fingerprint'][:12]}…），来源冲突，拒绝复用")
+                        continue  # 同一结果同一指纹：重复登记，只算一次读数
                     if not os.path.isfile(result) or file_sha256(result) != row["result_sha256"]:
                         raise ValueError(f"缓存结果缺失或内容已改变: {result}")
-                    seen_results.add(result)
+                    owner[result] = row["fingerprint"]
                     out.setdefault(row["fingerprint"], []).append(row)
                 except (ValueError, TypeError, KeyError) as e:
                     raise ValueError(f"缓存 {path}:{n}: {e}") from e

@@ -179,14 +179,23 @@ def cmd_label(a) -> int:
           f"{'' if thr.get('accepted') else '；仅作探索性打标' if a.allow_unaccepted else ''}）")
     print(f"门值: 弃置 <{t['s05_discard']['value']}，复核 [{t['s05_discard']['value']}, {t['s05_review']['value']})，"
           f"PASS ≥{t['s05_review']['value']}")
-    unit = "候选（按 --requests 归并首轮+补跑）" if a.requests else "作业名（未给 --requests 的兼容口径）"
+    unit = "候选×输入版本（按 --requests 归并首轮+补跑）" if a.requests else "作业名（未给 --requests 的兼容口径）"
     print(f"{s['n']} 个{unit}: DROP {s['DROP']} / REVIEW {s['REVIEW']} / PASS {s['PASS']} / INCOMPLETE {s['INCOMPLETE']}")
+    if s["multi_version_candidates"]:
+        shown = {c: [v[:8] for v in vs] for c, vs in list(s["multi_version_candidates"].items())[:6]}
+        print(f"⚠️ {len(s['multi_version_candidates'])} 个候选存在多个输入版本，已按指纹**分别输出**，"
+              f"请选定一版再下结论（不要合并）: {shown}")
     if s["low_seed_jobs"]:
         print(f"⚠️ seed 数 <3 的候选 {len(s['low_seed_jobs'])} 个（标签不可靠）: {s['low_seed_jobs'][:8]}")
-    if s["incomplete_jobs"]:
+    if s["no_result_jobs"]:
+        print(f"⚠️ 已排期但无结果文件的候选 {len(s['no_result_jobs'])} 个: {s['no_result_jobs'][:8]}")
+    elif s["incomplete_jobs"]:
         print(f"⚠️ 缺有限读数 {len(s['incomplete_jobs'])} 个: {s['incomplete_jobs'][:8]}")
     if a.csv:
-        print("->", a.csv)
+        print("->", a.csv + ("" if rows else "（本轮无行，已写为仅表头；旧文件不会残留）"))
+    if not rows:
+        print("⚠️ 本轮没有任何可打标的结果")
+        return 1
     return 0
 
 
@@ -214,10 +223,12 @@ def cmd_geometry(a) -> int:
     geometry.write_csv(rows, os.path.join(out_dir, "geometry_samples.csv"))
     geometry.write_csv(srows, os.path.join(out_dir, "geometry_summary.csv"))
     report.geometry_report(scn, rows, srows, os.path.join(out_dir, "geometry_report.md"))
-    print(f"{len(rows)} 个样本 / {len(srows)} 个候选 -> {out_dir}")
+    print(f"{len(rows)} 个样本 / {len(srows)} 个候选×输入版本 -> {out_dir}")
     for r in srows:
-        print(f"  {r['candidate']:<24} [{r.get('role')}] seeds={r.get('n_seeds')} n={r['n']:<3} "
-              f"pair={r.get('pair_binder_target')} contacts={r.get('n_contacts_binder')} "
+        fp = (r.get("base_fingerprint") or "")[:8] or "-"
+        print(f"  {r['candidate']:<24} fp={fp} [{r.get('role')}] seeds={r.get('n_seeds')} n={r['n']:<3} "
+              f"err={r.get('n_err', 0)} pair={r.get('pair_binder_target')} "
+              f"contacts={r.get('n_contacts_binder')} "
               f"jaccard={r.get('epitope_jaccard')} rmsd_ref={r.get('binder_rmsd_vs_ref')} "
               f"pass_frac={r.get('geometry_pass_frac')} status={r.get('geometry_status')} "
               f"{r.get('fails', '')} {r.get('missing', '')}")

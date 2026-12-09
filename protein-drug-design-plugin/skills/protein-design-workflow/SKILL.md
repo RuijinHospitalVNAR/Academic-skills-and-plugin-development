@@ -170,17 +170,24 @@ AF3 日常不再使用 (CC-BY-NC 合规考虑 + Mol-1 实测更强)。**唯一�
 指纹复用结果。`schedule` →（外部运行器）→ `cache --requests` → `schedule --cache`；
 不同靶点/链组成/MSA 内容/引擎版本/执行选项绝不因同序列而复用。历史同输入重复读数仍合并，
 不用于触发新预测；旧口径「只留先遇到的一条」顺序相关且丢弃测量信息。
-⑥ **打标与几何以候选为单位，不以作业名为单位**（2026-12-09 定稿）：`schedule` 按 seed 拆作业、首轮与
-补跑又是不同作业名，按作业名分组会把一个候选的 5 个 seed 打成 5 条标签。`label --requests` /
-`geometry --requests` 按请求清单把作业名映射回候选，按「候选 × 引擎 × 协议 × 体系」归并，seed 是
-统计单位；作业名自带输入指纹短标识，改过输入的同名计划不会复用旧结果，一份结果只能登记给一个输入。
+⑥ **打标与几何以「候选 × 输入版本」为单位，不以作业名为单位**（2026-12-09 定稿，v0.9.6 收紧）：
+`schedule` 按 seed 拆作业、首轮与补跑又是不同作业名，按作业名分组会把一个候选的 5 个 seed 打成 5 条标签。
+`label --requests` / `geometry --requests` 按请求清单把作业名映射回候选，按「候选 × 引擎 × 协议 × 体系 ×
+**base_fingerprint**」归并，seed 是统计单位。同一候选 ID 改过输入 = 两个输入版本，**分别输出**并告警
+（合并会把 0.90/PASS 与 0.20/DROP 混成 0.55/REVIEW）；只传一版清单 = 选定该版本。清单同时是预期结果集合：
+已排期但无结果 → INCOMPLETE，整批无结果 rc=1 且旧 CSV 不残留。作业名自带输入指纹短标识，改过输入的同名
+计划不会复用旧结果；一份结果只能登记给一个输入（跨缓存来源冲突在加载时拒绝）；双引擎共用计划时登记器
+按引擎/协议筛选清单行，分别登记。
 ⑦ **阈值表有状态、几何有三态**：`calibrate` 派生表 `status=ready/provisional`、`accepted=false`；
 缺对照或分离度未通过的临时表不得驱动补种子或打标，写回场景正式门才算接受（ready 但未接受只能
 `label --allow-unaccepted` 探索性标注）。几何判定 PASS / FAIL / INCOMPLETE——已启用且适用的判据缺读数
-标 INCOMPLETE 并附原因，不得静默放行；显式关闭或对当前角色不适用的指标不参与判定。
+标 INCOMPLETE 并附原因，不得静默放行；**通过率以全部样本为分母**（解析失败的样本计入、不计为通过），
+无失败实证但缺读数/解析失败 → INCOMPLETE；显式关闭或对当前角色不适用的指标不参与判定。
 ⑧ **MSA 封装跟随引擎**：Mol-1/OD 写 `unpairedMsaPath`；AF3 v1 的 `unpairedMsa` 必须是 A3M **正文**
-（写成路径会被当作一条序列），v2 可写 `unpairedMsaPath`。缓存身份按 MSA **正文**哈希，内联与路径
-只是同一内容的两种封装；旧规则缓存行不再匹配，历史结果须重新 schedule + `cache --requests` 登记核实。
+（写成路径会被当作一条序列），v2 可写 `unpairedMsaPath`（备用：绝对路径 + `pairedMsa: ""` 显式禁用）。
+缓存身份按 MSA **正文**哈希，内联与路径只是同一内容的两种封装；旧规则缓存行不再匹配。
+**历史结果迁移**：重新 schedule 会生成带指纹的新作业名，旧输出通常无法用新清单登记——应改用
+`cache --inputs-glob` 指向当时实际运行的原始输入 JSON，同一结果不得再绑给其他输入。
 ④ **引擎跨运行不可复现**：同一序列+受体+MSA+seed 在不同 job 读数不同，量级与单 seed 噪声同阶；
 `calibrate` 会输出 `between_run_sd_median`，小于它的差异不得当作信号，也不作为反复重跑相同作业的理由。
 ⑤ **少种子初筛是算力调度选择，不是效率证明**：1 seed 与 5 seeds 的差异不能由一个案例外推。
@@ -208,7 +215,7 @@ GLP1R 因正式门值未接受暂不自动判定。调度不自动淘汰或改�
 **常用命令**（`CORE=core`）：
 `validate` → `build-controls` →（跑引擎）→ `calibrate` →（`--update-gates` 写回并同步 scenario.yaml = 接受）
 → `schedule` →（跑引擎）→ `cache --requests` → `schedule --cache`（补种子）→ `label --requests`；
-生成侧 `pool` →（跑引擎）→ `geometry --requests`；`selftest` 做核心自检（8 组回归用例，含「核心源码无
+生成侧 `pool` →（跑引擎）→ `geometry --requests`；`selftest` 做核心自检（9 组回归用例，含「核心源码无
 场景 token」的 lint；GitHub Actions 在 push/PR 跑同一入口）。运行依赖：Python ≥3.10 + pyyaml + numpy +
 biopython；真实场景还需各案例 `sequences/`、MSA 与参照结构等外部资产（公开仓库不含，见 scenarios/README）。
 
