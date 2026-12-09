@@ -109,12 +109,21 @@ def scan_records(root: str, engine: Dict[str, Any], allowed_seeds: Optional[Iter
         files = [root_exp]
     else:
         has_glob = any(ch in root for ch in "*?[")
-        pattern = root if has_glob else os.path.join(root, "**", sglob)
-        files = [f for f in sorted(glob.glob(pattern, recursive=True)) if os.path.isfile(f)]
-        if has_glob and not files:
-            # 传入的是「目录级 glob」（如 <root>/<id>_[PN]*）→ 补上 **/summary_glob 再试
-            files = sorted(glob.glob(os.path.join(root, "**", sglob), recursive=True))
-            files = [f for f in files if os.path.isfile(f)]
+        if has_glob:
+            entries = glob.glob(root, recursive=True)
+            direct = [f for f in sorted(entries) if os.path.isfile(f)]
+            # 目录级 glob（如 <root>/<job>*）展开后是目录；其中混入的非结果文件（如运行脚本落在作业目录旁的汇总 CSV）
+            # 不能让扫描静默为空 → 只要展开结果里有目录（或没有直接命中的文件），就按 **/summary_glob 展开；
+            # 非结果文件随后被布局正则过滤掉
+            if any(os.path.isdir(e) for e in entries) or not direct:
+                nested = [f for f in sorted(glob.glob(os.path.join(root, "**", sglob), recursive=True))
+                          if os.path.isfile(f)]
+                files = sorted(set(direct) | set(nested))
+            else:
+                files = direct
+        else:
+            pattern = os.path.join(root, "**", sglob)
+            files = [f for f in sorted(glob.glob(pattern, recursive=True)) if os.path.isfile(f)]
     for f in files:
         norm = f.replace(os.sep, "/")
         if excl and any(fnmatch.fnmatch(norm, p) for p in excl):

@@ -1170,6 +1170,10 @@ def _test_geometry_states() -> None:
         # 不给清单：有 summary 但缺结构的记录也保留（→ INCOMPLETE），不再静默跳过
         plain = geometry.collect_records(scn3, out)
         assert len(plain) == 1 and plain[0]["job"] == "jobA" and plain[0]["structure"] is None, plain
+        # 目录级 glob 旁边混入了非结果文件（如运行脚本落在作业目录旁的汇总 CSV）：扫描不能因此静默为空
+        open(os.path.join(out, "primary_out", "g0", "jobA_notes.csv"), "w").close()
+        dirglob = geometry.collect_records(scn3, os.path.join(out, "primary_out", "g0", "job*"))
+        assert len(dirglob) == 1 and dirglob[0]["job"] == "jobA", dirglob
         empty = os.path.join(tmp, "empty.jsonl")
         open(empty, "w").close()
         assert geometry.collect_records(scn3, out, requests=[empty]) == []  # 显式空清单 ≠ 省略 --requests

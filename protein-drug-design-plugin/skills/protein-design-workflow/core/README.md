@@ -189,6 +189,9 @@ python3 pdd.py schedule --scenario ../scenarios/<id> --protocol s05 \
   缺结果处理（PENDING / INCOMPLETE），不会凑成 PASS。
 - **重叠的 `--results` glob 按规范化文件路径去重**：同一结果文件只计一次；来自**不同文件**的同 seed 读数是
   独立重复测量，照常保留并按 seed 取中位。
+- **目录级 glob 旁混入非结果文件不会扫空**：`--results '<根>/<作业>*'` 这类目录级 glob 展开后若有目录
+  （即使旁边还落了汇总 CSV 之类的文件），一律按 `**/summary_glob` 展开再由布局正则过滤。旧版只要 glob 直接
+  命中了任何文件就不展开子目录——作业目录旁的一个 CSV 会让整批结果扫成 0 条、全部判成「无结果」。
 - **显式空清单 ≠ 省略 `--requests`**：全部命中缓存时 `schedule` 会生成空 `requests.jsonl`；显式传入空清单的
   `label`/`geometry` 只报告「清单中没有本引擎/协议的计划作业（空清单）」，**不退回按作业名扫描**目录中的
   其他作业。省略 `--requests` 才是按作业名的兼容口径。
