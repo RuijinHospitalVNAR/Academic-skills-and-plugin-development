@@ -221,7 +221,7 @@ ipTM 是叠合后的界面位置置信度；ipSAE（Dunbrack Lab）直接用 PAE
 | 用法 | 配置 | 行为 |
 |---|---|---|
 | 只报告 | `geometry.ipsae.report: true` | `label` 输出 `median_ipsae`，`geometry` 明细输出 `ipsae` 等列；**不改变任何标签 / 判定**，缺 PAE 的样本留空 |
-| S0.5 第二轴 | `gates.s05.ipsae_discard` / `ipsae_review`（source=manual；阈值表同名键 `s05_ipsae_*` 优先） | `label` 取 ipTM 轴与 ipSAE 轴中**较差**的标签（任一轴越线即降级）；`s05_iptm` / `ipsae` 两列保留各轴判定 |
+| S0.5 第二轴 | `gates.s05.ipsae.<engine_key>.<assembly>`（按**引擎 × 体系**分别标定；不分引擎的简写 `ipsae_discard` / `ipsae_review` 只适合单引擎单体系场景；阈值表同名键 `s05_ipsae_*` 优先） | `label` 取 ipTM 轴与 ipSAE 轴中**较差**的标签（任一轴越线即降级）；`s05_iptm` / `ipsae` 两列保留各轴判定。门线按行所属的引擎与体系解析——二元的线不套三元，一个引擎的线不套另一个引擎；某组合没给线 = 该组合不启用 |
 | 结构级判据 | `geometry.criteria.min_ipsae: <下限>` | 每个样本低于下限 → FAIL；缺 PAE → INCOMPLETE |
 
 - **口径** `geometry.ipsae.variant`：`max` = 双向取大（官方主表 max 行）；`asym` = binder→target 方向（asym 行）。
@@ -235,7 +235,12 @@ ipTM 是叠合后的界面位置置信度；ipSAE（Dunbrack Lab）直接用 PAE
   （`<name>_confidences.json`）用 `engines.<key>.results.full_data_glob` 显式指定（支持 `{sample}`）。
 - **三条硬约束**：① Mol-1 / OpenDDE 须以 `--need_atom_confidence true` 运行才有 full_data；② **跨引擎绝对值
   不可比**（各引擎 PAE 标定不同），门线必须按引擎分别标定，`calibrate` 的分位规则不派生 ipSAE 线；
-  ③ 补种子（`schedule`）仍只看 ipTM 轴，ipSAE 轴只参与打标判定。
+  ③ 补种子（`schedule`）仍只看 ipTM 轴，ipSAE 轴只参与打标判定——`scheduling.protocols.<协议>.near_gate /
+  promotion_gate` 只接受 ipTM 轴的门（`SCHEDULING_GATE_KEYS`），写 ipSAE 线会在 `validate` 与运行期被拒，
+  场景调度表（`scenario_thresholds`）也不带 ipSAE 线。
+- **按引擎 × 体系标定**：`gates.s05.ipsae` 的两层键分别是 engine_key 与体系名（都须已声明）。同一引擎的二元 / 三元
+  复合物 PAE 分布不同（三元里多出 G 蛋白链），不同引擎之间更不可比，所以一条线只对它标定时的那个组合生效。
+  查找顺序：阈值表的 `s05_ipsae_*`（表自带 engine_key / protocol 校验）→ `ipsae[引擎][体系]` → 不分引擎的简写。
 - **对拍与代价**：`selftest [9]` 用合成复合物把封装与官方 CLI 子进程、与常数 PAE 的闭式解逐值对拍；另在两个
   真实项目的既有官方产物上核对过（Mol-1 20 seeds 基线、AF3 630 个样本），逐值一致。进程内约 0.3 s/份
   （体系越大越慢）；只报告模式对每份含 PAE 的结果都会付这个代价，大池子请按需开关。

@@ -2,7 +2,8 @@
 
 检查项:
   1. schema 可加载且能校验一份最小合法配置
-  2. 非法配置被拒绝（缺必填 / 未知字段 / 越界 / 引用不存在的引擎或体系）
+  2. 非法配置被拒绝（缺必填 / 未知字段 / 越界 / 引用不存在的引擎或体系 / 协议 samples>1 /
+     ipSAE 线引用未声明的引擎或体系、弃置线不小于复核线 / 调度近门引用 ipSAE 线）
   3. 核心源码与 schema 中不含场景 token（靶点名/项目名/具体阈值数字）
   4. 用一份**合成场景**（虚构靶点与序列）跑通 validate → build-controls → calibrate → apply-gates → label
   5. 占位符解析：未提供时报错，提供后通过
@@ -19,7 +20,8 @@
      多样本结构按完整样本编号匹配（缺本样本 CIF → INCOMPLETE，不拿别的样本顶替）
   9. 接口置信度 ipSAE：官方 ipsae.py 进程内封装与官方 CLI 对拍、与独立闭式解对拍；
      label 第二轴（任一轴越线即降级、缺 PAE → INCOMPLETE、部分 seed 缺读数按其余 seed 判并注明、
-     阈值表线优先于场景 gates、只报告不改标签）；geometry 判据（min_ipsae、variant 口径、只报告不判门）
+     阈值表线优先于场景 gates、只报告不改标签）；geometry 判据（min_ipsae、variant 口径、只报告不判门）；
+     门线按「引擎 × 体系」解析，不跨引擎、不跨体系；调度只看 ipTM 轴
 """
 from __future__ import annotations
 
@@ -1458,6 +1460,42 @@ def _test_ipsae() -> None:
         thr2 = dict(thr, thresholds={**thr["thresholds"], "s05_ipsae_review": {"value": 0.95}})
         r2 = {r["candidate"]: r for r in labeling.label(scn, thr2, [pat])}
         assert r2["cOK"]["ipsae"] == "REVIEW" and r2["cOK"]["s05"] == "REVIEW", r2["cOK"]
+        # 按「引擎 × 体系」分别标定：线不跨引擎、不跨体系（二元的线不套三元）；只给某个体系设线时，
+        # 其他体系的行不启用该轴，但同一引擎仍计算并报告读数
+        d2 = _synthetic_scenario_dict()
+        d2["id"] = "ipsae-nested"
+        d2["assemblies"]["ternary"] = {"chains": [{"id": "A", "role": "binder", "source": "design"},
+                                                  {"id": "B", "role": "target", "source": "target"}]}
+        d2["geometry"] = {"enabled": True, "contact_cutoff": 5.0, "ipsae": {"variant": "max"}}
+        d2["gates"] = {"s05": {"discard": 0.5, "review": 0.8, "source": "manual",
+                               "ipsae": {"primary": {"ternary": {"discard": 0.5, "review": 0.6}}}},
+                       "s1": {"source": "s00"}}
+        scn4 = Scenario.load(_write_scene(tmp, d2, name="ipsae-nested"), overrides={"SELFTEST_TMP": tmp})
+        thr4 = dict(thr, scenario="ipsae-nested")
+        assert labeling.ipsae_lines(scn4, {}, engine_key="primary", assembly="ternary") == (0.5, 0.6)
+        assert labeling.ipsae_lines(scn4, {}, engine_key="primary", assembly="binary") == (None, None)
+        assert labeling.ipsae_lines(scn4, {}, engine_key="secondary", assembly="ternary") == (None, None)
+        r4 = {r["candidate"]: r for r in labeling.label(scn4, thr4, [pat])}  # 按作业名 → 体系取协议默认 binary
+        assert r4["cLOW"]["s05"] == "PASS" and r4["cLOW"]["ipsae"] is None, r4["cLOW"]  # binary 没有线 → 轴不启用
+        assert r4["cLOW"]["median_ipsae"] is not None, r4["cLOW"]
+        tern = os.path.join(tmp, "ternary.jsonl")
+        with open(tern, "w", encoding="utf-8") as fh:
+            for job in ("cOK", "cLOW", "cMID"):
+                fh.write(json.dumps({"job_name": job, "id": job, "protocol": "s05", "engine_key": "primary",
+                                     "assembly": "ternary", "seed": 1000, "base_fingerprint": "fpT"}) + "\n")
+        r5 = {r["candidate"]: r for r in labeling.label(scn4, thr4, [pat], requests=[tern])}
+        assert r5["cLOW"]["s05"] == "DROP" and r5["cLOW"]["ipsae"] == "DROP", r5["cLOW"]
+        assert r5["cMID"]["ipsae"] == "DROP" and r5["cMID"]["s05_iptm"] == "PASS", r5["cMID"]
+        assert r5["cOK"]["s05"] == "PASS" and r5["cOK"]["ipsae"] == "PASS", r5["cOK"]
+        # 调度只看 ipTM 轴：运行期配置里把近门写成 ipSAE 线 → 明确拒绝（不会拿 ipSAE 线去比 ipTM 中位数）
+        scn_bad = Scenario(path="x", dir="x", data={
+            "protocols": {"seed_root": 1000, "s05": {"seeds": 5}},
+            "scheduling": {"protocols": {"s05": {"near_gate": "s05_ipsae_discard"}}}})
+        from . import scheduling as SCH
+        _expect_error(SCH.config, scn_bad, "s05", needle="ipTM 轴", what="调度近门引用 ipSAE 线")
+        from .calibration import scenario_thresholds
+        assert set(scenario_thresholds(scn, "s05", ["primary"])["thresholds"]) == {
+            "s05_discard", "s05_review"}  # 简写 ipSAE 线不进调度表
         # 轴未启用、只报告：不改变标签；缺 PAE 的样本留空且不算「缺读数」告警
         data["gates"]["s05"] = {"discard": 0.5, "review": 0.8, "source": "manual"}
         data["geometry"]["ipsae"] = {"variant": "max", "report": True}
@@ -1541,6 +1579,14 @@ def run(verbose: bool = True) -> int:
         "AF3 非法 MSA 封装": lambda d: d["engines"]["primary"].update({"dialect": "alphafold3", "msa_delivery": "sideways"}),
         # 协议固定 s×1：sample 是伪重复，samples > 1 必须在 schema 层被拒（历史 5×5 批次就是这样漏过去的）
         "协议 samples 大于 1": lambda d: d["protocols"]["s05"].update({"samples": 5}),
+        # ipSAE 第二轴线：调度只看 ipTM 轴；按「引擎 × 体系」标定的线必须引用已声明的引擎 / 体系，弃置线 < 复核线
+        "调度近门引用 ipSAE 线": lambda d: (d["gates"]["s05"].update({"ipsae_discard": 0.3, "ipsae_review": 0.5}),
+                                          d.update({"scheduling": {"protocols": {"s05": {"near_gate": "s05_ipsae_discard"}}}})),
+        "ipSAE 线引用不存在的体系": lambda d: d["gates"]["s05"].update({"ipsae": {"primary": {"nope": {"discard": 0.3}}}}),
+        "ipSAE 线引用不存在的引擎": lambda d: d["gates"]["s05"].update({"ipsae": {"ghost": {"binary": {"discard": 0.3}}}}),
+        "ipSAE 弃置线不小于复核线": lambda d: d["gates"]["s05"].update(
+            {"ipsae": {"primary": {"binary": {"discard": 0.6, "review": 0.5}}}}),
+        "ipSAE 简写弃置线不小于复核线": lambda d: d["gates"]["s05"].update({"ipsae_discard": 0.6, "ipsae_review": 0.5}),
     }
     import yaml
     bad_root = tempfile.mkdtemp(prefix="pdd_bad_")
@@ -1561,7 +1607,8 @@ def run(verbose: bool = True) -> int:
         else:
             fails.append(f"非法配置未被拒绝: {name}")
     shutil.rmtree(bad_root, ignore_errors=True)
-    say(f"[2] 非法配置拒绝: {rejected}/{len(bad_cases)} 被正确拒绝（含协议 samples>1：固定 s×1）")
+    say(f"[2] 非法配置拒绝: {rejected}/{len(bad_cases)} 被正确拒绝（含协议 samples>1：固定 s×1；"
+        f"含 ipSAE 线的引擎 / 体系 / 线序与「调度只看 ipTM 轴」）")
     # 三个真实案例的协议必须全部是 s×1
     for sid in ("mc4r-vnar", "glp1r-vhh", "tnfr1-vhh", "_template"):
         ytxt = open(os.path.join(os.path.dirname(CORE_DIR), "..", "scenarios", sid, "scenario.yaml"), encoding="utf-8").read()

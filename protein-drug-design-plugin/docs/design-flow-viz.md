@@ -9,7 +9,7 @@
 | 插件技能全景（思维导图） | 48 项技能 + 3 个场景案例，按职能分 7 支。 | [`viz/plugin-mindmap.png`](viz/plugin-mindmap.png) · [`viz/plugin-mindmap.svg`](viz/plugin-mindmap.svg) |
 | 通用设计流程与数据流（S0–S4） | 校准、调度、缓存复用、两份清单、打标与几何门如何衔接。 | [`viz/pipeline-s0-s4.png`](viz/pipeline-s0-s4.png) · [`viz/pipeline-s0-s4.svg`](viz/pipeline-s0-s4.svg) |
 | 筛选与判定逻辑 | label 的双轴降级规则与 geometry 的四态判定。 | [`viz/screening-logic.png`](viz/screening-logic.png) · [`viz/screening-logic.svg`](viz/screening-logic.svg) |
-| 案例流程：MC4R × VNAR | de novo binder 设计 + Gs 三元效价读数。 | [`viz/scenario-mc4r-vnar.png`](viz/scenario-mc4r-vnar.png) · [`viz/scenario-mc4r-vnar.svg`](viz/scenario-mc4r-vnar.svg) |
+| 案例流程：MC4R × VNAR | de novo binder 设计 + Gs 三元效价读数；ipSAE 第二轴在 OD 二元结果上启用。 | [`viz/scenario-mc4r-vnar.png`](viz/scenario-mc4r-vnar.png) · [`viz/scenario-mc4r-vnar.svg`](viz/scenario-mc4r-vnar.svg) |
 | 案例流程：GLP-1R × VHH | 专利代表序列复核与跨引擎比较。 | [`viz/scenario-glp1r-vhh.png`](viz/scenario-glp1r-vhh.png) · [`viz/scenario-glp1r-vhh.svg`](viz/scenario-glp1r-vhh.svg) |
 | 案例流程：TNFR1 × VHH | 亲和力成熟：五引擎文库 + 级联漏斗 + 融合排名。 | [`viz/scenario-tnfr1-vhh.png`](viz/scenario-tnfr1-vhh.png) · [`viz/scenario-tnfr1-vhh.svg`](viz/scenario-tnfr1-vhh.svg) |
 
@@ -224,7 +224,7 @@ flowchart TB
 
 ## 案例流程：MC4R × VNAR
 
-de novo binder 设计 + Gs 三元效价读数。
+de novo binder 设计 + Gs 三元效价读数；ipSAE 第二轴在 OD 二元结果上启用。
 
 ![案例流程：MC4R × VNAR](viz/scenario-mc4r-vnar.png)
 
@@ -235,10 +235,10 @@ flowchart TB
   A1 --> A2["S0.5 Mol-1 5s×1 triage<br/>schedule 首轮 1 seed → cache → 近门 / 晋级补至 5<br/>label：弃置 0.501 / 复核 0.682"]:::core
   A2 --> A3["S0.8 RFD4 partial diffusion 精修<br/>（定稿位置：S0.5 之后、S1 之前；试点未做）"]:::scene
   A3 --> A4["pool：RFD4 生成结果 → 谱系去重 → Mol-1 / OD 输入"]:::core
-  A4 --> A5["S1 精筛：Mol-1 + OpenDDE 各 100s×1 双轴<br/>pool_floor 0.441 · 轴二高置信 0.725"]:::core
-  A5 --> A6["geometry 几何硬门<br/>口袋漂离 ≤ 15 Å · 对照 RMSD ≤ 4 Å · 接触复现 ≥ 0.5<br/>穿插只报告；接触数 / 埋藏面积 / 表位一致性待标定"]:::core
+  A4 --> A5["S1 精筛：Mol-1 + OpenDDE 各 100s×1 双轴<br/>pool_floor 0.441 · 轴二高置信 0.725<br/>OD 二元：ipSAE 第二轴（任一轴越线即降级）<br/>弃置 0.150 / 复核 0.453；Mol-1 无 PAE → 只报告"]:::core
+  A5 --> A6["geometry 几何硬门<br/>口袋漂离 ≤ 15 Å · 对照 RMSD ≤ 4 Å · 接触复现 ≥ 0.5<br/>穿插只报告；接触数 / 埋藏面积 / 表位一致性待标定<br/>ipSAE 每样本只报告（min_ipsae 未标定）"]:::core
   A6 --> A7["S2 sanity"]:::scene
-  A7 --> A8["S3 三元效价：binder + 受体 + Gα/Gβ/Gγ<br/>Mol-1 50s×1"]:::core
+  A7 --> A8["S3 三元效价：binder + 受体 + Gα/Gβ/Gγ<br/>Mol-1 50s×1 · OD 正交 20s×1<br/>ipSAE 只报告（三元未设门）"]:::core
   A8 --> A9["S4 能量与交接<br/>dG > +20 REU 只 flag 不排序"]:::scene
   F["AlphaFold3 = 保险丝<br/>双引擎同判 A 但实验阴性时触发"]:::fuse -.-> A5
 

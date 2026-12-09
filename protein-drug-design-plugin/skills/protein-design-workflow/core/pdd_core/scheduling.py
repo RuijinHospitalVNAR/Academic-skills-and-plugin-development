@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 
 from . import engine_inputs as E
 from . import results as R
-from .calibration import GATE_KEYS, check_thresholds, scenario_thresholds  # noqa: F401  (GATE_KEYS 再导出)
+from .calibration import GATE_KEYS, SCHEDULING_GATE_KEYS, check_thresholds, scenario_thresholds  # noqa: F401  (GATE_KEYS 再导出)
 from .identity import fingerprints, job_fingerprint_tag, load_cache
 from .scenario import Scenario
 from .seqio import check_protein, read_fasta
@@ -77,6 +77,10 @@ def read_candidates(path: str) -> List[Dict[str, str]]:
 def config(scn: Scenario, protocol: str) -> Dict[str, Any]:
     raw = (scn.data.get("scheduling", {}).get("protocols", {}) or {}).get(protocol, {})
     seeds = scn.protocol_seeds(protocol)
+    for k in ("near_gate", "promotion_gate"):
+        if raw.get(k) and raw[k] not in SCHEDULING_GATE_KEYS:
+            raise ValueError(f"scheduling.protocols.{protocol}.{k}={raw[k]!r} 不是 ipTM 轴的门：调度（近门 / "
+                             "晋级补种子）只看 ipTM 轴；ipSAE 是打标侧的第二轴，不驱动补种子")
     return {"enabled": raw.get("enabled", True),
             "initial_seeds": raw.get("initial_seeds", len(seeds) if seeds else None),
             "near_gate": raw.get("near_gate"), "near_margin": raw.get("near_margin"),

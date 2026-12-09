@@ -33,7 +33,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from . import ipsae
 from . import results as R
-from .calibration import GATE_KEYS, check_thresholds
+from .calibration import check_thresholds
 from .identity import file_sha256, finite
 from .scenario import Scenario
 
@@ -181,24 +181,42 @@ def _worse(a: Optional[str], b: Optional[str]) -> Optional[str]:
     return a if _AXIS_RANK[a] <= _AXIS_RANK[b] else b
 
 
-def ipsae_lines(scn: Scenario, thresholds: Dict[str, Any]) -> Tuple[Optional[float], Optional[float]]:
-    """ipSAE 轴的弃置线 / 复核线：阈值表给了以表为准；表里没有则读场景 gates（source=manual / s00）。
+def ipsae_lines(scn: Scenario, thresholds: Dict[str, Any], *, engine_key: Optional[str] = None,
+                assembly: Optional[str] = None) -> Tuple[Optional[float], Optional[float]]:
+    """ipSAE 轴的弃置线 / 复核线；两条都是 None = 该引擎 / 体系不启用 ipSAE 轴。
 
-    calibrate 的分位规则只派生 ipTM 线——ipSAE 线来自 WT / 对照基线（**按引擎各自标定，跨引擎不可比**），
-    人工写进场景 gates。两条都是 None = 不启用 ipSAE 轴。
+    查找顺序:
+      1. 阈值表的 `s05_ipsae_discard` / `s05_ipsae_review`（表自身的 engine_key / protocol 已由 check_thresholds 核对）；
+      2. 场景 `gates.s05.ipsae[engine_key][assembly]`——**按引擎 × 体系分别标定**：同一引擎的二元 / 三元
+         复合物 PAE 分布不同，不同引擎之间更不可比；
+      3. 场景 `gates.s05.ipsae_discard` / `ipsae_review`——不分引擎 / 体系的简写，只适合单引擎单体系的场景。
+    calibrate 的分位规则只派生 ipTM 线——ipSAE 线来自对照 / WT / 背景基线，人工写进场景 gates。
     """
-    out: List[Optional[float]] = []
     t = thresholds.get("thresholds") or {}
+    from_table: List[Optional[float]] = []
     for key in ("s05_ipsae_discard", "s05_ipsae_review"):
         node = t.get(key)
         v = node.get("value") if isinstance(node, dict) else node
-        if v is None:
-            stage, field = GATE_KEYS[key]
-            gate = scn.get("gates", stage) or {}
-            if gate.get("source") in ("s00", "manual"):
-                v = gate.get(field)
-        out.append(finite(v, f"阈值 {key}") if v is not None else None)
-    return out[0], out[1]
+        from_table.append(finite(v, f"阈值 {key}") if v is not None else None)
+    if from_table[0] is not None or from_table[1] is not None:
+        return from_table[0], from_table[1]
+    gate = scn.get("gates", "s05") or {}
+    candidates: List[Tuple[str, str, Dict[str, Any]]] = []
+    if engine_key is not None and assembly is not None:
+        specific = ((gate.get("ipsae") or {}).get(engine_key) or {}).get(assembly)
+        if isinstance(specific, dict) and specific.get("source", "manual") in ("s00", "manual"):
+            candidates.append(("discard", "review", specific))
+    if gate.get("source") in ("s00", "manual"):
+        candidates.append(("ipsae_discard", "ipsae_review", gate))
+    for f_discard, f_review, node in candidates:
+        vals: List[Optional[float]] = []
+        for field, what in ((f_discard, "ipSAE 弃置线"), (f_review, "ipSAE 复核线")):
+            v = node.get(field)
+            vals.append(finite(v, f"gates.s05 {what}（{engine_key or '任意引擎'}/{assembly or '任意体系'}）")
+                        if v is not None else None)
+        if vals[0] is not None or vals[1] is not None:
+            return vals[0], vals[1]
+    return None, None
 
 
 def _chain_roles(scn: Scenario, assembly: str) -> Tuple[str, str]:
@@ -241,15 +259,23 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
     t = thresholds["thresholds"]
     d_line = finite(t["s05_discard"]["value"], "s05_discard")
     r_line = finite(t["s05_review"]["value"], "s05_review")
-    # ipSAE 轴（可选第二轴）：阈值表给了以表为准，表里没有则回退场景 gates（manual / s00）
-    i_d, i_r = ipsae_lines(scn, thresholds)
-    use_ipsae = i_d is not None or i_r is not None
+    # ipSAE 轴（可选第二轴）：阈值表给了以表为准；否则按「引擎 × 体系」读场景 gates（manual / s00）。
+    # 同一次打标里可能同时有二元与三元作业 → 门线按行所属体系解析；任一体系给了线就要为本次引擎计算读数。
+    default_assembly = scn.protocol(protocol).get("assembly", "binary")
+    _lines_cache: Dict[str, Tuple[Optional[float], Optional[float]]] = {}
+
+    def _lines_for(asm: Optional[str]) -> Tuple[Optional[float], Optional[float]]:
+        key_asm = asm or default_assembly
+        if key_asm not in _lines_cache:
+            _lines_cache[key_asm] = ipsae_lines(scn, thresholds, engine_key=engine_key, assembly=key_asm)
+        return _lines_cache[key_asm]
+
+    use_ipsae = any(l is not None for a in list(scn.assemblies()) + [default_assembly] for l in _lines_for(a))
     ipsae_variant = scn.get("geometry", "ipsae", "variant", default="max") or "max"
     report_ipsae = use_ipsae or bool(scn.get("geometry", "ipsae", "report"))
     floor_raw, axis2_raw = t.get("s1_pool_floor", {}).get("value"), t.get("s1_axis2_highconf", {}).get("value")
     floor = finite(floor_raw, "s1_pool_floor") if floor_raw is not None else None
     axis2 = finite(axis2_raw, "s1_axis2_highconf") if axis2_raw is not None else None
-    default_assembly = scn.protocol(protocol).get("assembly", "binary")
     # 显式传入清单文件（哪怕为空）= 清单模式；省略 = 按作业名的兼容口径
     use_manifest = bool(requests)
     job_map = load_request_map(requests) if use_manifest else {}
@@ -352,6 +378,9 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
         n_ip_seeds = len({s for s, v in ip_readings.items() if _median(v) is not None})
         med_ip = R.median_of_seed_medians(ip_readings) if n_ip_seeds else None
         med_ip_txt = round(med_ip, 6) if med_ip is not None else None
+        # 门线按本行所属体系解析：二元与三元复合物的 ipSAE 分布不同，不能互套
+        i_d, i_r = _lines_for(asm)
+        axis_on = i_d is not None or i_r is not None
         ip_cols = {"median_ipsae": med_ip_txt, "n_ipsae_seeds": n_ip_seeds,
                    "ipsae_missing_seeds": _seeds_text(ip_bad)}
         row: Dict[str, Any] = {"candidate": cand, "engine_key": ekey, "protocol": proto, "assembly": asm,
@@ -384,7 +413,7 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
                     row.update({**ip_cols, "median_iptm": round(med, 6), "s05_iptm": None, "ipsae": None,
                                 "s05": INCOMPLETE, **no_gates, "status": INCOMPLETE,
                                 "reason": f"seed {incomplete_seeds} 有结果但读数非有限数，无法判定" + notes})
-            elif use_ipsae and med_ip is None:
+            elif axis_on and med_ip is None:
                 # 启用了 ipSAE 轴却没有任何可计算的读数（典型：引擎没开 PAE 输出）→ 不下结论，不静默放行
                 why = "；".join(sorted(set(ip_bad.values()))) or "引擎未输出 full_data PAE"
                 row.update({**ip_cols, "median_iptm": round(med, 6), "s05_iptm": None, "ipsae": None,
@@ -393,7 +422,7 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
             else:
                 iptm_state = "DROP" if med < d_line else ("REVIEW" if med < r_line else "PASS")
                 ip_state = None
-                if use_ipsae:
+                if axis_on:
                     ip_state = "DROP" if (i_d is not None and med_ip < i_d) else (
                         "REVIEW" if (i_r is not None and med_ip < i_r) else "PASS")
                 state = _worse(iptm_state, ip_state)
@@ -402,12 +431,12 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
                     line, name = (i_d, "弃置线") if ip_state == "DROP" else (i_r, "复核线")
                     reason += (f"{'；' if reason else ''}ipSAE {med_ip_txt} 低于{name} {line}"
                                f"（任一轴越线即降级；ipTM 轴 {iptm_state}）")
-                if use_ipsae and ip_bad:
+                if axis_on and ip_bad:
                     reason += (f"{'；' if reason else ''}ipSAE 缺 seed {sorted(ip_bad)} 的读数"
                                f"（{'；'.join(sorted(set(ip_bad.values())))}），按其余 {n_ip_seeds} 个 seed 判定")
                     if n_ip_seeds < 3:
                         reason += "；ipSAE 可判 seed 数 <3"
-                low = len(vals) < 3 or (use_ipsae and n_ip_seeds < 3)
+                low = len(vals) < 3 or (axis_on and n_ip_seeds < 3)
                 row.update({**ip_cols, "median_iptm": round(med, 6), "s05_iptm": iptm_state, "ipsae": ip_state,
                             "s05": state, **gates, "status": "LOW_SEEDS" if low else "OK",
                             "reason": reason + notes})

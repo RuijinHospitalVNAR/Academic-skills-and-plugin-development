@@ -127,8 +127,10 @@ calibration:
 # ---------- 门（source=s00 的项可被 calibrate 覆盖） ----------
 gates:
   s05: {discard: null, review: null, source: s00}
-    # 可选第二轴（不填 = 不启用）：ipSAE 弃置线 / 复核线，按引擎各自标定后人工给定（source=manual）
-    # ipsae_discard / ipsae_review 写在 s05 下，例：{discard: 0.5, review: 0.8, ipsae_discard: 0.3, ipsae_review: 0.5, source: manual}
+    # 可选第二轴（不填 = 不启用）：ipSAE 弃置线 / 复核线，按引擎（和体系）各自标定后人工给定（source=manual）
+    # 单引擎单体系可用简写：{discard: 0.5, review: 0.8, ipsae_discard: 0.3, ipsae_review: 0.5, source: manual}
+    # 多引擎或含三元体系时按「引擎 × 体系」分开写（二元的线不套三元、一个引擎的线不套另一个引擎）：
+    #   ipsae: {primary: {binary: {discard: 0.3, review: 0.5}}, orthogonal: {ternary: {discard: 0.4, review: 0.6}}}
   s1: {pool_floor: null, axis2_highconf: null, axis2_frac_min: 0.5, source: s00}
   s3: {pair_gate: null, source: manual, note: 由三元对照面板给出}
   s4: {energy_flag_reu: 20.0}

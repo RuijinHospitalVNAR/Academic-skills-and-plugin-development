@@ -129,8 +129,23 @@ class Scenario:
             g = d.get("gates", {}).get(gname, {})
             if g.get("source") == "s00" and not cal["background"]["strata"]:
                 errs.append(f"gates.{gname}.source=s00 但 calibration.background.strata 为空")
-        # 调度策略只选择子集，不改变原协议的种子身份
-        from .scheduling import GATE_KEYS
+        # ipSAE 第二轴线（按引擎 × 体系）：引用的引擎 / 体系必须已声明；弃置线须小于复核线
+        g05 = d.get("gates", {}).get("s05") or {}
+        engine_names = set(self.engines())
+        for ekey, per_asm in (g05.get("ipsae") or {}).items():
+            if ekey not in engine_names:
+                errs.append(f"gates.s05.ipsae: 引用未声明的引擎 {ekey!r}")
+            for aname, node in (per_asm or {}).items():
+                if aname not in (d.get("assemblies") or {}):
+                    errs.append(f"gates.s05.ipsae.{ekey}: 引用未声明的体系 {aname!r}")
+                dv, rv = (node or {}).get("discard"), (node or {}).get("review")
+                if dv is not None and rv is not None and not dv < rv:
+                    errs.append(f"gates.s05.ipsae.{ekey}.{aname}: ipSAE 弃置线 {dv} 须小于复核线 {rv}")
+        dv, rv = g05.get("ipsae_discard"), g05.get("ipsae_review")
+        if dv is not None and rv is not None and not dv < rv:
+            errs.append(f"gates.s05: ipSAE 弃置线 {dv} 须小于复核线 {rv}")
+        # 调度策略只选择子集，不改变原协议的种子身份；近门 / 晋级只能是 ipTM 轴的门（ipSAE 不驱动补种子）
+        from .calibration import SCHEDULING_GATE_KEYS
         for pname, cfg in (d.get("scheduling", {}).get("protocols", {}) or {}).items():
             if pname not in self.protocols():
                 errs.append(f"scheduling.{pname}: 引用未声明的协议")
@@ -155,8 +170,9 @@ class Scenario:
             if not 1 <= initial <= total:
                 errs.append(f"scheduling.{pname}: initial_seeds 超出可用种子数")
             for gate_key in ("near_gate", "promotion_gate"):
-                if cfg.get(gate_key) is not None and cfg[gate_key] not in GATE_KEYS:
-                    errs.append(f"scheduling.{pname}.{gate_key}: 不支持的阈值键 {cfg[gate_key]}")
+                if cfg.get(gate_key) is not None and cfg[gate_key] not in SCHEDULING_GATE_KEYS:
+                    errs.append(f"scheduling.{pname}.{gate_key}: {cfg[gate_key]!r} 不是 ipTM 轴的门——调度（近门 / 晋级补种子）"
+                                "只看 ipTM 轴，ipSAE 是打标侧的第二轴，不驱动补种子")
             if cfg.get("near_margin") is not None and cfg.get("near_gate") is None:
                 errs.append(f"scheduling.{pname}: near_margin 需要 near_gate")
             if cfg.get("near_gate") is not None and cfg.get("near_margin") is not None:

@@ -215,6 +215,8 @@ sample 1（`--all-samples` 分析不受「只有 sample 0 有 CIF」污染）。
 （Mol-1 / OpenDDE 须 `--need_atom_confidence true`）；**跨引擎绝对值不可比，门线按引擎各自标定**；补种子仍只看
 ipTM 轴。没定门线时可先开只报告模式（`geometry.ipsae.report`）看分布再定线——跑与定线解耦；结构级硬门用
 `geometry.criteria.min_ipsae`。带样本编号的记录只认自己的 full_data，不拿同目录别的样本的 PAE 顶替。
+**门线按「引擎 × 体系」分别标定**（`gates.s05.ipsae.<engine_key>.<assembly>`）：同一引擎的二元 / 三元复合物、不同引擎
+之间 PAE 分布都不同，一条线只对标定时的那个组合生效；`schedule` 的近门 / 晋级只接受 ipTM 轴的门，ipSAE 永远不驱动补种子。
 ④ **引擎跨运行不可复现**：同一序列+受体+MSA+seed 在不同 job 读数不同，量级与单 seed 噪声同阶；
 `calibrate` 会输出 `between_run_sd_median`，小于它的差异不得当作信号，也不作为反复重跑相同作业的理由。
 ⑤ **少种子初筛是算力调度选择，不是效率证明**：1 seed 与 5 seeds 的差异不能由一个案例外推。

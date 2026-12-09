@@ -306,8 +306,25 @@
             "discard": {"type": ["number", "null"]},
             "review": {"type": ["number", "null"]},
             "ipsae_discard": {"type": ["number", "null"],
-                              "description": "ipSAE 轴弃置线（可选第二轴，0–1）。给了任一条即启用：label 取 ipTM / ipSAE 两轴中较差的标签。须按引擎各自标定（跨引擎 PAE 不可比）；需要引擎输出 full_data PAE"},
+                              "description": "ipSAE 轴弃置线（可选第二轴，0–1）——不分引擎 / 体系的简写，只适合单引擎单体系场景；给了任一条即启用：label 取 ipTM / ipSAE 两轴中较差的标签。须按引擎各自标定（跨引擎 PAE 不可比）；需要引擎输出 full_data PAE"},
             "ipsae_review": {"type": ["number", "null"], "description": "ipSAE 轴复核线（可选第二轴，0–1）"},
+            "ipsae": {
+              "type": "object",
+              "description": "ipSAE 第二轴线，按「引擎 × 体系」分别标定：键 = engine_key → 体系名 → 线。同一引擎的二元 / 三元复合物、不同引擎之间 PAE 分布都不同，绝对值不可比。对某个 (引擎, 体系) 给了任一条即对该组合启用第二轴；优先级高于 ipsae_discard / ipsae_review 简写",
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "discard": {"type": ["number", "null"]},
+                    "review": {"type": ["number", "null"]},
+                    "source": {"type": "string", "enum": ["s00", "manual"], "default": "manual"},
+                    "note": {"type": "string"}
+                  }
+                }
+              }
+            },
             "source": {"type": "string", "enum": ["s00", "manual", "unset"], "default": "unset"},
             "note": {"type": "string"}
           }

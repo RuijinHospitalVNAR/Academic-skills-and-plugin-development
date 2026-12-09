@@ -99,6 +99,8 @@ engines:
       layout: mol1
       metric_keys: {pae: token_pair_pae}
     note: 2026-11-05 起主引擎；Apache-2.0 可商用；本体系实测 ~45s/seed（不比 AF3 快）
+      ⚠️ Mol-1 默认不落盘 full_data PAE → ipSAE 不可算；需要 ipSAE 时运行须加 `--need_atom_confidence true`
+      （+39% 耗时）。历史批次（背景 4 层 + 对照）全部没有 PAE，见 gates.s05.ipsae 的说明。
   orthogonal:
     name: OpenDDE
     dialect: opendde
@@ -106,7 +108,8 @@ engines:
     version: 1
     msa_mode: unpaired
     results: {layout: opendde, metric_keys: {pae: token_pair_pae}}
-    note: S1 正交 + S3 三元正交复核；免模板
+    note: S1 正交 + S3 三元正交复核；免模板。默认落盘 full_data（token_pair_pae）→ ipSAE 可算，
+      二元结果的 label 第二轴线见 gates.s05.ipsae.orthogonal.binary
   fuse:
     name: AlphaFold3
     dialect: alphafold3
@@ -212,7 +215,33 @@ calibration:
     旧口径（已发布）数值：0.499 / 0.680 / 0.440 / 0.722；差异 ≤0.003，远小于 5-seed 中位 SE ≈0.032。
 
 gates:
-  s05: {discard: 0.501, review: 0.682, source: s00}
+  s05:
+    discard: 0.501
+    review: 0.682
+    source: s00
+    # ipSAE 第二轴（v0.9.13）：label 取 ipTM 轴与 ipSAE 轴中较差的标签；门线按「引擎 × 体系」分别标定，
+    # 没给线的组合 = 该组合不启用（只报告）。调度（近门 / 晋级补种子）只看 ipTM 轴，ipSAE 不驱动补种子。
+    ipsae:
+      orthogonal:
+        binary:
+          discard: 0.150
+          review: 0.453
+          source: manual
+          note: >
+            2026-12-10 派生（官方 ipsae.py，PAE cutoff 10 / 距离 cutoff 10，口径 max = 双向取大）。
+            规则与 S0.0 的 ipTM 线相同：弃置线 = 背景 P50–P60 中点，复核线 = 背景 P75–P85 中点，统计单位 = 设计
+            （同设计各 seed 取中位）。背景 = 本靶点全部带 PAE 的 OD 二元设计结果：RFD4 复核池（rfd4_s05，46 设计）
+            + S1 正交 100s 池（mc4r_100s_c*，18 候选 × 100 seeds），合并 n=64：P50 0.113 / P60 0.186 / P75 0.386 /
+            P85 0.519。只用 RFD4 池时为 0.236 / 0.481（S1 池 15/18 贴零、分布退化，不能单独当背景）。
+            分离度：阳性 pN162 0.544（OD 二元 5 seeds）− 背景中位 = 0.431 ≥ 0.10 且 ≥ 背景 P80（0.459）；
+            三个阴性全部低于弃置线（ALCAM 0.039 / CD3E 0.030 / Nb35 0.017）。
+            按此线的池内分布：RFD4 池 弃置 43.5% / 复核 32.6% / PASS 23.9%；S1 池 83.3% / 5.6% / 11.1%
+            （PASS = c0062 0.658、c0077 0.518）。设计级 Spearman(ipTM, ipSAE) = 0.977：两轴大体同向，
+            第二轴的增量在 ipTM 过复核线而界面置信度不足的少数候选（如 RFD4 c10 / c14 / c38：ipTM 0.69–0.70、ipSAE 0.38–0.45）。
+            ⚠️ 只适用于 OpenDDE 二元结果；Mol-1 与三元复合物的 PAE 分布不同，不得套用。改线须人工更新本文件。
+      # primary（Mol-1）：历史批次（背景 4 层 6100 份 summary + 15 份对照）全部没有 full_data PAE → 未标定、不启用。
+      #   补跑步骤见 README「在 Mol-1 上启用 ipSAE」；定线后写 primary.binary。
+      # orthogonal.ternary：只报告不判门——pN162 对照插入正构口袋（与设计的口沿表位不同），且无同型阴性的三元 PAE 数据。
   s1: {pool_floor: 0.441, axis2_highconf: 0.725, axis2_frac_min: 0.5, source: s00,
        note: 轴二 = 主导簇内 ipTM ≥ 轴二门的单元占比 ≥ 0.5 判高置信（0.5 为结构参考，待校准）}
   s3:
@@ -247,6 +276,18 @@ geometry:
       binder_rmsd_vs_ref 与 contact_recall 只对**同序列对照**有意义（预测 pN162 vs 实验 pN162），
       因此 applies_to=[control]；设计候选的姿态判据用口袋距离，不与异骨架参照比 RMSD。
   aggregation: {stat: median, min_pass_frac: 0.5}
+  ipsae:
+    report: true         # 只计算并报告（label 的 median_ipsae 列、geometry 明细列）；判门只走 gates.s05.ipsae 的线
+    variant: max         # 官方主表 max 行（双向取大），与二元门线的标定口径一致
+    note: >
+      **ipSAE 在本场景的位置（v0.9.13）**：
+      ① S0.5 复核 / S1 正交的 OpenDDE **二元**结果 → `label` 第二轴（ipTM + ipSAE，任一轴越线即降级），
+      门线见 gates.s05.ipsae.orthogonal.binary（0.150 / 0.453）；`geometry` 的 min_ipsae 仍为 null（结构级判据待标定）。
+      ② Mol-1（primary）：历史批次全部没有 full_data PAE → 现在只能留空；要启用须以
+      `--need_atom_confidence true` 重跑对照（3 × 5 seeds）+ 一个背景层，再按同一规则定线（见 README）。
+      ③ S3 **三元**（OD 或 Mol-1）：只报告不判门——pN162 对照的表位（正构口袋深部）与设计口沿表位不同，
+      且没有同型（VNAR）阴性对照的三元 PAE 数据；三元里链更多，PAE 分布与二元不可互套。
+      ⚠️ 跨引擎绝对值不可比：同一个 pN162 在 OD 二元 0.544、Mol-1 不可算；换引擎必须重标。
   notes: >
     判据依据（2026-12-07 用通用核心在真实 OD 三元输出上实测：**5 seeds × 5 samples，有效 seed n=5**；
     sample 是伪重复，25 只作逐样本诊断，不当作 25 个独立观测。后续 OD 运行一律按 s×1，见 protocols）：

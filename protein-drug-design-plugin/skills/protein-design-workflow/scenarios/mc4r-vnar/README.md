@@ -14,6 +14,15 @@ S0 生成（boltzgen / AnewOmni / RFD4 beam search）
   → S2 sanity → S3 三元（binder + 受体 + Gα/Gβ/Gγ）→ S4 能量与交接
 ```
 
+**ipSAE 第二轴在本场景的位置（v0.9.13）**：ipTM 之外的第二条分诊轴，取两轴中较差的标签（任一轴越线即降级）。
+门线按「引擎 × 体系」分别标定（`gates.s05.ipsae`），因为没有 PAE 的组合无法计算：
+
+| 阶段 | 引擎 × 体系 | 现状 |
+|---|---|---|
+| S0.5 复核 / S1 正交 | OpenDDE × 二元 | **已启用**：OD 默认落盘 full_data；门线 0.150 / 0.453（2026-12-10 派生，见下） |
+| S0.5 triage / S1 主读 | Mol-1 × 二元 | 只报告：历史批次全部没有 full_data PAE；补跑对照后可定线（步骤见 §2b） |
+| S3 三元 | OD / Mol-1 × 三元 | 只报告：pN162 对照表位不同、无同型阴性，暂不设门 |
+
 ## 2. 怎么用（命令）
 
 ```bash
@@ -58,6 +67,25 @@ python3 $CORE/pdd.py label --scenario $S --thresholds <面板目录>/s00_thresho
 # 已排期无结果 / 读数非有限的候选标为 INCOMPLETE；整批无结果 rc=1 且旧 CSV 被表头覆盖
 # ⚠️ 全部命中缓存时 schedule 会写出空 requests.jsonl：显式传空清单只报「无计划作业」，不要误当成按作业名扫描
 # ⚠️ 多个 --results glob 重叠时同一文件只计一次；不同文件的独立重复测量照常保留
+# ipSAE：上面这条 Mol-1 命令不启用第二轴（Mol-1 历史结果没有 PAE、gates.s05.ipsae 里也没有 primary 的线）
+#    → labels.csv 的 median_ipsae 留空、标签与以前完全一致；换了带 PAE 的新结果才会自动填上
+
+# 3b) ipSAE 第二轴：OpenDDE 二元结果（--engine orthogonal 时自动启用 gates.s05.ipsae.orthogonal.binary 的线）
+python3 $CORE/pdd.py label --scenario $S --engine orthogonal --protocol s1 --thresholds <OD 的阈值表> \
+       --results '<OD 二元结果 glob>' --csv labels_od.csv
+# 输出多出 median_ipsae / s05_iptm / ipsae / n_ipsae_seeds / ipsae_missing_seeds；s05 = ipTM 轴与 ipSAE 轴中较差者
+# 启用后没有任何可算读数的 OD 结果判 INCOMPLETE（不静默放行）；部分 seed 缺读数 → 用其余 seed 判并在 reason 注明
+# ⚠️ 阈值表要属于 OD：Mol-1 的表会被 check_thresholds 按表的 engine_key 拒绝（跨引擎门值不可比）
+# 2026-12-10 真实 S1 OD 100s 结果（18 候选 × 100 seeds）在本线下的分布：PASS 2（c0062 0.658、c0077 0.518）/ REVIEW 1（c0027）/ DROP 15
+#
+# 在 Mol-1 上启用 ipSAE（目前未做，需要 GPU 补跑）：
+#   ① 对照重跑：python3 $CORE/pdd.py build-controls --scenario $S --out <面板目录> --engine primary --protocol s05
+#      → 跑引擎时必须加 --need_atom_confidence true（+39% 耗时），否则仍没有 full_data PAE
+#   ② 再跑一个背景层（任一 calibration.background.strata 的 inputs_glob，同样带该开关）
+#   ③ 只报告读数：python3 $CORE/pdd.py label --scenario $S --engine primary --protocol s05 \
+#         --thresholds <面板目录>/s00_thresholds_MC4R_mol1.json --results '<对照 glob>' '<背景 glob>' --csv ipsae_panel.csv
+#   ④ 按 S0.0 同一规则定线（弃置 = 设计级 ipSAE 的 P50–P60 中点，复核 = P75–P85 中点；核对阳性 ≥ 背景 P80、阴性 < 弃置线）
+#   ⑤ 写入 scenario.yaml 的 gates.s05.ipsae.primary.binary（source=manual，注明日期与分位），之后 Mol-1 打标自动启用第二轴
 
 # 4) 候选池（RFD4 生成结果 → 谱系去重 → Mol-1/OD 输入）
 python3 $CORE/pdd.py pool --scenario $S --gen-dir <生成 out_dir> --out <池目录> --protocol s1
@@ -104,8 +132,11 @@ calibration:
 gates:
   s05: {discard: 0.501, review: 0.682, source: s00}
   s1:  {pool_floor: 0.441, axis2_highconf: 0.725, axis2_frac_min: 0.5, source: s00}
+  # ipSAE 第二轴：按「引擎 × 体系」分别标定；没写的组合不启用（只报告）
+  s05.ipsae.orthogonal.binary: {discard: 0.150, review: 0.453, source: manual}   # OD 二元；Mol-1 与三元未设线
 geometry:
   criteria: {max_pocket_min_dist: 15.0, max_binder_rmsd_vs_ref: 4.0, min_contact_recall: 0.5, interpenetration_cutoff: null}
+  ipsae: {report: true, variant: max}   # 每样本 ipSAE 只报告（min_ipsae 未标定；三元不判门）
   reference: {structure: <WORKSPACE_ROOT>/.../REF_8QJ2_experiment.pdb, target_chain: A, binder_chain: D, applies_to: [control]}
 generation:
   routes: [boltzgen, anewomni, rfd4-beam(config=vnar_beam_final.yaml, playbook=playbook.md)]
@@ -120,6 +151,7 @@ refinement: {enabled: true, position: after_s05, partial_t: [0.1, 0.2], children
 | 环节 | 状态 | 依据 / 缺口 |
 |---|---|---|
 | 二元（binder + 受体）校准 | **已完成** | S0.0：3 对照 + 背景 n=672 → 阈值表已写回 `gates.s05/s1`（source=s00）；分离度 +0.429 通过 |
+| ipSAE 第二轴（OpenDDE × 二元） | **已启用**（Mol-1 / 三元只报告） | 2026-12-10：OD 二元背景 n=64 设计 → 弃置 0.150 / 复核 0.453；阳性 0.544、三个阴性 ≤ 0.039；S1 OD 100s 实测 PASS 2 / REVIEW 1 / DROP 15 |
 | 三元（+ Gs）几何诊断 | **已做，判不过** | OD 真 pN162，5 seeds × 5 samples（有效 seed n=5）：受体叠合 RMSD 1.32 Å（受体可信），binder CA RMSD 中位 9.56 Å、链间最小重原子距中位 1.50 Å → 取向错误 + 碰撞；接触复现 25/32（recall 0.78）**通过**，不是判据 |
 | S3 pair 门 | **待校准** | Mol-1 标度的三元对照面板未重建，`gates.s3.pair_gate` 为空；历史 AF3 标度只作参考 |
 | 功能读数验证 | **待实验** | 计算只给组装难易度排序，不是激动检测器；激动/拮抗结论须由 Gs 偶联实验读数支持 |
@@ -130,6 +162,7 @@ refinement: {enabled: true, position: after_s05, partial_t: [0.1, 0.2], children
 | 旧口径阈值（keep_first/stratum） | 0.499 / 0.680 / 0.440 / 0.722；n=687 | 官方脚本重跑，与核心逐值对拍 |
 | 对照 | 阳性 pN162 0.8967；阴性 CD3E 0.2085、ALCAM 0.1337；分离度 +0.429 通过 | Mol-1 5 seeds |
 | 轴二门 | 背景项 0.725；阳性项 0.797 **不可用**（阳性是 VHH 且结合模式不同 → 不同型） | §7.6 同型铁律 |
+| ipSAE 第二轴（OD 二元，口径 max） | 弃置 0.150 / 复核 0.453：背景 P50 0.113 / P60 0.186 / P75 0.386 / P85 0.519（n=64 设计 = RFD4 复核池 46 + S1 100s 池 18，设计级取 seed 中位）；只用 RFD4 池为 0.236 / 0.481 | 官方 ipsae.py；对照 pN162 0.544、ALCAM 0.039、CD3E 0.030、Nb35 0.017（各 5 seeds）；设计级 Spearman(ipTM, ipSAE)=0.977 |
 | 引擎跨运行不可复现 | 同一序列+受体+MSA+seed 在不同 job 读数不同（例：seed 87231 → 0.3733 / 0.3940 / 0.3689）；运行间 SD 中位 0.0121 | 6e 与 step30_arms 对拍 |
 | OD 三元真 pN162（5 seeds × 5 samples，有效 seed n=5） | 受体叠合 RMSD 1.32 Å；**binder CA RMSD 中位 9.56 Å（6.8–10.9）**；接触复现 25/32（recall 0.78，指 32 个实验接触残基中复现 25 个，与样本数无关）；链间最小重原子距中位 1.50 Å（0.71–2.03） | 核心 `geometry` |
 

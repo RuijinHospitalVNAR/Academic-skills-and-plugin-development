@@ -186,11 +186,16 @@ def cmd_label(a) -> int:
           f"{'' if thr.get('accepted') else '；仅作探索性打标' if a.allow_unaccepted else ''}）")
     print(f"门值: 弃置 <{t['s05_discard']['value']}，复核 [{t['s05_discard']['value']}, {t['s05_review']['value']})，"
           f"PASS ≥{t['s05_review']['value']}")
-    i_d, i_r = labeling.ipsae_lines(scn, thr)
-    if i_d is not None or i_r is not None:
-        print(f"ipSAE 第二轴（官方 ipsae.py，口径 {scn.get('geometry', 'ipsae', 'variant', default='max')}）: "
-              f"弃置 <{i_d if i_d is not None else '未设'}，复核 [{i_d if i_d is not None else '未设'}, "
-              f"{i_r if i_r is not None else '未设'})；任一轴越线即降级，两轴判定见 s05_iptm / ipsae 列")
+    ip_asms = sorted(set(list(scn.assemblies()) + [scn.protocol(protocol).get("assembly", "binary")]))
+    ip_lines = {asm: labeling.ipsae_lines(scn, thr, engine_key=a.engine, assembly=asm) for asm in ip_asms}
+    ip_lines = {asm: lr for asm, lr in ip_lines.items() if lr[0] is not None or lr[1] is not None}
+    if ip_lines:
+        parts = [f"{asm}: 弃置 <{d if d is not None else '未设'}，复核 [{d if d is not None else '未设'}, "
+                 f"{r if r is not None else '未设'})" for asm, (d, r) in ip_lines.items()]
+        print(f"ipSAE 第二轴（官方 ipsae.py，口径 {scn.get('geometry', 'ipsae', 'variant', default='max')}；"
+              f"引擎 {a.engine}）: " + " | ".join(parts) + "；任一轴越线即降级，两轴判定见 s05_iptm / ipsae 列")
+    elif scn.get("geometry", "ipsae", "report"):
+        print(f"ipSAE 只报告模式（引擎 {a.engine} 未设 ipSAE 门线）：median_ipsae 列仅供参考，不改变标签")
     unit = "候选×输入版本（按 --requests 归并首轮+补跑）" if a.requests else "作业名（未给 --requests 的兼容口径）"
     print(f"{s['n']} 个{unit}: DROP {s['DROP']} / REVIEW {s['REVIEW']} / PASS {s['PASS']} / "
           f"PENDING {s['PENDING']} / INCOMPLETE {s['INCOMPLETE']}")

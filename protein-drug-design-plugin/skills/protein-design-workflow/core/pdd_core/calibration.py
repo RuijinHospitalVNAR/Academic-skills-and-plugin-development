@@ -29,6 +29,20 @@ GATE_KEYS = {
     # ipSAE 轴（可选）：分位规则不派生它——由 WT / 对照基线按引擎各自标定后人工写进场景 gates（source=manual）
     "s05_ipsae_discard": ("s05", "ipsae_discard"), "s05_ipsae_review": ("s05", "ipsae_review"),
 }
+# 调度（近门 / 晋级补种子）只看 ipTM 轴的键：ipSAE 是打标侧的第二轴，门线口径不同，不得拿去比 ipTM 中位数
+SCHEDULING_GATE_KEYS = ("s05_discard", "s05_review", "s1_pool_floor", "s1_axis2_highconf")
+IPSAE_KEYS = ("s05_ipsae_discard", "s05_ipsae_review")
+
+
+def scenario_ipsae_values(scn: Any) -> set:
+    """场景 gates 里出现过的全部 ipSAE 线（不分引擎的简写 + 按「引擎 × 体系」的嵌套形式）。"""
+    gate = scn.get("gates", "s05") or {}
+    vals = {gate.get("ipsae_discard"), gate.get("ipsae_review")}
+    for per_asm in (gate.get("ipsae") or {}).values():
+        for node in (per_asm or {}).values():
+            if isinstance(node, dict):
+                vals |= {node.get("discard"), node.get("review")}
+    return {float(v) for v in vals if isinstance(v, (int, float)) and not isinstance(v, bool)}
 
 DEFAULT_RULES: Dict[str, Any] = {
     "s05_discard": {"quantiles": [50, 60]},
@@ -343,6 +357,8 @@ def threshold_status(scn: Scenario, protocol: str, engine_keys: List[str],
     if thresholds.get("accepted") is not True:
         mismatch = []
         for key, v in values.items():
+            if key in IPSAE_KEYS and v in scenario_ipsae_values(scn):
+                continue  # ipSAE 线可写成「引擎 × 体系」的嵌套形式：与场景里任一条一致即视为与正式门一致
             stage, field = GATE_KEYS[key]
             gate = (scn.get("gates", stage) or {})
             gate_v = gate.get(field)
@@ -369,9 +385,14 @@ def check_thresholds(scn: Scenario, protocol: str, engine_keys: List[str],
 
 
 def scenario_thresholds(scn: Scenario, protocol: str, engine_keys: List[str]) -> Optional[Dict[str, Any]]:
-    """从场景 gates 组装一份「已接受的正式门」阈值表；门值全空则返回 None。"""
+    """从场景 gates 组装一份「已接受的正式门」阈值表；门值全空则返回 None。
+
+    只带**调度用**的 ipTM 轴门（SCHEDULING_GATE_KEYS）——ipSAE 是打标侧的第二轴，由 `labeling.ipsae_lines`
+    按引擎 × 体系解析，不进调度表。
+    """
     values: Dict[str, Any] = {}
-    for key, (stage, field) in GATE_KEYS.items():
+    for key in SCHEDULING_GATE_KEYS:
+        stage, field = GATE_KEYS[key]
         gate = scn.get("gates", stage) or {}
         if gate.get("source") in ("s00", "manual") and gate.get(field) is not None:
             values[key] = {"value": gate[field], "rule": f"scenario gates.{stage}.{field}（source={gate['source']}）"}
