@@ -186,6 +186,11 @@ def cmd_label(a) -> int:
           f"{'' if thr.get('accepted') else '；仅作探索性打标' if a.allow_unaccepted else ''}）")
     print(f"门值: 弃置 <{t['s05_discard']['value']}，复核 [{t['s05_discard']['value']}, {t['s05_review']['value']})，"
           f"PASS ≥{t['s05_review']['value']}")
+    i_d, i_r = labeling.ipsae_lines(scn, thr)
+    if i_d is not None or i_r is not None:
+        print(f"ipSAE 第二轴（官方 ipsae.py，口径 {scn.get('geometry', 'ipsae', 'variant', default='max')}）: "
+              f"弃置 <{i_d if i_d is not None else '未设'}，复核 [{i_d if i_d is not None else '未设'}, "
+              f"{i_r if i_r is not None else '未设'})；任一轴越线即降级，两轴判定见 s05_iptm / ipsae 列")
     unit = "候选×输入版本（按 --requests 归并首轮+补跑）" if a.requests else "作业名（未给 --requests 的兼容口径）"
     print(f"{s['n']} 个{unit}: DROP {s['DROP']} / REVIEW {s['REVIEW']} / PASS {s['PASS']} / "
           f"PENDING {s['PENDING']} / INCOMPLETE {s['INCOMPLETE']}")
@@ -212,6 +217,12 @@ def cmd_label(a) -> int:
         print(f"⚠️ {len(s['unregistered_jobs'])} 个候选的结果范围里有同名同 seed 但**未登记**的历史复用文件"
               f"（已忽略）：历史复用只认 evaluation.jsonl 登记过的 result_path；已登记文件缺失按缺结果处理。: "
               f"{s['unregistered_jobs'][:8]}")
+    if s.get("ipsae_downgraded"):
+        print(f"⚠️ {len(s['ipsae_downgraded'])} 个候选被 ipSAE 轴降级（ipTM 轴本来更好；任一轴越线即降级）: "
+              f"{s['ipsae_downgraded'][:8]}")
+    if s.get("ipsae_missing_jobs"):
+        print(f"⚠️ {len(s['ipsae_missing_jobs'])} 个候选有 seed 缺 ipSAE 读数（引擎未输出 full_data PAE，"
+              f"或官方 ipsae.py 计算失败；原因见 ipsae_missing_seeds 列）: {s['ipsae_missing_jobs'][:8]}")
     if s["pending_jobs"] or s["incomplete_jobs"]:
         print("  （PENDING / INCOMPLETE 的候选 s1_in_pool 与 s1_axis2_highconf 均为空，不会被当作晋级信号）")
     if a.csv:
@@ -268,7 +279,7 @@ def cmd_geometry(a) -> int:
         fp = (r.get("base_fingerprint") or "")[:8] or "-"
         print(f"  {r['candidate']:<24} fp={fp} [{r.get('role')}] seeds={r.get('n_seeds')}/{r.get('n_expected_seeds') or '-'} "
               f"n={r['n']:<3} err={r.get('n_err', 0)} miss={r.get('n_missing_results', 0)} "
-              f"pair={r.get('pair_binder_target')} contacts={r.get('n_contacts_binder')} "
+              f"pair={r.get('pair_binder_target')} ipsae={r.get('ipsae')} contacts={r.get('n_contacts_binder')} "
               f"jaccard={r.get('epitope_jaccard')} rmsd_ref={r.get('binder_rmsd_vs_ref')} "
               f"pass_frac={r.get('geometry_pass_frac')} status={r.get('geometry_status')} "
               f"{r.get('fails', '')} {r.get('missing', '')}")

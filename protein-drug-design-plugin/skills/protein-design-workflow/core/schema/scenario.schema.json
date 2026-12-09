@@ -305,6 +305,9 @@
           "properties": {
             "discard": {"type": ["number", "null"]},
             "review": {"type": ["number", "null"]},
+            "ipsae_discard": {"type": ["number", "null"],
+                              "description": "ipSAE 轴弃置线（可选第二轴，0–1）。给了任一条即启用：label 取 ipTM / ipSAE 两轴中较差的标签。须按引擎各自标定（跨引擎 PAE 不可比）；需要引擎输出 full_data PAE"},
+            "ipsae_review": {"type": ["number", "null"], "description": "ipSAE 轴复核线（可选第二轴，0–1）"},
             "source": {"type": "string", "enum": ["s00", "manual", "unset"], "default": "unset"},
             "note": {"type": "string"}
           }
@@ -360,7 +363,21 @@
             "max_binder_rmsd_vs_ref": {"type": ["number", "null"], "description": "受体叠合后 binder CA RMSD 上限"},
             "min_contact_recall": {"type": ["number", "null"], "description": "实验接触复现率下限（|预测∩参照| / |参照|）；需 geometry.reference"},
             "interpenetration_cutoff": {"type": ["number", "null"], "default": 2.2,
-                                        "description": "链间最小重原子距 < 此值 = 物理不可能穿插；null = 只报告不判门"}
+                                        "description": "链间最小重原子距 < 此值 = 物理不可能穿插；null = 只报告不判门"},
+            "min_ipsae": {"type": ["number", "null"],
+                          "description": "接口置信度 ipSAE 下限（官方 ipsae.py，PAE / 距离 cutoff 均为 10，口径见 geometry.ipsae.variant）；null = 不判门。需要引擎输出 full_data PAE，缺失 → INCOMPLETE"}
+          }
+        },
+        "ipsae": {
+          "type": "object",
+          "description": "ipSAE 口径与报告开关（label 的 S0.5 第二轴与 geometry 判据共用）。",
+          "additionalProperties": false,
+          "properties": {
+            "report": {"type": "boolean", "default": false,
+                       "description": "true = 只要引擎输出了 full_data 就计算并报告 ipSAE（label 的 median_ipsae 列、geometry 明细列）；不判门，缺 full_data 的样本留空、不影响判定。每份含 PAE 的结果多耗约 0.2–0.3 s"},
+            "variant": {"type": "string", "enum": ["max", "asym"], "default": "max",
+                        "description": "判读口径：max = 双向取大；asym = binder→target 方向。两个方向与 d0chn 变体都保留在明细列"},
+            "note": {"type": "string"}
           }
         },
         "reference": {
@@ -551,6 +568,8 @@
             "path_regex": {"type": "string", "description": "layout=custom 时必填：含 job/seed/sample 命名组"},
             "summary_glob": {"type": "string", "default": "*summary_confidence*.json"},
             "structure_glob": {"type": "string", "default": "*.cif"},
+            "full_data_glob": {"type": "string",
+                               "description": "含 PAE 的 full_data JSON 文件名 glob（相对 summary 所在目录，支持 {sample} 占位）。缺省由 summary 文件名推得（summary_confidence → full_data）"},
             "metric_keys": {
               "type": "object",
               "description": "读数键名适配（如 mol/OD 用 token_pair_pae，AF3 用 pae）",

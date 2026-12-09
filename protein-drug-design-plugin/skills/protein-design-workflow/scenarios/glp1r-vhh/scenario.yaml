@@ -108,7 +108,7 @@ engines:
     version: 1
     msa_mode: unpaired
     msa_delivery: inline
-    results: {layout: af3}
+    results: {layout: af3, full_data_glob: "*_confidences.json"}
     note: >
       AF3 v1 输入：核心把 A3M **正文**写入 `protein.unpairedMsa`（v1 解析器把该字段当正文读，
       写成文件路径会被当成一条乱序序列）；`pairedMsa` 保持 ""。v2 路径模式是备用入口：把
@@ -272,6 +272,18 @@ geometry:
     min_contact_recall: null
     interpenetration_cutoff: null
   aggregation: {stat: median, min_pass_frac: 0.5}
+  ipsae:
+    report: true         # 只计算并报告（label 的 median_ipsae 列）；不设门线，不改变任何标签 / 晋级 / 淘汰
+    variant: asym        # C6 的 AF3 口径：官方主表 "A B asym" 行（binder→受体方向）
+    note: >
+      **ipSAE 只报告、未设门（v0.9.12）**。计算用核心内置的官方 ipsae.py（Dunbrack Lab，MIT 许可；
+      PAE cutoff 10 / 距离 cutoff 10），需要引擎输出 full_data PAE。AF3 复核结果用实验室布局
+      `<name>_confidences.json`，已由 engines.orthogonal.results.full_data_glob 定位；Mol-1 主力库多数批次
+      当时没开 `--need_atom_confidence true`、没有 full_data → 这些结果 median_ipsae 留空、不影响判定。
+      ⚠️ **绝对值跨引擎不可比**：同一个 WT（59-2）在 ESMFold2 基准 0.608、AF3 基准 0.526——门线必须按引擎各自标定。
+      既有先例：C5 用 ipSAE > 0.1 剔除解体型（binder 飘离、ipSAE≈0）；C1 的 ipSAE 门曾因本库 full_data 缺失被撤。
+      要启用 S0.5 第二轴：先确认本批结果都带 PAE，再在 gates.s05 填 ipsae_discard / ipsae_review（source=manual）——
+      任一轴越线即降级，缺 PAE 的候选会被判 INCOMPLETE（不静默放行）。
   notes: >
     本场景几何门**尚未标定**：仅启用口袋漂离判据（15 Å）。
     可用锚点：`pred/1-inputs/ref_6x18.pdb`（GLP-1 + GLP1R）与 `ref_5e94.pdb`（Fab + GLP1R）

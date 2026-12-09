@@ -2,7 +2,7 @@
 
 [English](README_EN.md) | 简体中文
 
-蛋白质药物设计**全链路**技能插件（v0.9.11，**48 项技能**）：
+蛋白质药物设计**全链路**技能插件（v0.9.12，**48 项技能**）：
 
 - **计算主线**（5 项自研技能，实证固化）：**序列/结构鉴定 → AI 结构预测与批量分析 → 分子动力学验证 → 结合能与机制深化 → 亲和力成熟**
 - **管理与元技能**（5 项）：skill-manager、periodic-review、project-viz、cognitive-profile、research-dream
@@ -77,6 +77,10 @@ FASTA ──[seq-struct-analysis]──> 家族归属+结构锚点
 
 11 个阶段的完整契约见 [workflow.yaml](workflow.yaml)。
 
+**架构与流程图**：分层架构、技能全景（思维导图）、通用 S0–S4 数据流、筛选与判定逻辑、三个案例的设计流程图见
+[docs/design-flow-viz.md](docs/design-flow-viz.md)（Mermaid 源，`docs/viz/` 下有 PNG / SVG）；由 workflow.yaml
+自动生成的管线图见 [docs/pipeline-viz.md](docs/pipeline-viz.md)。
+
 ## 安装使用（多 IDE / 桌面 agent 适配）
 
 **零命令安装**：把 [agent-install.md](agent-install.md) 里的提示词整段复制给你的 AI 助手，它会自动完成克隆、检测、安装与验证（中英文提示词均备）。
@@ -134,6 +138,7 @@ FASTA ──[seq-struct-analysis]──> 家族归属+结构锚点
 | ANARCII | 抗体编号（transformer，原生 VNAR 模型） | github.com/oxpig/ANARCII (BSD-3) |
 | MMseqs2 / HMMER / Foldseek / MEME Suite | 序列/结构检索与 motif | 各官方发行渠道 |
 | nature-skills | 收编 20 项 | github.com/Yuan1z0825/nature-skills (Apache-2.0) |
+| ipSAE（Dunbrack Lab `ipsae.py`） | 接口置信度：S0.5 可选第二轴 + 几何判据；`core/vendor/ipsae.py` 为官方脚本**原样副本**（文件头许可声明保留） | github.com/DunbrackLab/ipSAE (MIT) |
 
 ## 扩展指南
 
@@ -143,6 +148,7 @@ FASTA ──[seq-struct-analysis]──> 家族归属+结构锚点
 
 ## 版本
 
+- **v0.9.12**（2026-12-09）：**新增接口置信度 ipSAE（可选的 S0.5 第二轴）**——① 核心内置官方 `ipsae.py`（Dunbrack Lab，MIT 许可，与上游逐字节一致）并在进程内**原样执行**（`vendor/ipsae.py` + `pdd_core/ipsae.py`），**不重写公式**；只做键名适配（Mol-1 / OpenDDE `token_pair_pae`、AF3 `pae`）、临时目录执行与主表解析，口径固定 PAE 10 / 距离 10。② **任一轴越线即降级**：`gates.s05.ipsae_discard` / `ipsae_review` 给了即启用，`label` 取 ipTM 轴与 ipSAE 轴中较差的标签，新列 `median_ipsae` / `s05_iptm` / `ipsae` / `n_ipsae_seeds` / `ipsae_missing_seeds` 保留各轴判定与缺读数明细；**缺 PAE 不静默放行**——第二轴启用后一份读数都没有 → INCOMPLETE，部分 seed 缺读数 → 用其余 seed 判并注明。③ `geometry.criteria.min_ipsae` 作结构级判据（缺 PAE → INCOMPLETE）；`geometry.ipsae.report` 只报告模式不改变任何标签；口径 `variant` 可选 max（双向取大）/ asym（binder→target）。④ PAE 文件定位不猜：带样本编号的记录只认自己的 full_data，**不拿同目录别的样本的 PAE 顶替**（对拍时抓到的隐患）；实验室 AF3 布局用 `results.full_data_glob` 指定。⑤ 两个案例默认**只开报告、不设门线**（不改任何生产门值）；门线须按引擎各自标定——跨引擎绝对值不可比，`calibrate` 不派生 ipSAE 线。⑥ 对拍：合成数据与官方 CLI 子进程、常数 PAE 闭式解逐值一致；两个真实项目的既有官方产物（Mol-1 20 seeds 基线、AF3 630 个样本）逐值一致、偏差 0。自检新增 [9]（共 11 组）。
 - **v0.9.11**（2026-12-09）：六次复查修复——① **同名多 seed 的历史作业可以评估**：经 `cache --inputs-glob` 登记的历史作业（如一份输入 JSON 的 `modelSeeds` 含 100 个 seed）一个作业名下有多个 seed、指纹逐 seed 不同，旧版清单按作业名索引、把这种合法情形判成「同一作业对应多个指纹」并拒绝整份清单。现在 `label` / `geometry` 的清单索引是**引擎 / 协议 / 作业名 / seed 四元组**，按 seed 逐条认领；只有同一四元组对应不同输入指纹才拒绝。② **历史复用只认登记过的文件**：复用作业的结果只从 `evaluation.jsonl` 复用行的 `result_path` 读取；`--results` / `--root` 范围里出现同名同 seed 但未登记的文件（别的目录里多扫到一份）不再混入——此前会把 0.80/PASS 稀释成 0.475/REVIEW，删掉已登记文件后还会被未登记文件顶替、仍显示 5/5。现在未登记文件计入新列 `n_unregistered` 并忽略；已登记文件缺失沿用缺跑判定（PENDING + `missing_seeds`）。`geometry` 的已覆盖集合同步改为 (作业, seed) 粒度，多 seed 作业缺的 seed 会合成缺结果记录。③ **CIF 完整编号匹配**：结构匹配从「文件名含 sample_N」改为提取整个编号转整数比较——sample 1 缺 CIF、目录里有 sample 10 的 CIF 时不再把 10 配给 1（主要影响历史 `--all-samples` 诊断；三处真实布局复核不受影响）；summary 不带编号而目录里只有带编号 CIF 时不猜。自检新增 [6d]。
 - **v0.9.10**（2026-12-09）：**协议固定 s×1 硬约束**——① schema 把 `protocols.*.samples` 约束为 `maximum=1`：sample 是伪重复（同 seed 共享 featurization，仅重掷扩散噪声；ICC 实证见 SKILL.md §7），`samples > 1` 直接校验失败，历史 5×5 那类批次不会再产生；此前 schema 只要求 `minimum: 1`，没有拦住。② 核心读取固定取 sample 0（引擎按 `ranking_score` 降序落盘，sample 0 即该 seed 最优样本，真实 OD 三元 5/5 个 seed 验证一致）；`geometry --all-samples` 明确为「同 seed 内姿态一致性」诊断，不把 sample 当独立观测。③ MC4R 措辞更正：「25 样本」改为「5 seeds × 5 samples，有效 seed n=5」；`25/32` 是接触残基数（32 个实验接触残基复现 25 个），与样本数无关、保持不变；scenario 写明后续所有运行（含 OD 三元）一律 s×1，历史 5×5 批不重跑、按 seed 聚合即等价。④ 自检新增 [2b]：四个场景协议全部 s×1。
 - **v0.9.9**（2026-12-09）：五次复查修复——① **历史缓存复用后打标不再漏算已复用的 seed**：`schedule` 额外输出**完整评估清单** `evaluation.jsonl`（已复用的历史作业 + 新提交作业；复用行带登记时核验过的 `result_path` / `result_sha256`），现有提交清单 `requests.jsonl` 继续供运行端派单与 `cache` 登记。`label` / `geometry` 按评估清单自动把历史复用结果纳入读取（历史目录不在 `--results` / `--root` 范围内也不漏算；内容与登记时不一致则拒绝，文件已不在则按缺结果处理），并与扫描范围重叠的同一文件只收一次。此前补种子轮只拿提交清单打标，会把复用的 seed 漏掉（目标 5 个、复用 1 个、提交 4 个 → 4/4）。② **多样本几何不再读错结构**：Mol-1 / OpenDDE 把多个 sample 的 summary 与 CIF 放在同一目录，旧版在找不到本样本 CIF 时回退到目录里第一个 CIF，把 sample 0 的结构分配给 sample 1；现在按**完整样本编号**匹配，找不到就把结构留空，该样本进入 INCOMPLETE（计入通过率分母），`--all-samples` 分析不再被污染；AF3 的单样本目录（CIF 文件名不带编号）照常读取。有 summary 但缺结构的记录一律保留，不静默跳过。自检扩到 10 组。

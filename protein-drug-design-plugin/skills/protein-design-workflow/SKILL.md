@@ -207,6 +207,14 @@ sample 1（`--all-samples` 分析不受「只有 sample 0 有 CIF」污染）。
 缓存身份按 MSA **正文**哈希，内联与路径只是同一内容的两种封装；旧规则缓存行不再匹配。
 **历史结果迁移**：重新 schedule 会生成带指纹的新作业名，旧输出通常无法用新清单登记——应改用
 `cache --inputs-glob` 指向当时实际运行的原始输入 JSON，同一结果不得再绑给其他输入。
+⑨ **ipSAE 是可选的 S0.5 第二轴，不替代 ipTM**：ipTM 是叠合后的界面位置置信度，ipSAE 直接用 PAE 并按界面残基数
+做 d0 归一，对「结合区域是否被模型自信摆放」更敏感——适合在 ipTM 近饱和的池子里拉开区分度、并抓 binder 飘离的
+解体型。核心用**官方 ipsae.py 的原样副本**计算（不重写公式，`vendor/ipsae.py`），聚合口径与 ipTM 相同。
+**任一轴越线即降级**（取两轴中较差的标签，`s05_iptm` / `ipsae` 两列各留判定）；**缺 PAE 不静默放行**（第二轴启用后
+一份读数都没有 → INCOMPLETE；部分 seed 缺读数 → 用其余 seed 判并注明）。三条硬约束：需要引擎输出 full_data PAE
+（Mol-1 / OpenDDE 须 `--need_atom_confidence true`）；**跨引擎绝对值不可比，门线按引擎各自标定**；补种子仍只看
+ipTM 轴。没定门线时可先开只报告模式（`geometry.ipsae.report`）看分布再定线——跑与定线解耦；结构级硬门用
+`geometry.criteria.min_ipsae`。带样本编号的记录只认自己的 full_data，不拿同目录别的样本的 PAE 顶替。
 ④ **引擎跨运行不可复现**：同一序列+受体+MSA+seed 在不同 job 读数不同，量级与单 seed 噪声同阶；
 `calibrate` 会输出 `between_run_sd_median`，小于它的差异不得当作信号，也不作为反复重跑相同作业的理由。
 ⑤ **少种子初筛是算力调度选择，不是效率证明**：1 seed 与 5 seeds 的差异不能由一个案例外推。
@@ -234,7 +242,7 @@ GLP1R 因正式门值未接受暂不自动判定。调度不自动淘汰或改�
 **常用命令**（`CORE=core`）：
 `validate` → `build-controls` →（跑引擎）→ `calibrate` →（`--update-gates` 写回并同步 scenario.yaml = 接受）
 → `schedule` →（跑引擎）→ `cache --requests requests.jsonl` → `schedule --cache`（补种子）→
-`label --requests evaluation.jsonl`；生成侧 `pool` →（跑引擎）→ `geometry --requests evaluation.jsonl`；`selftest` 做核心自检（10 组回归用例，含「核心源码无
+`label --requests evaluation.jsonl`；生成侧 `pool` →（跑引擎）→ `geometry --requests evaluation.jsonl`；`selftest` 做核心自检（11 组回归用例，含「核心源码无
 场景 token」的 lint；GitHub Actions 在 push/PR 跑同一入口）。运行依赖：Python ≥3.10 + pyyaml + numpy +
 biopython；真实场景还需各案例 `sequences/`、MSA 与参照结构等外部资产（公开仓库不含，见 scenarios/README）。
 

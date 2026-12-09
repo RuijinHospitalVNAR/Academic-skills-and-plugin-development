@@ -51,6 +51,38 @@ def _sample_index(name: str) -> Optional[int]:
     return int(m.group(1)) if m else None
 
 
+def full_data_path(summary_path: str, engine: Dict[str, Any], sample: Optional[int] = None) -> Optional[str]:
+    """summary 同目录下含 PAE 的 full_data JSON（ipSAE 的原料）；引擎没输出时返回 None。
+
+    缺省由 summary 文件名推得（`summary_confidence` → `full_data`），覆盖 Mol-1 / OpenDDE 的
+    `<job>_full_data_sample_<n>.json` 与 AF3 的 `<...>_full_data_<n>.json`；引擎配置
+    `results.full_data_glob` 可覆盖（相对 summary 所在目录，支持 `{sample}` 占位——如实验室 AF3 布局的
+    `<name>_confidences.json`）。
+    **不猜**: 带样本编号的记录只认自己的 full_data——本样本缺了就返回 None，绝不拿同目录别的样本的 PAE 顶替；
+    文件名不带编号的目录（如 AF3 的单样本目录）才允许兜底 glob，且只在**唯一命中**时采用。
+    """
+    d = os.path.dirname(summary_path)
+    base = os.path.basename(summary_path)
+    res = engine.get("results") or {}
+    pats: List[str] = []
+    g = res.get("full_data_glob")
+    if g:
+        pats.append(g.replace("{sample}", str(sample)) if sample is not None else g)
+    derived = base.replace("summary_confidence", "full_data")
+    if derived != base and derived not in pats:
+        pats.append(derived)
+    # 兜底 glob 只用于文件名不带样本编号的目录（如 AF3 的单样本目录）
+    pats += ["*full_data*.json", "confidences.json"] if sample is None else []
+    for p in pats:
+        hits = sorted(f for f in glob.glob(os.path.join(d, p))
+                      if os.path.isfile(f) and "summary_confidence" not in os.path.basename(f))
+        if len(hits) == 1:
+            return hits[0]
+        if hits:
+            return None  # 多个候选（典型的：多样本目录里没按样本编号精确匹配）→ 不猜
+    return None
+
+
 def scan_records(root: str, engine: Dict[str, Any], allowed_seeds: Optional[Iterable[int]] = None,
                  summary_glob: Optional[str] = None, sample: Optional[int] = None,
                  exclude_globs: Optional[Iterable[str]] = None) -> List[Dict[str, Any]]:
@@ -117,7 +149,7 @@ def scan_records(root: str, engine: Dict[str, Any], allowed_seeds: Optional[Iter
             else:
                 struct = structs[0]  # 单样本目录（如 AF3 的 seed-<s>_sample-<n>/）
         out.append({"job": m.group("job"), "seed": seed, "sample": smp, "summary_path": f,
-                    "structure": struct, "summary": summary,
+                    "structure": struct, "full_data": full_data_path(f, engine, smp), "summary": summary,
                     **extract_metrics(summary, res.get("metric_keys"))})
     return out
 

@@ -99,7 +99,7 @@ def geometry_report(scn: Scenario, rows: List[Dict[str, Any]], summary_rows: Lis
          "INCOMPLETE（无 FAIL 但缺必需读数或样本解析失败，见 missing 列）。"
          "同一候选有多个输入版本时按 base_fingerprint 分别输出，不合并。", ""]
     keys = ["candidate", "base_fingerprint", "n_seeds", "n_expected_seeds", "n", "n_err", "n_missing_results",
-            "role", "pair_binder_target",
+            "role", "pair_binder_target", "ipsae", "ipsae_missing",
             "n_contacts_binder", "n_contacts_target",
             "buried_sasa", "epitope_jaccard", "pocket_min_dist", "binder_rmsd_vs_ref", "contact_recall",
             "min_interchain", "interpenetration_n", "geometry_pass_frac", "n_incomplete", "n_fail",
@@ -107,7 +107,7 @@ def geometry_report(scn: Scenario, rows: List[Dict[str, Any]], summary_rows: Lis
     L += _table(keys, [[(str(r.get(k))[:12] if k == "base_fingerprint" and r.get(k) else r.get(k)) for k in keys]
                        for r in summary_rows])
     L += ["", "## 样本级明细", ""]
-    keys2 = ["candidate", "base_fingerprint", "job", "seed", "sample", "pair_binder_target",
+    keys2 = ["candidate", "base_fingerprint", "job", "seed", "sample", "pair_binder_target", "ipsae",
              "n_contacts_binder", "n_contacts_target",
              "buried_sasa", "epitope_jaccard", "pocket_min_dist", "pocket_centroid_dist",
              "binder_rmsd_vs_ref", "target_superpose_rmsd", "contact_reproduced", "contact_recall",

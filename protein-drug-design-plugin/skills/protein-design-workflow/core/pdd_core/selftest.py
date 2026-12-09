@@ -17,6 +17,9 @@
   8. 几何判定：缺必需读数 / 样本解析失败 → INCOMPLETE；补跑未齐 → PENDING；按候选×输入指纹分组；
      已排期无 summary 的作业合成记录不消失；按协议过滤清单；放错目录不认领；
      多样本结构按完整样本编号匹配（缺本样本 CIF → INCOMPLETE，不拿别的样本顶替）
+  9. 接口置信度 ipSAE：官方 ipsae.py 进程内封装与官方 CLI 对拍、与独立闭式解对拍；
+     label 第二轴（任一轴越线即降级、缺 PAE → INCOMPLETE、部分 seed 缺读数按其余 seed 判并注明、
+     阈值表线优先于场景 gates、只报告不改标签）；geometry 判据（min_ipsae、variant 口径、只报告不判门）
 """
 from __future__ import annotations
 
@@ -1286,6 +1289,227 @@ def _aggregate_rows(scn: Scenario, rows: List[Dict[str, Any]]) -> List[Dict[str,
     return srows
 
 
+# ============================================================
+# 9) 接口置信度 ipSAE：官方脚本进程内封装 + label 第二轴 + geometry 判据
+# ============================================================
+def _write_mmcif(path: str, chains: Dict[str, int], gap: float = 12.0) -> None:
+    """极简 mmCIF：每残基 N/CA/C/CB/O，沿 x 轴每 4 Å 一个残基、链间沿 y 错开 gap（无穿插）。
+    Biopython MMCIFParser 与官方 ipsae.py 都能读。"""
+    cols = ["group_PDB", "id", "type_symbol", "label_atom_id", "label_alt_id", "label_comp_id", "label_seq_id",
+            "auth_seq_id", "pdbx_PDB_ins_code", "label_asym_id", "Cartn_x", "Cartn_y", "Cartn_z", "occupancy",
+            "B_iso_or_equiv", "auth_asym_id", "auth_comp_id", "pdbx_PDB_model_num"]
+    off = {"N": (-1.2, 0.6, 0.0), "CA": (0.0, 0.0, 0.0), "C": (1.2, 0.6, 0.0), "O": (1.1, 1.8, 0.0),
+           "CB": (-0.4, -1.2, -0.9)}
+    L = ["data_demo", "loop_"] + ["_atom_site." + c for c in cols]
+    n = 0
+    for k, (cid, nres) in enumerate(chains.items()):
+        for i in range(nres):
+            for atom, (dx, dy, dz) in off.items():
+                n += 1
+                L.append(f"ATOM {n} C {atom} . ALA {i + 1} {i + 1} ? {cid} "
+                         f"{4.0 * i + dx:.3f} {gap * k + dy:.3f} {dz:.3f} 1.00 0.00 {cid} ALA 1")
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(L) + "\n")
+
+
+def _write_full_data(path: str, sizes: Dict[str, int], p_fwd: float, p_rev: float, af3_keys: bool = False) -> None:
+    """合成 token 级 PAE 矩阵（链内 0.5；首链→次链 p_fwd，次链→首链 p_rev）+ 每 atom 一个 pLDDT。"""
+    names = list(sizes)
+    n = sum(sizes.values())
+    pae = [[0.5] * n for _ in range(n)]
+    a1, b1 = sizes[names[0]], sizes[names[0]] + sizes[names[1]]
+    for i in range(a1):
+        for j in range(a1, b1):
+            pae[i][j] = p_fwd
+    for i in range(a1, b1):
+        for j in range(a1):
+            pae[i][j] = p_rev
+    plddt = [90.0] * (5 * n)
+    d = {"pae": pae, "atom_plddts": plddt} if af3_keys else {"token_pair_pae": pae, "atom_plddt": plddt}
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(d, fh)
+
+
+def _ipsae_expected(p: float, n_partner: int = 30) -> float:
+    """独立算一遍官方公式（常数 PAE 的闭式解）：每个界面残基的配对数 = n_partner，d0 由它定。"""
+    d0 = max(1.0, 1.24 * (max(26.0, float(n_partner)) - 15) ** (1.0 / 3.0) - 1.8)
+    return 1.0 / (1.0 + (p / d0) ** 2)
+
+
+def _test_ipsae() -> None:
+    import subprocess
+    import sys
+    from . import ipsae as IPSAE
+    from . import results as R
+    tmp = tempfile.mkdtemp(prefix="pdd_ipsae_")
+    try:
+        chains = {"A": 30, "B": 30}
+        d = os.path.join(tmp, "unit", "jobU", "seed_1000", "predictions")
+        cif = os.path.join(d, "jobU_sample_0.cif")
+        _write_mmcif(cif, chains)
+        fd = os.path.join(d, "jobU_full_data_sample_0.json")
+        _write_full_data(fd, chains, p_fwd=2.0, p_rev=4.0)
+        # a) 官方封装 vs 独立闭式解；asym = binder→target 方向，max = 双向取大
+        vals = IPSAE.compute(fd, cif, "A", "B")
+        exp_fwd, exp_rev = _ipsae_expected(2.0), _ipsae_expected(4.0)
+        assert abs(vals["ipsae_asym"] - exp_fwd) < 1e-6 and abs(vals["ipsae_reverse"] - exp_rev) < 1e-6, (vals, exp_fwd)
+        assert abs(vals["ipsae_max"] - exp_fwd) < 1e-6 and vals["ipsae_n0res"] == 30, vals
+        assert abs(IPSAE.compute(fd, cif, "B", "A")["ipsae_asym"] - exp_rev) < 1e-6
+        # b) 进程内封装 vs 官方 CLI 子进程（同一份 vendor 脚本）
+        td = os.path.join(tmp, "cli")
+        os.makedirs(td)
+        c2 = os.path.join(td, "m.cif")
+        shutil.copyfile(cif, c2)
+        src = json.load(open(fd))
+        with open(os.path.join(td, "pae.json"), "w") as fh:
+            json.dump({"pae": src["token_pair_pae"], "atom_plddts": src["atom_plddt"]}, fh)
+        r = subprocess.run([sys.executable, IPSAE.VENDOR, os.path.join(td, "pae.json"), c2, "10", "10"],
+                           capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr[-300:]
+        cli = IPSAE._parse(os.path.join(td, "m_10_10.txt"))
+        assert abs(cli[("A", "B", "asym")]["ipsae"] - vals["ipsae_asym"]) < 1e-9, cli
+        assert abs(cli[("A", "B", "max")]["ipsae"] - vals["ipsae_max"]) < 1e-9, cli
+        # c) AF3 键名与引擎键名同值
+        fd3 = os.path.join(d, "af3_keys.json")
+        _write_full_data(fd3, chains, p_fwd=2.0, p_rev=4.0, af3_keys=True)
+        assert IPSAE.compute(fd3, cif, "A", "B") == vals
+        # d) 缺 PAE / 链对不在主表 / 非法口径 → 明确报错，不编数
+        bad = os.path.join(d, "bad.json")
+        with open(bad, "w") as fh:
+            json.dump({"atom_plddt": [90.0]}, fh)
+        _expect_error(IPSAE.compute, bad, cif, "A", "B", needle="缺 pae", what="full_data 缺 PAE")
+        _expect_error(IPSAE.compute, fd, cif, "A", "Z", needle="没有", what="链对不在主表")
+        _expect_error(IPSAE.select, vals, "bogus", needle="variant", what="非法口径")
+        # e) full_data 定位：缺省由 summary 名推得；引擎 full_data_glob 覆盖；没有 → None（不拿 summary 副本顶替）
+        eng = {"results": {"layout": "mol1"}}
+        assert R.full_data_path(os.path.join(d, "jobU_summary_confidence_sample_0.json"), eng, 0) == fd
+        lab = os.path.join(tmp, "af3", "jobF", "seed-1_sample-0")
+        os.makedirs(lab)
+        with open(os.path.join(lab, "x_confidences.json"), "w") as fh:
+            json.dump({"pae": []}, fh)
+        summ3 = os.path.join(lab, "x_summary_confidences.json")
+        open(summ3, "w").close()
+        assert R.full_data_path(summ3, {"results": {"layout": "af3"}}, 0) is None
+        assert R.full_data_path(summ3, {"results": {"layout": "af3", "full_data_glob": "*_confidences.json"}}, 0) \
+            == os.path.join(lab, "x_confidences.json")
+        assert R.full_data_path(os.path.join(d, "none_summary_confidence_sample_0.json"), eng, 0) is None  # 不拿别的样本顶替
+        af = os.path.join(tmp, "af3code", "jobC", "seed-1_sample-0")
+        os.makedirs(af)
+        open(os.path.join(af, "f_summary_confidences.json"), "w").close()
+        open(os.path.join(af, "f_full_data_0.json"), "w").close()
+        e3 = {"results": {"layout": "af3"}}
+        s_af = os.path.join(af, "f_summary_confidences.json")
+        assert R.full_data_path(s_af, e3, None) == os.path.join(af, "f_full_data_0.json")  # 无编号目录：唯一命中才兜底
+        open(os.path.join(af, "g_full_data_1.json"), "w").close()
+        assert R.full_data_path(s_af, e3, None) is None  # 多个候选 → 不猜
+
+        # f) label 第二轴：任一越线即降级；缺 PAE → INCOMPLETE；部分 seed 缺读数 → 用其余 seed 判并注明
+        data = _synthetic_scenario_dict()
+        data["geometry"] = {"enabled": True, "contact_cutoff": 5.0, "ipsae": {"variant": "max"}}
+        data["gates"] = {"s05": {"discard": 0.5, "review": 0.8, "ipsae_discard": 0.2, "ipsae_review": 0.25,
+                                 "source": "manual"}, "s1": {"source": "s00"}}
+        data["id"] = "ipsae-demo"
+        scn = Scenario.load(_write_scene(tmp, data, name="ipsae-demo"), overrides={"SELFTEST_TMP": tmp})
+        out = os.path.join(tmp, "out")
+
+        def mk(job: str, p_fwd: float, seeds=(1000,), p_rev: float = 4.0, with_pae: bool = True) -> None:
+            for s in seeds:
+                dd = os.path.join(out, "primary_out", "shard_g0", job, f"seed_{s}", "predictions")
+                os.makedirs(dd, exist_ok=True)
+                with open(os.path.join(dd, f"{job}_summary_confidence_sample_0.json"), "w") as fh:
+                    json.dump({"iptm": 0.9}, fh)
+                _write_mmcif(os.path.join(dd, f"{job}_sample_0.cif"), chains)
+                if with_pae:
+                    _write_full_data(os.path.join(dd, f"{job}_full_data_sample_0.json"), chains, p_fwd, p_rev)
+
+        mk("cOK", 0.3)                      # ipSAE ≈ 0.946：两轴都过
+        mk("cLOW", 4.0)                     # ipSAE ≈ 0.090：ipTM 过、ipSAE 在弃置线以下
+        mk("cMID", 2.37)                    # ipSAE 落在弃置线与复核线之间
+        mk("cNOPAE", 0.3, with_pae=False)   # 引擎没输出 PAE
+        mk("cPART", 0.3, seeds=(1000, 1001, 1002, 1003, 1004))
+        os.remove(os.path.join(out, "primary_out", "shard_g0", "cPART", "seed_1004", "predictions",
+                               "cPART_full_data_sample_0.json"))
+        mk("cDIR", 4.0, p_rev=0.3)          # A→B 方向差（0.09）、B→A 方向好（0.946）
+        thr = {"scenario": scn.data["id"], "engine_key": "primary",
+               "protocol": {"name": "s05", "seeds": [1000, 1001, 1002, 1003, 1004]},
+               "status": "ready", "accepted": True,
+               "thresholds": {"s05_discard": {"value": 0.5}, "s05_review": {"value": 0.8}}}
+        pat = os.path.join(out, "**", "*summary_confidence_sample_0.json")
+        csv_path = os.path.join(tmp, "labels.csv")
+        rows = {r["candidate"]: r for r in labeling.label(scn, thr, [pat], csv_path=csv_path)}
+        assert rows["cOK"]["s05_iptm"] == "PASS" and rows["cOK"]["ipsae"] == "PASS" and rows["cOK"]["s05"] == "PASS"
+        assert abs(rows["cOK"]["median_ipsae"] - _ipsae_expected(0.3)) < 1e-6, rows["cOK"]
+        assert rows["cLOW"]["s05_iptm"] == "PASS" and rows["cLOW"]["ipsae"] == "DROP" and rows["cLOW"]["s05"] == "DROP"
+        assert "ipSAE" in rows["cLOW"]["reason"] and "弃置线" in rows["cLOW"]["reason"], rows["cLOW"]
+        assert rows["cMID"]["s05"] == "REVIEW" and "复核线" in rows["cMID"]["reason"], rows["cMID"]
+        assert rows["cNOPAE"]["s05"] == "INCOMPLETE" and "没有任何可计算" in rows["cNOPAE"]["reason"], rows["cNOPAE"]
+        assert rows["cNOPAE"]["s1_in_pool"] is None and rows["cNOPAE"]["ipsae_missing_seeds"] == "1000", rows["cNOPAE"]
+        part = rows["cPART"]
+        assert part["n_seeds"] == 5 and part["n_ipsae_seeds"] == 4 and part["ipsae_missing_seeds"] == "1004", part
+        assert part["s05"] == "PASS" and "缺 seed [1004]" in part["reason"], part
+        s = labeling.summarize_labels(list(rows.values()))
+        assert set(s["ipsae_downgraded"]) == {"cLOW", "cMID"} and "cPART" in s["ipsae_missing_jobs"], s
+        with open(csv_path, encoding="utf-8") as fh:
+            header = fh.readline().split(",")
+        for col in ("median_ipsae", "s05_iptm", "ipsae", "n_ipsae_seeds", "ipsae_missing_seeds"):
+            assert col in header, header
+        # 阈值表里的 ipSAE 线优先于场景 gates
+        thr2 = dict(thr, thresholds={**thr["thresholds"], "s05_ipsae_review": {"value": 0.95}})
+        r2 = {r["candidate"]: r for r in labeling.label(scn, thr2, [pat])}
+        assert r2["cOK"]["ipsae"] == "REVIEW" and r2["cOK"]["s05"] == "REVIEW", r2["cOK"]
+        # 轴未启用、只报告：不改变标签；缺 PAE 的样本留空且不算「缺读数」告警
+        data["gates"]["s05"] = {"discard": 0.5, "review": 0.8, "source": "manual"}
+        data["geometry"]["ipsae"] = {"variant": "max", "report": True}
+        data["id"] = "ipsae-report"
+        scn2 = Scenario.load(_write_scene(tmp, data, name="ipsae-report"), overrides={"SELFTEST_TMP": tmp})
+        rows2 = {r["candidate"]: r for r in labeling.label(scn2, dict(thr, scenario=scn2.data["id"]), [pat])}
+        assert rows2["cOK"]["s05"] == "PASS" == rows2["cOK"]["s05_iptm"] and rows2["cOK"]["ipsae"] is None
+        assert abs(rows2["cOK"]["median_ipsae"] - _ipsae_expected(0.3)) < 1e-6
+        assert rows2["cNOPAE"]["s05"] == "PASS" and rows2["cNOPAE"]["ipsae_missing_seeds"] == "1000", rows2["cNOPAE"]
+        assert "cNOPAE" not in labeling.summarize_labels(list(rows2.values()))["ipsae_missing_jobs"]
+        # 轴未启用、也不报告：不读 PAE（无开销）
+        data["geometry"]["ipsae"] = {}
+        data["id"] = "ipsae-off"
+        scn3 = Scenario.load(_write_scene(tmp, data, name="ipsae-off"), overrides={"SELFTEST_TMP": tmp})
+        off = {r["candidate"]: r for r in labeling.label(scn3, dict(thr, scenario=scn3.data["id"]), [pat])}
+        assert off["cOK"]["median_ipsae"] is None and off["cNOPAE"]["ipsae_missing_seeds"] == "-", off["cOK"]
+        # 口径非法 → 立即报错
+        scn.data["geometry"]["ipsae"]["variant"] = "bogus"
+        _expect_error(labeling.label, scn, thr, [pat], needle="variant", what="非法 ipSAE 口径")
+
+        # g) geometry：min_ipsae 判门（缺 PAE → INCOMPLETE，不静默放行）；variant 决定口径；只报告不判门
+        def geo_scene(criteria: Dict[str, Any], ipsae_cfg: Dict[str, Any], name: str) -> Scenario:
+            dd = _synthetic_scenario_dict()
+            dd["geometry"] = {"enabled": True, "contact_cutoff": 5.0, "criteria": criteria, "ipsae": ipsae_cfg}
+            dd["id"] = name
+            return Scenario.load(_write_scene(tmp, dd, name=name), overrides={"SELFTEST_TMP": tmp})
+
+        recs = geometry.collect_records(geo_scene({"min_ipsae": 0.2}, {"variant": "max"}, "ipsae-geo1"), out,
+                                        engine_key="primary")
+        assert all(r["full_data"] for r in recs if r["job"] not in ("cNOPAE", "cPART")) and \
+            next(r for r in recs if r["job"] == "cNOPAE")["full_data"] is None and \
+            next(r for r in recs if r["job"] == "cPART" and r["seed"] == 1004)["full_data"] is None, recs
+        by = {s["candidate"]: s for s in geometry.evaluate_batch(
+            geo_scene({"min_ipsae": 0.2}, {"variant": "max"}, "ipsae-geo2"), recs)[1]}
+        # 候选级汇总读数保留 3 位小数 → 与闭式解按 1e-3 比较
+        assert by["cOK"]["geometry_status"] == "PASS" and abs(by["cOK"]["ipsae"] - _ipsae_expected(0.3)) < 1e-3, by["cOK"]
+        assert by["cLOW"]["geometry_status"] == "FAIL" and "min_ipsae(" in by["cLOW"]["fails"], by["cLOW"]
+        assert by["cNOPAE"]["geometry_status"] == "INCOMPLETE" and "min_ipsae(no_full_data" in by["cNOPAE"]["missing"], by["cNOPAE"]
+        assert by["cDIR"]["geometry_status"] == "PASS" and abs(by["cDIR"]["ipsae"] - _ipsae_expected(0.3)) < 1e-3, by["cDIR"]
+        asym = {s["candidate"]: s for s in geometry.evaluate_batch(
+            geo_scene({"min_ipsae": 0.2}, {"variant": "asym"}, "ipsae-geo3"), recs)[1]}
+        assert asym["cDIR"]["geometry_status"] == "FAIL" and abs(asym["cDIR"]["ipsae"] - _ipsae_expected(4.0)) < 1e-3, asym["cDIR"]
+        rep = {s["candidate"]: s for s in geometry.evaluate_batch(
+            geo_scene({"min_ipsae": None}, {"variant": "max", "report": True}, "ipsae-geo4"), recs)[1]}
+        assert rep["cLOW"]["geometry_status"] == "PASS" and abs(rep["cLOW"]["ipsae"] - _ipsae_expected(4.0)) < 1e-3, rep["cLOW"]
+        assert rep["cNOPAE"]["geometry_status"] == "PASS" and rep["cNOPAE"].get("ipsae") is None \
+            and "no_full_data" in rep["cNOPAE"]["ipsae_missing"], rep["cNOPAE"]
+        assert "ipsae" in geometry.SUMMARY_FIELDS and "ipsae_max" in geometry.SAMPLE_FIELDS
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def run(verbose: bool = True) -> int:
     fails: List[str] = []
 
@@ -1417,7 +1641,9 @@ def run(verbose: bool = True) -> int:
                         _test_multi_seed_history),
                        ("[7] AF3 MSA 内联与路径 / 落盘校验 / 内容指纹 / 对照按协议取 seeds", _test_af3_msa),
                        ("[8] 几何四态判定（缺读数/解析失败 → INCOMPLETE；补跑未齐 → PENDING；按输入指纹分组）",
-                        _test_geometry_states)):
+                        _test_geometry_states),
+                       ("[9] 接口置信度 ipSAE：官方脚本进程内封装（与官方 CLI 对拍）/ label 第二轴任一越线即降级 / "
+                        "缺 PAE → INCOMPLETE / geometry 判据与只报告", _test_ipsae)):
         try:
             fn()
             say(f"{label_}: 通过")

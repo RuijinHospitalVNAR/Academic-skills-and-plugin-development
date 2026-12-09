@@ -6,8 +6,8 @@
 - 新场景接入 = 新增一个 `scenarios/<id>/` 目录，**核心代码不改**。
 - 运行依赖：Python ≥3.10 + `pyyaml`（配置）+ `numpy`（分位数）+ `biopython`（几何，按需导入）。
   schema 校验器零依赖；`selftest` 只用合成场景 + 仓库自带的场景配置文件（不读序列/MSA/结构），不需要任何外部资产。
-- 核心自检：`python3 pdd.py selftest`（10 组：schema / 非法配置拒绝 / 无场景 token / 端到端 / 占位符 /
-  调度与缓存归属与候选×输入版本打标 / 双引擎登记 / 评估清单（历史复用不漏算）/ AF3 MSA 封装 / 几何判定）。
+- 核心自检：`python3 pdd.py selftest`（11 组：schema / 非法配置拒绝 / 无场景 token / 端到端 / 占位符 /
+  调度与缓存归属与候选×输入版本打标 / 双引擎登记 / 评估清单（历史复用不漏算）/ AF3 MSA 封装 / 几何判定 / ipSAE）。
   GitHub Actions 在 push/PR 时跑同一入口。
 
 ## 目录
@@ -209,6 +209,36 @@ python3 pdd.py schedule --scenario ../scenarios/<id> --protocol s05 \
   「只有 sample 0 有 CIF」的情形污染。
 - 「已启用且对该角色适用」的判据缺读数才算 INCOMPLETE；显式关闭（null）、仅报告、参照类判据不在
   `applies_to` 内的指标不参与判定。
+
+## 接口置信度 ipSAE（可选第二轴，v0.9.12）
+
+ipTM 是叠合后的界面位置置信度；ipSAE（Dunbrack Lab）直接用 PAE、按界面残基数做 d0 归一，对「结合区域是否被
+模型自信地摆放」更敏感。核心**不重写公式**：`vendor/ipsae.py` 是官方脚本的原样副本（MIT 许可，文件头声明保留，
+与上游逐字节一致），`pdd_core/ipsae.py` 只做三件事——把引擎 full_data 的键名适配成官方 AF3 分支的输入
+（Mol-1 / OpenDDE：`token_pair_pae` + `atom_plddt`；AF3：`pae` + `atom_plddts`，不改数值）、在临时目录里
+原样执行官方脚本（PAE cutoff 10 / 距离 cutoff 10，输出不落进引擎结果目录）、解析主表取 (binder, target) 链对。
+
+| 用法 | 配置 | 行为 |
+|---|---|---|
+| 只报告 | `geometry.ipsae.report: true` | `label` 输出 `median_ipsae`，`geometry` 明细输出 `ipsae` 等列；**不改变任何标签 / 判定**，缺 PAE 的样本留空 |
+| S0.5 第二轴 | `gates.s05.ipsae_discard` / `ipsae_review`（source=manual；阈值表同名键 `s05_ipsae_*` 优先） | `label` 取 ipTM 轴与 ipSAE 轴中**较差**的标签（任一轴越线即降级）；`s05_iptm` / `ipsae` 两列保留各轴判定 |
+| 结构级判据 | `geometry.criteria.min_ipsae: <下限>` | 每个样本低于下限 → FAIL；缺 PAE → INCOMPLETE |
+
+- **口径** `geometry.ipsae.variant`：`max` = 双向取大（官方主表 max 行）；`asym` = binder→target 方向（asym 行）。
+  两个方向与 `ipsae_d0chn_max` 都保留在明细列。聚合与 ipTM 相同（同 seed 取中位，再对 seed 取中位）。
+- **缺 PAE 不静默放行**：第二轴启用后，一份可计算的 ipSAE 读数都没有（引擎没输出 full_data）→ `INCOMPLETE`；
+  部分 seed 缺读数 → 用其余 seed 判定，`ipsae_missing_seeds` 与 `reason` 注明（可判 seed <3 同样标 `LOW_SEEDS`）。
+  只报告模式下缺 PAE 是预期情形，仅留空、不告警。
+- **PAE 文件定位不猜**（`results.full_data_path`）：缺省由 summary 文件名推得（`summary_confidence` →
+  `full_data`）；带样本编号的记录只认自己的 full_data，本样本缺了就是缺，**不拿同目录别的样本的 PAE 顶替**；
+  文件名不带编号的 AF3 单样本目录才允许兜底 glob，且只在唯一命中时采用。实验室 AF3 布局
+  （`<name>_confidences.json`）用 `engines.<key>.results.full_data_glob` 显式指定（支持 `{sample}`）。
+- **三条硬约束**：① Mol-1 / OpenDDE 须以 `--need_atom_confidence true` 运行才有 full_data；② **跨引擎绝对值
+  不可比**（各引擎 PAE 标定不同），门线必须按引擎分别标定，`calibrate` 的分位规则不派生 ipSAE 线；
+  ③ 补种子（`schedule`）仍只看 ipTM 轴，ipSAE 轴只参与打标判定。
+- **对拍与代价**：`selftest [9]` 用合成复合物把封装与官方 CLI 子进程、与常数 PAE 的闭式解逐值对拍；另在两个
+  真实项目的既有官方产物上核对过（Mol-1 20 seeds 基线、AF3 630 个样本），逐值一致。进程内约 0.3 s/份
+  （体系越大越慢）；只报告模式对每份含 PAE 的结果都会付这个代价，大池子请按需开关。
 
 ## 关键设计约定
 

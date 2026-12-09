@@ -227,6 +227,19 @@ geometry:
     max_binder_rmsd_vs_ref: null
     min_contact_recall: null
     interpenetration_cutoff: null
+    min_ipsae: null      # 结构级 ipSAE 下限：未设门（本场景几何门整体未启用）
+  ipsae:
+    report: true         # 只计算并报告（label 的 median_ipsae 列）；不设门线，不改变任何标签 / 晋级 / 淘汰
+    variant: max         # 与 C0 基线脚本同口径：官方主表 "A B max" 行（双向取大）
+    note: >
+      **ipSAE 只报告、未设门（v0.9.12）**。计算用核心内置的官方 ipsae.py（Dunbrack Lab，MIT 许可；
+      PAE cutoff 10 / 距离 cutoff 10），需要引擎输出 full_data PAE——Mol-1 须以
+      `--need_atom_confidence true` 运行；没输出的结果 median_ipsae 留空、不影响判定
+      （每份含 PAE 的结果约 +0.3 s）。已有锚点均为 **Mol-1 口径、max 取向**：C0 WT 基线 20 seeds
+      ipSAE(max) 0.9104 ± 0.0008 → 弃置线（mean−2σ）**0.9087**、复核线（mean−1σ）0.9096；
+      模板 0.936。⚠️ WT σ 极窄，此线近乎「不低于 WT」；换引擎（OpenDDE / AF3 / ESMFold）绝对值不可比，必须重标。
+      要启用 S0.5 第二轴：在 gates.s05 填 ipsae_discard / ipsae_review（source=manual）——任一轴越线即降级，
+      且缺 PAE 的候选会被判 INCOMPLETE（不静默放行）。
   notes: >
     **本场景未启用核心几何硬门**：pose/表位判据由 C1 的 wilson_lb + 表位 Jaccard gate 承担
     （表位集是 A0 阶段从单一模板重提的 core7 + extended12，属场景专属资产）。

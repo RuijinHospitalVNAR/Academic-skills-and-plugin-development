@@ -26,6 +26,8 @@ GATE_KEYS = {
     "s05_discard": ("s05", "discard"), "s05_review": ("s05", "review"),
     "s1_pool_floor": ("s1", "pool_floor"), "s1_axis2_highconf": ("s1", "axis2_highconf"),
     "s3_pair_gate": ("s3", "pair_gate"),
+    # ipSAE 轴（可选）：分位规则不派生它——由 WT / 对照基线按引擎各自标定后人工写进场景 gates（source=manual）
+    "s05_ipsae_discard": ("s05", "ipsae_discard"), "s05_ipsae_review": ("s05", "ipsae_review"),
 }
 
 DEFAULT_RULES: Dict[str, Any] = {

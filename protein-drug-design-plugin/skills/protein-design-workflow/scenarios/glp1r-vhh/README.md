@@ -56,6 +56,9 @@ python3 $CORE/pdd.py label --scenario $S --thresholds <已接受的阈值表> \
 #    一份输入 JSON 含多个 modelSeeds 的历史作业（AF3 对照那种）按 seed 逐条认领，不会因作业名同名被拒
 # 清单即预期 seed 集合：排了多个 seed 只回一部分 → PENDING（补跑未齐，不下结论）
 # ⚠️ 全部命中缓存时 schedule 会写出空 requests.jsonl：显式传空清单只报「无计划作业」，不会退回按作业名扫描
+# ipSAE（v0.9.12，只报告、未设门）：geometry.ipsae.report=true、variant=asym（C6 的 AF3 口径）→ labels.csv
+#    多出 median_ipsae 列；AF3 复核结果的 PAE 由 engines.orthogonal.results.full_data_glob 定位；
+#    Mol-1 历史批次没有 full_data 的留空。⚠️ 绝对值跨引擎不可比（WT：ESMFold2 0.608 / AF3 0.526），定线须分引擎
 
 # 几何（口袋漂离判据；参照结构待确认链 id 后再启用；--requests 同样按候选归并）
 python3 $CORE/pdd.py geometry --scenario $S --root <引擎输出根> --engine primary --assembly binary

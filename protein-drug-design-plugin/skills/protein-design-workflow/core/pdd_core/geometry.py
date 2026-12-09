@@ -232,7 +232,8 @@ def evaluate_structure(scn: Scenario, path: str, *, assembly: str = "binary",
                        summary: Optional[Dict[str, Any]] = None,
                        ref_model=None, ref_contacts: Optional[set] = None,
                        custom_metrics: Optional[Dict[str, Any]] = None,
-                       role: str = "candidate") -> Dict[str, Any]:
+                       role: str = "candidate", full_data: Optional[str] = None) -> Dict[str, Any]:
+    """评估一个结构。full_data 是该样本的 PAE JSON（引擎输出了才有）；给了且启用 ipSAE 时计算接口置信度。"""
     geo = scn.get("geometry") or {}
     crit = geo.get("criteria") or {}
     cutoff = float(geo.get("contact_cutoff", 5.0))
@@ -339,6 +340,11 @@ def evaluate_structure(scn: Scenario, path: str, *, assembly: str = "binary",
         row["pair_binder_target"] = R.pair_value({"chain_pair_iptm": cp}, bi, ti) if cp else None
         row["iptm"] = summary.get("iptm")
 
+    # 接口置信度 ipSAE（官方 ipsae.py，需要引擎输出 full_data PAE）：判门（criteria.min_ipsae）或只报告（ipsae.report）
+    ipsae_cfg = geo.get("ipsae") or {}
+    if crit.get("min_ipsae") is not None or ipsae_cfg.get("report"):
+        _add_ipsae(row, path, full_data, binder_id, target_id, str(ipsae_cfg.get("variant") or "max"))
+
     # 场景特定指标
     if custom_metrics:
         ctx = {"scenario": scn, "model": model, "binder": binder, "target": target,
@@ -359,6 +365,24 @@ def _finite(val: Any) -> bool:
         and val not in (float("inf"), float("-inf"))
 
 
+def _add_ipsae(row: Dict[str, Any], path: str, full_data: Optional[str], binder_id: str, target_id: str,
+               variant: str) -> None:
+    """ipSAE 读数写入行；缺 full_data / 官方脚本失败 → 不编数，记 ipsae_missing（判门时进入 INCOMPLETE）。"""
+    from . import ipsae
+    if not full_data:
+        row["ipsae_missing"] = "no_full_data(引擎未输出 PAE)"
+        return
+    try:
+        vals = ipsae.compute(full_data, path, binder_id, target_id)
+    except Exception as e:  # noqa: BLE001
+        row["ipsae_missing"] = f"ipsae_error({str(e)[:100]})"
+        return
+    row.update(vals)
+    row["ipsae"] = ipsae.select(vals, variant)
+    if row["ipsae"] is None:
+        row["ipsae_missing"] = f"ipsae_missing(官方主表无 {variant} 读数)"
+
+
 def _verdict(scn: Scenario, row: Dict[str, Any], crit: Dict[str, Any], role: str = "candidate") -> Dict[str, Any]:
     """三态判定：FAIL 优先；无 FAIL 但缺必需读数 → INCOMPLETE；否则 PASS。"""
     fails: List[str] = []
@@ -376,6 +400,7 @@ def _verdict(scn: Scenario, row: Dict[str, Any], crit: Dict[str, Any], role: str
         ("max_pocket_min_dist", "pocket_min_dist", "<=", True, "口袋残基未定义或链缺失"),
         ("max_binder_rmsd_vs_ref", "binder_rmsd_vs_ref", "<=", ref_applies, "参照结构未给或配对残基不足"),
         ("min_contact_recall", "contact_recall", ">=", ref_applies, "参照结构/参照接触未给"),
+        ("min_ipsae", "ipsae", ">=", True, "full_data 缺失（引擎未输出 PAE）或官方 ipsae.py 计算失败"),
     ]
     for key, rkey, op, applies, why in checks:
         thr = crit.get(key)
@@ -383,7 +408,8 @@ def _verdict(scn: Scenario, row: Dict[str, Any], crit: Dict[str, Any], role: str
             continue
         val = row.get(rkey)
         if val is None or not _finite(val):
-            missing.append(f"{key}({why})")
+            why_here = (row.get("ipsae_missing") or why) if key == "min_ipsae" else why
+            missing.append(f"{key}({why_here})")
             continue
         ok = (val >= thr) if op == ">=" else (val <= thr)
         if not ok:
@@ -472,12 +498,14 @@ def collect_records(scn: Scenario, root: str, *, engine_key: str = "primary",
                 recs.append({"candidate": meta["id"], "base_fingerprint": meta["base_fingerprint"],
                              "protocol": meta["protocol"], "engine_key": meta["engine_key"],
                              "job": rec["job"], "seed": rec["seed"], "sample": rec.get("sample"),
-                             "structure": rec.get("structure"), "summary": rec.get("summary"),
+                             "structure": rec.get("structure"), "full_data": rec.get("full_data"),
+                             "summary": rec.get("summary"),
                              "missing_result": False})
             else:
                 recs.append({"candidate": rec["job"], "base_fingerprint": None, "protocol": None,
                              "engine_key": engine_key, "job": rec["job"], "seed": rec["seed"],
                              "sample": rec.get("sample"), "structure": rec.get("structure"),
+                             "full_data": rec.get("full_data"),
                              "summary": rec.get("summary"), "missing_result": False})
     if use_manifest:
         allowed = set(int(s) for s in allowed_seeds) if allowed_seeds is not None else None
@@ -534,7 +562,8 @@ def evaluate_batch(scn: Scenario, records: List[Dict[str, Any]], *, assembly: st
                 row = evaluate_structure(scn, rec["structure"], assembly=assembly,
                                          summary=rec.get("summary"), ref_model=ref_model,
                                          ref_contacts=ref_contacts,
-                                         custom_metrics=custom_metrics, role=r_role)
+                                         custom_metrics=custom_metrics, role=r_role,
+                                         full_data=rec.get("full_data"))
             except Exception as e:  # noqa: BLE001
                 row = {"structure": rec.get("structure"), "err": str(e)[:160], "role": r_role,
                        "geometry_status": "INCOMPLETE", "geometry_pass": 0,
@@ -567,7 +596,8 @@ def evaluate_batch(scn: Scenario, records: List[Dict[str, Any]], *, assembly: st
                                 "jobs": ";".join(sorted({r.get("job", "") for r in rs if r.get("job")})),
                                 "role": ok[0].get("role") if ok else (rs[0].get("role") if rs else None)}
         if ok:
-            for key in ("pair_binder_target", "iptm", "n_contacts_binder", "n_contacts_target",
+            for key in ("pair_binder_target", "iptm", "ipsae", "ipsae_asym", "ipsae_max", "ipsae_d0chn_max",
+                        "n_contacts_binder", "n_contacts_target",
                         "buried_sasa", "epitope_jaccard", "epitope_core_coverage", "pocket_min_dist",
                         "pocket_centroid_dist", "binder_rmsd_vs_ref", "target_superpose_rmsd",
                         "ref_contacts_target", "contact_reproduced", "contact_recall", "contact_jaccard",
@@ -576,6 +606,9 @@ def evaluate_batch(scn: Scenario, records: List[Dict[str, Any]], *, assembly: st
                 if vals:
                     srow[key] = round(float(fn(vals)), 3)
             srow["interpenetration_n"] = sum(int(r.get("interpenetration") or 0) for r in ok)
+            miss_ipsae = sorted({r["ipsae_missing"] for r in ok if r.get("ipsae_missing")})
+            if miss_ipsae:
+                srow["ipsae_missing"] = ";".join(miss_ipsae)
             # 通过率以**全部样本**为分母：解析失败/缺结构的样本不能被排除在外把候选抬成 PASS
             n_total = len(rs)
             n_pass = sum(int(r.get("geometry_status") == "PASS") for r in ok)
@@ -627,12 +660,14 @@ def evaluate_batch(scn: Scenario, records: List[Dict[str, Any]], *, assembly: st
 
 SUMMARY_FIELDS = ["candidate", "base_fingerprint", "protocol", "engine_key", "n_seeds", "n_expected_seeds",
                   "n", "n_err", "n_missing_results", "missing_seeds", "role", "jobs", "pair_binder_target",
-                  "iptm", "n_contacts_binder", "n_contacts_target", "buried_sasa", "epitope_jaccard",
+                  "iptm", "ipsae", "ipsae_max", "ipsae_missing",
+                  "n_contacts_binder", "n_contacts_target", "buried_sasa", "epitope_jaccard",
                   "epitope_core_coverage", "pocket_min_dist", "binder_rmsd_vs_ref", "contact_recall",
                   "min_interchain", "interpenetration_n", "geometry_pass_frac", "n_incomplete", "n_fail",
                   "geometry_status", "geometry_pass", "fails", "missing"]
 SAMPLE_FIELDS = ["candidate", "base_fingerprint", "protocol", "engine_key", "job", "seed", "sample", "structure",
-                 "role", "pair_binder_target", "iptm", "n_contacts_binder", "n_contacts_target", "buried_sasa",
+                 "role", "pair_binder_target", "iptm", "ipsae", "ipsae_asym", "ipsae_max", "ipsae_d0chn_max",
+                 "ipsae_missing", "n_contacts_binder", "n_contacts_target", "buried_sasa",
                  "epitope_jaccard", "pocket_min_dist", "pocket_centroid_dist", "binder_rmsd_vs_ref",
                  "target_superpose_rmsd", "contact_reproduced", "contact_recall", "contact_jaccard",
                  "min_interchain", "interpenetration", "n_cys", "n_bond", "n_free",

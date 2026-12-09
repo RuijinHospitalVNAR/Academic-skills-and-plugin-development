@@ -15,6 +15,13 @@
 - 整批没有匹配结果 → 命令返回 1，`--csv` 只写表头覆盖旧文件。
 不给 --requests：保留「一文件一作业」的既有多 seed 单作业入口（按作业名分组，base_fingerprint 为空）。
 **显式传入空清单 ≠ 省略 --requests**：空清单只报告「无计划作业」，不退回按作业名扫描目录中的其他作业。
+
+ipSAE 轴（v0.9.12，可选的 S0.5 第二轴）: 场景 gates.s05 给了 `ipsae_discard` / `ipsae_review`（或阈值表带
+`s05_ipsae_discard` / `s05_ipsae_review`）即启用。读数来自**官方 ipsae.py**（pdd_core/ipsae.py 进程内封装），
+需要引擎输出 full_data PAE；聚合口径与 ipTM 相同（同 seed 取中位，再对 seed 取中位）。
+**任一轴越线即降级**：候选标签 = ipTM 轴与 ipSAE 轴中较差的一个（DROP < REVIEW < PASS），`s05_iptm` / `ipsae`
+两列分别保留各轴的判定。启用了 ipSAE 轴却没有任何可计算的读数（引擎没输出 PAE）→ INCOMPLETE，不静默放行；
+部分 seed 缺读数 → 用其余 seed 判定并在 reason / `ipsae_missing_seeds` 注明。补种子（schedule）仍只看 ipTM 轴。
 """
 from __future__ import annotations
 
@@ -24,8 +31,9 @@ import os
 import statistics
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from . import ipsae
 from . import results as R
-from .calibration import check_thresholds
+from .calibration import GATE_KEYS, check_thresholds
 from .identity import file_sha256, finite
 from .scenario import Scenario
 
@@ -161,6 +169,62 @@ def _seeds_text(seeds) -> str:
     return ",".join(str(s) for s in sorted(seeds)) or "-"
 
 
+_AXIS_RANK = {"DROP": 0, "REVIEW": 1, "PASS": 2}
+
+
+def _worse(a: Optional[str], b: Optional[str]) -> Optional[str]:
+    """任一轴越线即降级：取两轴中较差的标签。"""
+    if a is None:
+        return b
+    if b is None:
+        return a
+    return a if _AXIS_RANK[a] <= _AXIS_RANK[b] else b
+
+
+def ipsae_lines(scn: Scenario, thresholds: Dict[str, Any]) -> Tuple[Optional[float], Optional[float]]:
+    """ipSAE 轴的弃置线 / 复核线：阈值表给了以表为准；表里没有则读场景 gates（source=manual / s00）。
+
+    calibrate 的分位规则只派生 ipTM 线——ipSAE 线来自 WT / 对照基线（**按引擎各自标定，跨引擎不可比**），
+    人工写进场景 gates。两条都是 None = 不启用 ipSAE 轴。
+    """
+    out: List[Optional[float]] = []
+    t = thresholds.get("thresholds") or {}
+    for key in ("s05_ipsae_discard", "s05_ipsae_review"):
+        node = t.get(key)
+        v = node.get("value") if isinstance(node, dict) else node
+        if v is None:
+            stage, field = GATE_KEYS[key]
+            gate = scn.get("gates", stage) or {}
+            if gate.get("source") in ("s00", "manual"):
+                v = gate.get(field)
+        out.append(finite(v, f"阈值 {key}") if v is not None else None)
+    return out[0], out[1]
+
+
+def _chain_roles(scn: Scenario, assembly: str) -> Tuple[str, str]:
+    """体系里的 (binder 链 id, target 链 id)——ipSAE 的方向由它决定（asym = binder→target）。"""
+    chains = scn.assembly(assembly)["chains"]
+    b = next((c["id"] for c in chains if c["role"] == "binder"), None)
+    t = next((c["id"] for c in chains if c["role"] == "target"), None)
+    if not b or not t:
+        raise ValueError(f"体系 {assembly!r} 缺 binder / target 链，无法确定 ipSAE 方向")
+    return b, t
+
+
+def _ipsae_reading(rec: Dict[str, Any], binder: str, target: str, variant: str) -> Tuple[Optional[float], Optional[str]]:
+    """一条结果记录的 ipSAE 判读值；缺原料 / 计算失败 → (None, 原因)，不编数。"""
+    if not rec.get("full_data"):
+        return None, "no_full_data(引擎未输出 PAE)"
+    if not rec.get("structure"):
+        return None, "no_structure"
+    try:
+        vals = ipsae.compute(rec["full_data"], rec["structure"], binder, target)
+    except Exception as e:  # noqa: BLE001
+        return None, f"ipsae_error({str(e)[:60]})"
+    v = ipsae.select(vals, variant)
+    return v, (None if v is not None else f"ipsae_missing(官方主表无 {variant} 读数)")
+
+
 def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *,
           engine_key: str = "primary", csv_path: Optional[str] = None,
           metric: str = "iptm", requests: Optional[List[str]] = None,
@@ -177,6 +241,11 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
     t = thresholds["thresholds"]
     d_line = finite(t["s05_discard"]["value"], "s05_discard")
     r_line = finite(t["s05_review"]["value"], "s05_review")
+    # ipSAE 轴（可选第二轴）：阈值表给了以表为准，表里没有则回退场景 gates（manual / s00）
+    i_d, i_r = ipsae_lines(scn, thresholds)
+    use_ipsae = i_d is not None or i_r is not None
+    ipsae_variant = scn.get("geometry", "ipsae", "variant", default="max") or "max"
+    report_ipsae = use_ipsae or bool(scn.get("geometry", "ipsae", "report"))
     floor_raw, axis2_raw = t.get("s1_pool_floor", {}).get("value"), t.get("s1_axis2_highconf", {}).get("value")
     floor = finite(floor_raw, "s1_pool_floor") if floor_raw is not None else None
     axis2 = finite(axis2_raw, "s1_axis2_highconf") if axis2_raw is not None else None
@@ -195,6 +264,12 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
     unregistered: Dict[Tuple[str, str, str, str, Optional[str]], int] = {}
     expected: Dict[Tuple[str, str, str, str, Optional[str]], Set[int]] = {}
     scanned: Dict[Tuple[str, str, str, str, Optional[str]], Set[int]] = {}
+    # ipSAE 轴：同 seed 多次读数先取中位再对 seed 取中位（与 ipTM 共用聚合口径）；bad 记每个 seed 的缺读数原因
+    ipsae_groups: Dict[Tuple[str, str, str, str, Optional[str]], Dict[int, List[float]]] = {}
+    ipsae_bad: Dict[Tuple[str, str, str, str, Optional[str]], Dict[int, str]] = {}
+    roles: Dict[str, Tuple[str, str]] = {}
+    if report_ipsae:
+        ipsae.select({"ipsae_max": None, "ipsae_asym": None}, ipsae_variant)  # 口径非法 → 立即报错
     if use_manifest:
         # 清单即预期结果集合：先把本引擎/协议的全部 (作业, seed) 登记为空组，没结果也要出行
         for (ekey_m, proto_m, job, seed), meta in sorted(job_map.items(), key=lambda kv: tuple(str(x) for x in kv[0])):
@@ -238,6 +313,14 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
                 scanned.setdefault(key, set()).add(int(rec["seed"]))
             else:
                 key = (job, engine_key, protocol, default_assembly, None)
+            if report_ipsae:
+                if key[3] not in roles:
+                    roles[key[3]] = _chain_roles(scn, key[3])
+                ival, iwhy = _ipsae_reading(rec, *roles[key[3]], variant=ipsae_variant)
+                if ival is None:
+                    ipsae_bad.setdefault(key, {})[int(rec["seed"])] = iwhy or "unknown"
+                else:
+                    ipsae_groups.setdefault(key, {}).setdefault(int(rec["seed"]), []).append(ival)
             v = rec.get(metric)
             try:
                 fv = finite(v, metric)
@@ -264,6 +347,13 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
                 (f"；{n_misplaced} 份结果 seed 与清单不符（放错目录，已忽略）" if n_misplaced else "") + \
                 (f"；{n_unregistered} 份同名同 seed 但未登记的结果文件被忽略（历史复用只认清单登记过的文件）"
                  if n_unregistered else "")
+        ip_readings = ipsae_groups.get(key, {})
+        ip_bad = ipsae_bad.get(key, {})
+        n_ip_seeds = len({s for s, v in ip_readings.items() if _median(v) is not None})
+        med_ip = R.median_of_seed_medians(ip_readings) if n_ip_seeds else None
+        med_ip_txt = round(med_ip, 6) if med_ip is not None else None
+        ip_cols = {"median_ipsae": med_ip_txt, "n_ipsae_seeds": n_ip_seeds,
+                   "ipsae_missing_seeds": _seeds_text(ip_bad)}
         row: Dict[str, Any] = {"candidate": cand, "engine_key": ekey, "protocol": proto, "assembly": asm,
                                "base_fingerprint": base_fp, "n_seeds": len(vals),
                                "n_expected_seeds": len(expected_seeds) or None,
@@ -275,8 +365,9 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
             reason = NO_RESULT if (n_readings == 0 and base_fp is not None) else "无非有限读数"
             if missing_files:
                 reason += f"；缺 seed {missing_files}（已排期未返回）"
-            row.update({"median_iptm": None, "s05": INCOMPLETE, "s1_in_pool": None,
-                        "s1_axis2_highconf": None, "status": INCOMPLETE, "reason": reason + notes})
+            row.update({**ip_cols, "median_iptm": None, "s05_iptm": None, "ipsae": None, "s05": INCOMPLETE,
+                        "s1_in_pool": None, "s1_axis2_highconf": None, "status": INCOMPLETE,
+                        "reason": reason + notes})
         else:
             med = R.median_of_seed_medians(seed_readings)
             gates = {"s1_in_pool": (med >= floor) if floor is not None else None,
@@ -286,17 +377,40 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
             if incomplete_seeds and len(expected_seeds) > 1:
                 if missing_files:
                     # 排了多个 seed 只回来一部分：补跑未齐，不下结论（首轮单 seed 分诊不走此分支）
-                    row.update({"median_iptm": round(med, 6), "s05": PENDING, **no_gates, "status": PENDING,
+                    row.update({**ip_cols, "median_iptm": round(med, 6), "s05_iptm": None, "ipsae": None,
+                                "s05": PENDING, **no_gates, "status": PENDING,
                                 "reason": f"缺 seed {missing_files}（已排期未返回，补跑未齐，不下结论）" + notes})
                 else:
-                    row.update({"median_iptm": round(med, 6), "s05": INCOMPLETE, **no_gates, "status": INCOMPLETE,
+                    row.update({**ip_cols, "median_iptm": round(med, 6), "s05_iptm": None, "ipsae": None,
+                                "s05": INCOMPLETE, **no_gates, "status": INCOMPLETE,
                                 "reason": f"seed {incomplete_seeds} 有结果但读数非有限数，无法判定" + notes})
+            elif use_ipsae and med_ip is None:
+                # 启用了 ipSAE 轴却没有任何可计算的读数（典型：引擎没开 PAE 输出）→ 不下结论，不静默放行
+                why = "；".join(sorted(set(ip_bad.values()))) or "引擎未输出 full_data PAE"
+                row.update({**ip_cols, "median_iptm": round(med, 6), "s05_iptm": None, "ipsae": None,
+                            **no_gates, "s05": INCOMPLETE, "status": INCOMPLETE,
+                            "reason": f"ipSAE 轴已启用但没有任何可计算的读数（{why}），不下结论" + notes})
             else:
-                row.update({"median_iptm": round(med, 6),
-                            "s05": "DROP" if med < d_line else ("REVIEW" if med < r_line else "PASS"),
-                            **gates,
-                            "status": "LOW_SEEDS" if len(vals) < 3 else "OK",
-                            "reason": ("seed 数 <3，标签不可靠" if len(vals) < 3 else "") + notes})
+                iptm_state = "DROP" if med < d_line else ("REVIEW" if med < r_line else "PASS")
+                ip_state = None
+                if use_ipsae:
+                    ip_state = "DROP" if (i_d is not None and med_ip < i_d) else (
+                        "REVIEW" if (i_r is not None and med_ip < i_r) else "PASS")
+                state = _worse(iptm_state, ip_state)
+                reason = "seed 数 <3，标签不可靠" if len(vals) < 3 else ""
+                if ip_state in ("DROP", "REVIEW") and _AXIS_RANK[ip_state] < _AXIS_RANK[iptm_state]:
+                    line, name = (i_d, "弃置线") if ip_state == "DROP" else (i_r, "复核线")
+                    reason += (f"{'；' if reason else ''}ipSAE {med_ip_txt} 低于{name} {line}"
+                               f"（任一轴越线即降级；ipTM 轴 {iptm_state}）")
+                if use_ipsae and ip_bad:
+                    reason += (f"{'；' if reason else ''}ipSAE 缺 seed {sorted(ip_bad)} 的读数"
+                               f"（{'；'.join(sorted(set(ip_bad.values())))}），按其余 {n_ip_seeds} 个 seed 判定")
+                    if n_ip_seeds < 3:
+                        reason += "；ipSAE 可判 seed 数 <3"
+                low = len(vals) < 3 or (use_ipsae and n_ip_seeds < 3)
+                row.update({**ip_cols, "median_iptm": round(med, 6), "s05_iptm": iptm_state, "ipsae": ip_state,
+                            "s05": state, **gates, "status": "LOW_SEEDS" if low else "OK",
+                            "reason": reason + notes})
         rows.append(row)
     if csv_path:
         _write_csv(csv_path, rows)
@@ -311,7 +425,7 @@ def _write_csv(path: str, rows: List[Dict[str, Any]]) -> None:
     """即使本轮无行也写表头：旧 CSV 会被覆盖，不会被当成本轮产物。"""
     fields = ["candidate", "base_fingerprint", "engine_key", "protocol", "assembly", "n_seeds",
               "n_expected_seeds", "n_readings", "n_bad_readings", "n_misplaced", "n_unregistered", "missing_seeds",
-              "median_iptm",
+              "median_iptm", "median_ipsae", "s05_iptm", "ipsae", "n_ipsae_seeds", "ipsae_missing_seeds",
               "s05", "s1_in_pool", "s1_axis2_highconf", "status", "reason", "jobs"]
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with open(path, "w", newline="", encoding="utf-8") as fh:
@@ -329,6 +443,12 @@ def summarize_labels(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     no_result = [r["candidate"] for r in rows if NO_RESULT in (r.get("reason") or "")]
     misplaced = [r["candidate"] for r in rows if r.get("n_misplaced")]
     unregistered = [r["candidate"] for r in rows if r.get("n_unregistered")]
+    # 只报告模式（轴未启用）下缺 PAE 是预期情形，不算告警；只有 ipSAE 轴给出了判定又缺了部分 seed 才提示
+    ip_missing = [r["candidate"] for r in rows
+                  if r.get("ipsae") is not None and r.get("ipsae_missing_seeds", "-") != "-"]
+    ip_down = [r["candidate"] for r in rows
+               if r.get("ipsae") in ("DROP", "REVIEW")
+               and _AXIS_RANK[r["ipsae"]] < _AXIS_RANK.get(r.get("s05_iptm"), len(_AXIS_RANK))]
     versions: Dict[str, set] = collections.defaultdict(set)
     for r in rows:
         if r.get("base_fingerprint"):
@@ -338,4 +458,5 @@ def summarize_labels(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
             "PENDING": c[PENDING], "INCOMPLETE": c[INCOMPLETE],
             "low_seed_jobs": low, "incomplete_jobs": incomplete, "pending_jobs": pending,
             "no_result_jobs": no_result, "misplaced_jobs": misplaced, "unregistered_jobs": unregistered,
+            "ipsae_missing_jobs": ip_missing, "ipsae_downgraded": ip_down,
             "multi_version_candidates": multi}

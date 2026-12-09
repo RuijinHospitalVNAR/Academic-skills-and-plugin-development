@@ -41,6 +41,9 @@ python3 $CORE/pdd.py label --scenario $S --thresholds <已接受的阈值表> \
 # ⚠️ 补跑轮传 evaluation.jsonl（含已复用的历史 seed + 新提交）；只传 requests.jsonl 会漏算复用的 seed
 # 历史复用只认清单登记过的 result_path：结果范围里同名同 seed 但未登记的文件计入 n_unregistered 并忽略
 # ⚠️ 全部命中缓存时 schedule 会写出空 requests.jsonl：显式传空清单只报「无计划作业」，不会退回按作业名扫描
+# ipSAE（v0.9.12，只报告、未设门）：scenario 的 geometry.ipsae.report=true → labels.csv 多出 median_ipsae 列
+#    （variant=max，与 C0 基线脚本同口径）；Mol-1 须以 --need_atom_confidence true 运行才有 full_data PAE，
+#    没有的结果该列留空、不影响标签。要启用第二轴须在 gates.s05 填 ipsae_discard / ipsae_review（人工定线）
 
 # C0.5 全池分布诊断（WT 锚定线在 gates.s05，source=manual；派生表只作诊断，status=provisional 属预期）
 python3 $CORE/pdd.py calibrate --scenario $S --out <面板目录> \

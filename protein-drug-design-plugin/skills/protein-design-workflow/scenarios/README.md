@@ -71,6 +71,7 @@ scenarios/<id>/
 | 阈值表元数据核验（场景/引擎/协议口径、ready/provisional、接受状态） | 正式门值本身（`gates.*`，source=s00/manual）与是否接受派生表 |
 | 作业名携带输入指纹短标识；一份结果只登记给一个输入指纹 | 候选 id 命名规则 |
 | 候选×输入版本归并（`label`/`geometry --requests`：按 base_fingerprint 分组，首轮+补跑合并，不同输入版本分别输出；清单即预期 seed 集合，部分完成 → PENDING）；评估清单 `evaluation.jsonl`（已复用 + 新提交）与历史复用结果自动纳入（清单按 引擎/协议/作业名/seed 四元组索引，同名多 seed 历史作业可评估；只认清单登记过的 `result_path`，未登记文件计入 `n_unregistered` 并忽略）；结构按完整样本编号匹配 | 各判据对候选的解读；首轮单 seed 分诊的解读 |
+| ipSAE 读数（官方 ipsae.py 原样副本）：`label` 第二轴「任一轴越线即降级」、`geometry` 结构级判据、只报告模式；缺 PAE 不静默放行，不拿别的样本的 PAE 顶替 | 是否启用第二轴与门线（**按引擎各自标定**，`calibrate` 不派生）、variant 口径（max / asym）、是否只报告 |
 | 几何三态判定（PASS / FAIL / INCOMPLETE）；缺必需读数不静默放行 | 启用哪些判据、参照结构与 applies_to |
 | MSA 封装（Mol-1/OD 路径字段；AF3 v1 内联正文 / v2 路径）与按正文计算的缓存身份 | 引擎版本与 `msa_delivery` |
 | S0.0 阈值推导规则（分位带、同型铁律、分离度校验） | 对照序列与身份证据、背景层 glob、定锚区间覆盖 |
