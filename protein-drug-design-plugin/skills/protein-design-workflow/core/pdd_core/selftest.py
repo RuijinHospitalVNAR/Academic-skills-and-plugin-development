@@ -7,11 +7,11 @@
   4. 用一份**合成场景**（虚构靶点与序列）跑通 validate → build-controls → calibrate → apply-gates → label
   5. 占位符解析：未提供时报错，提供后通过
   6. 提交前去重、缓存复用、按需补种子、缓存归属、阈值元数据、候选×输入版本打标、预期 seed 集合、
-     重复 seed 与调度同口径、空清单语义
+     重复 seed 与调度同口径、空清单语义、结果归属（放错目录不认领）、重叠 glob 去重、PENDING 无 S1 信号
   6b. 双引擎共用一份计划时分别登记缓存
   7. AF3 v1 MSA 内联 / v2 路径封装、落盘校验、按内容计算的指纹、按协议选择的对照 seeds
   8. 几何判定：缺必需读数 / 样本解析失败 → INCOMPLETE；补跑未齐 → PENDING；按候选×输入指纹分组；
-     已排期无 summary 的作业合成记录不消失
+     已排期无 summary 的作业合成记录不消失；按协议过滤清单；放错目录不认领
 """
 from __future__ import annotations
 
@@ -520,9 +520,37 @@ def _test_scheduling() -> None:
         assert part["n_expected_seeds"] == 3 and part["n_seeds"] == 2, part
         assert part["s05"] == "PENDING" and part["status"] == "PENDING" and part["missing_seeds"] == "1002", part
         assert "补跑未齐" in part["reason"], part
+        # PENDING 不给 S1 晋级信号：下游若只筛 s1_* 两列，不能提前推进未完成的候选（中位数保留供查看）
+        assert part["s1_in_pool"] is None and part["s1_axis2_highconf"] is None, part
+        assert part["median_iptm"] == 0.95, part
         summ = labeling.summarize_labels(part_rows)
         assert summ["PENDING"] == 1 and summ["PASS"] == 0 and summ["pending_jobs"] == ["part"], summ
-        # 补齐最后一个 seed → 恢复正常打标
+
+        # ---- P1 回归：结果放错目录（把 seed 1002 的输出塞进 seed 1000 的作业目录）不认领任何预期 seed ----
+        req1000 = next(r for r in (json.loads(line) for line in open(part_plan["requests"], encoding="utf-8") if line.strip())
+                       if r["seed"] == 1000)
+        req1002 = next(r for r in (json.loads(line) for line in open(part_plan["requests"], encoding="utf-8") if line.strip())
+                       if r["seed"] == 1002)
+        wrong_dir = os.path.join(tmp, "misplaced_run", "primary_out", "g0", req1000["job_name"],
+                                 "seed_1002", "predictions")
+        os.makedirs(wrong_dir)
+        with open(os.path.join(wrong_dir, f"{req1002['job_name']}_summary_confidence_sample_0.json"), "w") as fh:
+            json.dump({"iptm": 0.99}, fh)
+        mis_glob = os.path.join(tmp, "misplaced_run", "**", "*summary_confidence_sample_0.json")
+        mis_rows = labeling.label(scn, thr, [os.path.join(tmp, "part_run", "**", "*.json"), mis_glob],
+                                  requests=[part_plan["requests"]])
+        mis = mis_rows[0]
+        # 旧版：目录里的 job 名命中清单 → 认领 seed 1002 → 3/3 PASS；现在核对 seed → 仍是 PENDING
+        assert mis["s05"] == "PENDING" and mis["n_seeds"] == 2 and mis["missing_seeds"] == "1002", mis
+        assert mis["n_misplaced"] == 1 and "放错目录" in mis["reason"], mis
+        assert mis["s1_in_pool"] is None and mis["s1_axis2_highconf"] is None, mis
+        assert labeling.summarize_labels(mis_rows)["misplaced_jobs"] == ["part"]
+        # 几何同样不认领放错目录的结果：job 仍按缺结果合成记录
+        recs_mis = geometry.collect_records(scn, os.path.join(tmp, "misplaced_run"),
+                                            requests=[part_plan["requests"]])
+        assert len(recs_mis) == 3 and all(r["missing_result"] for r in recs_mis), recs_mis
+
+        # 补齐最后一个 seed → 恢复正常打标（S1 判定随之给出）
         req = next(r for r in (json.loads(line) for line in open(part_plan["requests"], encoding="utf-8") if line.strip())
                    if r["seed"] == 1002)
         _fake_result(tmp, req["job_name"], 1002, 0.95, root="part_run2")
@@ -530,7 +558,23 @@ def _test_scheduling() -> None:
                                               os.path.join(tmp, "part_run2", "**", "*.json")],
                                    requests=[part_plan["requests"]])
         assert part_rows[0]["s05"] == "PASS" and part_rows[0]["n_seeds"] == 3, part_rows
+        assert part_rows[0]["s1_in_pool"] is True and part_rows[0]["s1_axis2_highconf"] is True, part_rows[0]
         sched_cfg["initial_seeds"] = 1  # 恢复：首轮单 seed 分诊口径不受影响
+
+        # ---- P2 回归：重叠的 --results 路径按规范化文件路径去重，不同文件的独立重复测量保留 ----
+        # far 只有 seed 1000：results/ 0.10 与 results_again/ 0.11 两份独立读数 → 中位 0.105
+        far_glob = os.path.join(tmp, "results", "far--s05--primary--seed1000--*",
+                                "seed_1000", "predictions", "*.json")
+        ov_rows = labeling.label(scn, thr, [os.path.join(tmp, "results", "**", "*.json"), far_glob,
+                                            os.path.join(tmp, "results_again", "**", "*.json")],
+                                 requests=[request_path, second_req])
+        far_ov = next(r for r in ov_rows if r["candidate"] == "far")
+        # 旧版：far_glob 与 results/** 重叠 → 0.10 被计两遍 → 中位 0.10；现在按路径去重 → 0.105
+        assert far_ov["n_readings"] == 2 and abs(far_ov["median_iptm"] - 0.105) < 1e-9, far_ov
+        no_overlap = labeling.label(scn, thr, [os.path.join(tmp, "results", "**", "*.json"),
+                                               os.path.join(tmp, "results_again", "**", "*.json")],
+                                    requests=[request_path, second_req])
+        assert next(r for r in no_overlap if r["candidate"] == "far")["median_iptm"] == far_ov["median_iptm"]
 
         # ---- P2 回归：显式空清单 ≠ 省略 --requests；空跑覆盖旧报告 ----
         empty_manifest = os.path.join(tmp, "empty_requests.jsonl")
@@ -884,6 +928,33 @@ def _test_geometry_states() -> None:
         empty = os.path.join(tmp, "empty.jsonl")
         open(empty, "w").close()
         assert geometry.collect_records(scn3, out, requests=[empty]) == []  # 显式空清单 ≠ 省略 --requests
+        # 结果放错目录：把 seed 1001 的输出放进 jobB（清单 seed 1000）→ 不认领，jobB 仍按缺结果合成记录
+        wrong = os.path.join(out, "primary_out", "g0", "jobB", "seed_1001", "predictions")
+        os.makedirs(wrong)
+        with open(os.path.join(wrong, "jobB_summary_confidence_sample_0.json"), "w") as fh:
+            json.dump({"iptm": 0.5}, fh)
+        recs = geometry.collect_records(scn3, out, requests=[manifest])
+        assert len(recs) == 2, recs
+        assert next(r for r in recs if r["job"] == "jobB")["missing_result"] is True, recs  # 放错目录不认领
+        # --protocol s05：同 seed 的 s1 清单记录不混入
+        with open(manifest, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"job_name": "jobS1", "id": "cS1", "protocol": "s1", "engine_key": "primary",
+                                 "seed": 1000, "base_fingerprint": "fpS1"}) + "\n")
+        d1 = os.path.join(out, "primary_out", "g0", "jobS1", "seed_1000", "predictions")
+        os.makedirs(d1)
+        with open(os.path.join(d1, "jobS1_summary_confidence_sample_0.json"), "w") as fh:
+            json.dump({"iptm": 0.7}, fh)
+        recs_s05 = geometry.collect_records(scn3, out, requests=[manifest], protocol="s05")
+        assert all(r["job"] != "jobS1" for r in recs_s05), recs_s05  # 旧版：同 seed 的 s1 记录会被读进来
+        recs_all = geometry.collect_records(scn3, out, requests=[manifest])
+        assert any(r["job"] == "jobS1" for r in recs_all), recs_all  # 不给 --protocol 则按清单全收
+        # 恢复清单（去掉 jobS1）供后续断言
+        with open(manifest, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"job_name": "jobA", "id": "cA", "protocol": "s05", "engine_key": "primary",
+                                 "seed": 1000, "base_fingerprint": "fpA"}) + "\n")
+            fh.write(json.dumps({"job_name": "jobB", "id": "cB", "protocol": "s05", "engine_key": "primary",
+                                 "seed": 1000, "base_fingerprint": "fpB"}) + "\n")
+        recs = geometry.collect_records(scn3, out, requests=[manifest])
         rows_g, srows_g = geometry.evaluate_batch(scn3, recs)
         assert len(rows_g) == 2 and all("err" in r for r in rows_g), rows_g
         sA = next(s for s in srows_g if s["candidate"] == "cA")

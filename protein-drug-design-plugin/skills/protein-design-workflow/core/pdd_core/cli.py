@@ -196,6 +196,11 @@ def cmd_label(a) -> int:
         print(f"⚠️ 已排期但无结果文件的候选 {len(s['no_result_jobs'])} 个: {s['no_result_jobs'][:8]}")
     elif s["incomplete_jobs"]:
         print(f"⚠️ 缺有限读数 {len(s['incomplete_jobs'])} 个: {s['incomplete_jobs'][:8]}")
+    if s.get("misplaced_jobs"):
+        print(f"⚠️ {len(s['misplaced_jobs'])} 个候选有结果 seed 与清单不符（放错目录，已忽略）: "
+              f"{s['misplaced_jobs'][:8]}")
+    if s["pending_jobs"] or s["incomplete_jobs"]:
+        print("  （PENDING / INCOMPLETE 的候选 s1_in_pool 与 s1_axis2_highconf 均为空，不会被当作晋级信号）")
     if a.csv:
         print("->", a.csv + ("" if rows else "（本轮无行，已写为仅表头；旧文件不会残留）"))
     if not rows:
@@ -218,7 +223,8 @@ def cmd_geometry(a) -> int:
     elif a.protocol:
         seeds = scn.protocol_seeds(a.protocol)
     recs = geometry.collect_records(scn, a.root, engine_key=a.engine, allowed_seeds=seeds,
-                                    sample=None if a.all_samples else 0, requests=a.requests)
+                                    sample=None if a.all_samples else 0, requests=a.requests,
+                                    protocol=a.protocol)
     out_dir = a.out or os.path.join(a.root, "geometry")
     if not recs:
         # 空跑也要覆盖旧报告：旧的 geometry_summary.csv 不能被当成本轮产物

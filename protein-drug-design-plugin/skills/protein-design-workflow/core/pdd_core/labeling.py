@@ -100,6 +100,7 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
     groups: Dict[Tuple[str, str, str, str, Optional[str]], Dict[int, List[float]]] = {}
     jobs_of: Dict[Tuple[str, str, str, str, Optional[str]], set] = {}
     bad: Dict[Tuple[str, str, str, str, Optional[str]], int] = {}
+    misplaced: Dict[Tuple[str, str, str, str, Optional[str]], int] = {}
     expected: Dict[Tuple[str, str, str, str, Optional[str]], Set[int]] = {}
     scanned: Dict[Tuple[str, str, str, str, Optional[str]], Set[int]] = {}
     if use_manifest:
@@ -113,8 +114,14 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
             jobs_of.setdefault(key, set()).add(job)
             if meta.get("seed") is not None:
                 expected.setdefault(key, set()).add(int(meta["seed"]))
+    seen_paths: Set[str] = set()
     for pat in results_globs:
         for rec in R.scan_records(pat, engine, allowed_seeds=allowed, sample=0):
+            # 重叠的 --results glob：同一结果文件（规范化路径）只计一次；不同文件的同 seed 读数是独立重复测量，保留
+            sp = os.path.abspath(os.path.expanduser(rec["summary_path"]))
+            if sp in seen_paths:
+                continue
+            seen_paths.add(sp)
             job = rec["job"]
             if use_manifest:
                 meta = job_map.get(job)
@@ -122,6 +129,11 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
                     continue  # 不属于本计划（含改过输入前的旧作业名）
                 key = (meta["id"], engine_key, protocol, meta["assembly"] or default_assembly,
                        meta["base_fingerprint"])
+                # 结果归属核验：结果目录里的 seed 必须等于清单中该作业的 seed（引擎/协议/作业名已由上面核对）。
+                # 放错目录的结果（如把 seed 1001 的输出塞进 seed 1000 的作业目录）不认领任何预期 seed。
+                if meta.get("seed") is not None and int(rec["seed"]) != int(meta["seed"]):
+                    misplaced[key] = misplaced.get(key, 0) + 1
+                    continue
                 scanned.setdefault(key, set()).add(int(rec["seed"]))
             else:
                 key = (job, engine_key, protocol, default_assembly, None)
@@ -142,42 +154,44 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
         vals = [v for v in per_seed.values() if v is not None]
         n_readings = sum(len(v) for v in seed_readings.values())
         n_bad = bad.get(key, 0)
+        n_misplaced = misplaced.get(key, 0)
         expected_seeds = expected.get(key, set())
         missing_files = sorted(expected_seeds - scanned.get(key, set()))       # 连结果文件都没有
         incomplete_seeds = sorted(expected_seeds - set(per_seed))              # 缺文件或读数非有限
+        notes = (f"；{n_bad} 条非有限读数被拒" if n_bad else "") + \
+                (f"；{n_misplaced} 份结果 seed 与清单不符（放错目录，已忽略）" if n_misplaced else "")
         row: Dict[str, Any] = {"candidate": cand, "engine_key": ekey, "protocol": proto, "assembly": asm,
                                "base_fingerprint": base_fp, "n_seeds": len(vals),
                                "n_expected_seeds": len(expected_seeds) or None,
                                "n_readings": n_readings, "n_bad_readings": n_bad,
-                               "missing_seeds": _seeds_text(missing_files),
+                               "n_misplaced": n_misplaced, "missing_seeds": _seeds_text(missing_files),
                                "jobs": ";".join(sorted(jobs_of.get(key, set())))}
         if not vals:
             reason = NO_RESULT if (n_readings == 0 and base_fp is not None) else "无非有限读数"
             if missing_files:
                 reason += f"；缺 seed {missing_files}（已排期未返回）"
-            if n_bad:
-                reason += f"；{n_bad} 条非有限读数被拒"
             row.update({"median_iptm": None, "s05": INCOMPLETE, "s1_in_pool": None,
-                        "s1_axis2_highconf": None, "status": INCOMPLETE, "reason": reason})
+                        "s1_axis2_highconf": None, "status": INCOMPLETE, "reason": reason + notes})
         else:
             med = R.median_of_seed_medians(seed_readings)
             gates = {"s1_in_pool": (med >= floor) if floor is not None else None,
                      "s1_axis2_highconf": (med >= axis2) if axis2 is not None else None}
-            extra = f"；{n_bad} 条非有限读数被拒" if n_bad else ""
+            # PENDING / INCOMPLETE 不给 S1 晋级信号：下游若只筛 s1_* 两列，不能提前推进未完成/无法判定的候选
+            no_gates = {"s1_in_pool": None, "s1_axis2_highconf": None}
             if incomplete_seeds and len(expected_seeds) > 1:
                 if missing_files:
                     # 排了多个 seed 只回来一部分：补跑未齐，不下结论（首轮单 seed 分诊不走此分支）
-                    row.update({"median_iptm": round(med, 6), "s05": PENDING, **gates, "status": PENDING,
-                                "reason": f"缺 seed {missing_files}（已排期未返回，补跑未齐，不下结论）" + extra})
+                    row.update({"median_iptm": round(med, 6), "s05": PENDING, **no_gates, "status": PENDING,
+                                "reason": f"缺 seed {missing_files}（已排期未返回，补跑未齐，不下结论）" + notes})
                 else:
-                    row.update({"median_iptm": round(med, 6), "s05": INCOMPLETE, **gates, "status": INCOMPLETE,
-                                "reason": f"seed {incomplete_seeds} 有结果但读数非有限数，无法判定" + extra})
+                    row.update({"median_iptm": round(med, 6), "s05": INCOMPLETE, **no_gates, "status": INCOMPLETE,
+                                "reason": f"seed {incomplete_seeds} 有结果但读数非有限数，无法判定" + notes})
             else:
                 row.update({"median_iptm": round(med, 6),
                             "s05": "DROP" if med < d_line else ("REVIEW" if med < r_line else "PASS"),
                             **gates,
                             "status": "LOW_SEEDS" if len(vals) < 3 else "OK",
-                            "reason": ("seed 数 <3，标签不可靠" if len(vals) < 3 else "") + extra})
+                            "reason": ("seed 数 <3，标签不可靠" if len(vals) < 3 else "") + notes})
         rows.append(row)
     if csv_path:
         _write_csv(csv_path, rows)
@@ -191,8 +205,8 @@ def _sort_key(r: Dict[str, Any]) -> Tuple[int, float]:
 def _write_csv(path: str, rows: List[Dict[str, Any]]) -> None:
     """即使本轮无行也写表头：旧 CSV 会被覆盖，不会被当成本轮产物。"""
     fields = ["candidate", "base_fingerprint", "engine_key", "protocol", "assembly", "n_seeds",
-              "n_expected_seeds", "n_readings", "n_bad_readings", "missing_seeds", "median_iptm", "s05",
-              "s1_in_pool", "s1_axis2_highconf", "status", "reason", "jobs"]
+              "n_expected_seeds", "n_readings", "n_bad_readings", "n_misplaced", "missing_seeds", "median_iptm",
+              "s05", "s1_in_pool", "s1_axis2_highconf", "status", "reason", "jobs"]
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with open(path, "w", newline="", encoding="utf-8") as fh:
         w = csv.DictWriter(fh, fieldnames=fields, extrasaction="ignore")
@@ -207,6 +221,7 @@ def summarize_labels(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     incomplete = [r["candidate"] for r in rows if r["s05"] == INCOMPLETE]
     pending = [r["candidate"] for r in rows if r["s05"] == PENDING]
     no_result = [r["candidate"] for r in rows if NO_RESULT in (r.get("reason") or "")]
+    misplaced = [r["candidate"] for r in rows if r.get("n_misplaced")]
     versions: Dict[str, set] = collections.defaultdict(set)
     for r in rows:
         if r.get("base_fingerprint"):
@@ -215,4 +230,4 @@ def summarize_labels(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     return {"n": len(rows), "DROP": c["DROP"], "REVIEW": c["REVIEW"], "PASS": c["PASS"],
             "PENDING": c[PENDING], "INCOMPLETE": c[INCOMPLETE],
             "low_seed_jobs": low, "incomplete_jobs": incomplete, "pending_jobs": pending,
-            "no_result_jobs": no_result, "multi_version_candidates": multi}
+            "no_result_jobs": no_result, "misplaced_jobs": misplaced, "multi_version_candidates": multi}

@@ -421,13 +421,16 @@ def _verdict(scn: Scenario, row: Dict[str, Any], crit: Dict[str, Any], role: str
 def collect_records(scn: Scenario, root: str, *, engine_key: str = "primary",
                     allowed_seeds: Optional[Iterable[int]] = None,
                     sample: Optional[int] = None,
-                    requests: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+                    requests: Optional[List[str]] = None,
+                    protocol: Optional[str] = None) -> List[Dict[str, Any]]:
     """从引擎输出目录收集 (候选, 输入指纹, job, seed, sample, 结构, summary) 记录。sample=None 收全部样本。
 
     给 requests（schedule 的 requests.jsonl）时按作业名映射回候选与输入指纹：首轮与补跑的不同作业名
     归并到同一候选同一输入版本；不在清单内的作业名跳过（含改过输入前的旧作业）。
-    **清单即预期集合**：已排期但连 summary 都没有的作业合成一条 `missing_result=True` 的记录
-    （structure/summary 为 None），评估时进入 INCOMPLETE，不会从报告中消失。
+    **结果归属按引擎 / 协议 / 作业名 / seed 四重核对**：给了 protocol 只认该协议的清单作业（同 seed 的
+    其他协议记录不混入）；结果目录里的 seed 必须等于清单中该作业的 seed，放错目录的结果不认领该作业。
+    **清单即预期集合**：已排期但连 summary 都没有（或结果放错目录未被认领）的作业合成一条
+    `missing_result=True` 的记录（structure/summary 为 None），评估时进入 INCOMPLETE，不会从报告中消失。
     **显式传入空清单 ≠ 省略 --requests**：空清单返回 []，不退回按作业名扫描。
     不给清单时保留旧口径：没有结构文件的记录跳过。
     """
@@ -444,6 +447,10 @@ def collect_records(scn: Scenario, root: str, *, engine_key: str = "primary",
             meta = job_map.get(rec["job"])
             if meta is None or meta["engine_key"] != engine_key:
                 continue
+            if protocol is not None and meta["protocol"] != protocol:
+                continue  # --protocol 给定：只认该协议的清单作业，同 seed 的其他协议记录不混入
+            if meta.get("seed") is not None and int(rec["seed"]) != int(meta["seed"]):
+                continue  # 结果放错目录：不认领该作业（留待合成缺结果记录）
             covered.add(rec["job"])
             recs.append({"candidate": meta["id"], "base_fingerprint": meta["base_fingerprint"],
                          "protocol": meta["protocol"], "engine_key": meta["engine_key"],
@@ -461,6 +468,8 @@ def collect_records(scn: Scenario, root: str, *, engine_key: str = "primary",
         allowed = set(int(s) for s in allowed_seeds) if allowed_seeds is not None else None
         for job, meta in sorted(job_map.items()):
             if meta["engine_key"] != engine_key or job in covered:
+                continue
+            if protocol is not None and meta["protocol"] != protocol:
                 continue
             if allowed is not None and meta.get("seed") is not None and int(meta["seed"]) not in allowed:
                 continue

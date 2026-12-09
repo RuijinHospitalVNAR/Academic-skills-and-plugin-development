@@ -157,16 +157,26 @@ python3 pdd.py schedule --scenario ../scenarios/<id> --protocol s05 \
 - **清单即预期结果集合**：已排期但没有任何结果文件 → `INCOMPLETE`（「已排期但无结果文件」）；排了多个 seed
   只返回一部分 → **`PENDING`**（补跑未齐，不下结论；`missing_seeds` 列出缺的 seed）；有结果但读数非有限 →
   `INCOMPLETE`。首轮单 seed 分诊（预期 1、返回 1）保留原 `LOW_SEEDS` 口径。整批没有匹配结果时命令返回 1，
-  `--csv` 只写表头覆盖旧文件。seed 数 <3 标 `LOW_SEEDS`。
+  `--csv` 只写表头覆盖旧文件。seed 数 <3 标 `LOW_SEEDS`。**`PENDING` / `INCOMPLETE` 行的 `s1_in_pool` 与
+  `s1_axis2_highconf` 一律为空**——下游若只筛这两列，不会把未完成或无法判定的候选提前推进；`median_iptm`
+  保留供查看。
+- **结果归属按引擎 / 协议 / 作业名 / seed 四重核对**：结果目录解析出的 job 名必须在清单中且引擎、协议一致，
+  **目录里的 seed 必须等于清单中该作业的 seed**。放错目录的结果（如把 seed 1001 的输出塞进 seed 1000 的
+  作业目录）不认领任何预期 seed，计入 `n_misplaced` 并在 `reason` 注明「放错目录，已忽略」——该 seed 仍按
+  缺结果处理（PENDING / INCOMPLETE），不会凑成 PASS。
+- **重叠的 `--results` glob 按规范化文件路径去重**：同一结果文件只计一次；来自**不同文件**的同 seed 读数是
+  独立重复测量，照常保留并按 seed 取中位。
 - **显式空清单 ≠ 省略 `--requests`**：全部命中缓存时 `schedule` 会生成空 `requests.jsonl`；显式传入空清单的
   `label`/`geometry` 只报告「清单中没有本引擎/协议的计划作业（空清单）」，**不退回按作业名扫描**目录中的
   其他作业。省略 `--requests` 才是按作业名的兼容口径。
 - `geometry --requests`：同样按「候选 × 输入指纹」归并，汇总行带 `base_fingerprint` / `protocol` /
-  `engine_key` / `n_expected_seeds` / `n_missing_results` / `missing_seeds`。**已排期但连 summary 都没有的
-  作业合成一条记录**（评估 → INCOMPLETE），不会从报告中消失。样本级 PASS / FAIL / INCOMPLETE；候选级四态：
-  有判据不满足的实证或穿插 → FAIL；排了多个 seed 但有作业缺结果文件 → **PENDING**；无失败实证但有样本缺
-  必需读数或解析失败 → INCOMPLETE；否则 PASS。**通过率以全部样本为分母**（解析失败或缺结构的样本计入分母、
-  不计为通过）。整批无记录时返回 1，并用空表覆盖旧的 `geometry_summary.csv` / `geometry_samples.csv` / 报告。
+  `engine_key` / `n_expected_seeds` / `n_missing_results` / `missing_seeds`。**给了 `--protocol` 只认该协议的
+  清单作业**（同 seed 的其他协议记录不混入）；同样核对结果 seed 与清单 seed，放错目录不认领。
+  **已排期但连 summary 都没有（或未被认领）的作业合成一条记录**（评估 → INCOMPLETE），不会从报告中消失。
+  样本级 PASS / FAIL / INCOMPLETE；候选级四态：有判据不满足的实证或穿插 → FAIL；排了多个 seed 但有作业缺
+  结果文件 → **PENDING**；无失败实证但有样本缺必需读数或解析失败 → INCOMPLETE；否则 PASS。
+  **通过率以全部样本为分母**（解析失败或缺结构的样本计入分母、不计为通过）。整批无记录时返回 1，并用空表
+  覆盖旧的 `geometry_summary.csv` / `geometry_samples.csv` / 报告。
 - 「已启用且对该角色适用」的判据缺读数才算 INCOMPLETE；显式关闭（null）、仅报告、参照类判据不在
   `applies_to` 内的指标不参与判定。
 

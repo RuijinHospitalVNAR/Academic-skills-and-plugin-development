@@ -47,9 +47,12 @@ python3 $CORE/pdd.py label --scenario $S --thresholds <面板目录>/s00_thresho
        --results '<首轮 glob>' '<补跑 glob>' \
        --requests <首轮目录>/requests.jsonl --requests <补种子目录>/requests.jsonl --csv labels.csv
 # 同一候选改过输入 = 两个输入版本，分别输出并告警（只传一版清单 = 选定该版本）
-# 清单即预期 seed 集合：排了 5 个 seed 只回 4 个 → PENDING（补跑未齐，不下结论），missing_seeds 列出缺的 seed
+# 清单即预期 seed 集合：排了 5 个 seed 只回 4 个 → PENDING（补跑未齐，不下结论），missing_seeds 列出缺的 seed；
+# PENDING/INCOMPLETE 行的 s1_in_pool / s1_axis2_highconf 为空，不会被当作晋级信号
+# 结果归属按引擎/协议/作业名/seed 核对：放错目录的结果不认领（n_misplaced），不会凑成 PASS
 # 已排期无结果 / 读数非有限的候选标为 INCOMPLETE；整批无结果 rc=1 且旧 CSV 被表头覆盖
 # ⚠️ 全部命中缓存时 schedule 会写出空 requests.jsonl：显式传空清单只报「无计划作业」，不要误当成按作业名扫描
+# ⚠️ 多个 --results glob 重叠时同一文件只计一次；不同文件的独立重复测量照常保留
 
 # 4) 候选池（RFD4 生成结果 → 谱系去重 → Mol-1/OD 输入）
 python3 $CORE/pdd.py pool --scenario $S --gen-dir <生成 out_dir> --out <池目录> --protocol s1
@@ -60,6 +63,7 @@ python3 $CORE/pdd.py geometry --scenario $S --root <引擎输出根> \
 # 已启用判据缺读数（如参照结构未给、SASA 不可用、pair 读数缺失）→ INCOMPLETE 并在 missing 列说明
 # 给了 --requests 时：已排期但连 summary 都缺的作业合成记录进入 INCOMPLETE，不会从报告里消失；
 # 排了多个 seed 但补跑没齐 → PENDING；整批无记录 → rc=1 并用空表覆盖旧报告
+# 给了 --protocol 时只认该协议的清单作业（同 seed 的其他协议记录不混入）；放错目录的结果不认领
 ```
 
 ## 3. 配置示例（关键字段，完整见 `scenario.yaml`）
