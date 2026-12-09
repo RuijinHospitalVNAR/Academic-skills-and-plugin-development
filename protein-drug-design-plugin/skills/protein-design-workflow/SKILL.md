@@ -167,9 +167,20 @@ AF3 日常不再使用 (CC-BY-NC 合规考虑 + Mol-1 实测更强)。**唯一�
 ② **噪声决定能不能排序**：设计内 seed SD 中位 → 5-seed 中位 SE ≈ 1.25·SD/√5、亲子差 SE ≈ 1.41×；
 100-seed 亲子差 SE 再降一个量级 → **5-seed 级别不做亲子排序**，排序留到 S1。
 ③ **提交前不再制造完全重复作业；已有重复读数保留合并**：同序列先只派一个代表，再按完整输入+seed
-指纹复用结果。`schedule` →（外部运行器）→ `cache --requests` → `schedule --cache --thresholds`；
+指纹复用结果。`schedule` →（外部运行器）→ `cache --requests` → `schedule --cache`；
 不同靶点/链组成/MSA 内容/引擎版本/执行选项绝不因同序列而复用。历史同输入重复读数仍合并，
 不用于触发新预测；旧口径「只留先遇到的一条」顺序相关且丢弃测量信息。
+⑥ **打标与几何以候选为单位，不以作业名为单位**（2026-12-09 定稿）：`schedule` 按 seed 拆作业、首轮与
+补跑又是不同作业名，按作业名分组会把一个候选的 5 个 seed 打成 5 条标签。`label --requests` /
+`geometry --requests` 按请求清单把作业名映射回候选，按「候选 × 引擎 × 协议 × 体系」归并，seed 是
+统计单位；作业名自带输入指纹短标识，改过输入的同名计划不会复用旧结果，一份结果只能登记给一个输入。
+⑦ **阈值表有状态、几何有三态**：`calibrate` 派生表 `status=ready/provisional`、`accepted=false`；
+缺对照或分离度未通过的临时表不得驱动补种子或打标，写回场景正式门才算接受（ready 但未接受只能
+`label --allow-unaccepted` 探索性标注）。几何判定 PASS / FAIL / INCOMPLETE——已启用且适用的判据缺读数
+标 INCOMPLETE 并附原因，不得静默放行；显式关闭或对当前角色不适用的指标不参与判定。
+⑧ **MSA 封装跟随引擎**：Mol-1/OD 写 `unpairedMsaPath`；AF3 v1 的 `unpairedMsa` 必须是 A3M **正文**
+（写成路径会被当作一条序列），v2 可写 `unpairedMsaPath`。缓存身份按 MSA **正文**哈希，内联与路径
+只是同一内容的两种封装；旧规则缓存行不再匹配，历史结果须重新 schedule + `cache --requests` 登记核实。
 ④ **引擎跨运行不可复现**：同一序列+受体+MSA+seed 在不同 job 读数不同，量级与单 seed 噪声同阶；
 `calibrate` 会输出 `between_run_sd_median`，小于它的差异不得当作信号，也不作为反复重跑相同作业的理由。
 ⑤ **少种子初筛是算力调度选择，不是效率证明**：1 seed 与 5 seeds 的差异不能由一个案例外推。
@@ -195,8 +206,11 @@ GLP1R 因正式门值未接受暂不自动判定。调度不自动淘汰或改�
 [scenarios/README.md](scenarios/README.md)。
 
 **常用命令**（`CORE=core`）：
-`validate` → `build-controls` →（跑引擎）→ `calibrate` → `label`；生成侧 `pool` →（跑引擎）→ `geometry`；
-`selftest` 做核心自检（含「核心源码无场景 token」的 lint）。
+`validate` → `build-controls` →（跑引擎）→ `calibrate` →（`--update-gates` 写回并同步 scenario.yaml = 接受）
+→ `schedule` →（跑引擎）→ `cache --requests` → `schedule --cache`（补种子）→ `label --requests`；
+生成侧 `pool` →（跑引擎）→ `geometry --requests`；`selftest` 做核心自检（8 组回归用例，含「核心源码无
+场景 token」的 lint；GitHub Actions 在 push/PR 跑同一入口）。运行依赖：Python ≥3.10 + pyyaml + numpy +
+biopython；真实场景还需各案例 `sequences/`、MSA 与参照结构等外部资产（公开仓库不含，见 scenarios/README）。
 
 **边界铁律**：不要把场景逻辑写回核心，也不要在核心里加 `if target == ...`；核心不认识的场景需求
 走 `plugins.metrics_module`（需计算）或 `extras`（仅承载），二者都会被 `validate`/`show` 显式列出。

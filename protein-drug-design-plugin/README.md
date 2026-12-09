@@ -2,7 +2,7 @@
 
 [English](README_EN.md) | 简体中文
 
-蛋白质药物设计**全链路**技能插件（v0.9.4，**48 项技能**）：
+蛋白质药物设计**全链路**技能插件（v0.9.5，**48 项技能**）：
 
 - **计算主线**（5 项自研技能，实证固化）：**序列/结构鉴定 → AI 结构预测与批量分析 → 分子动力学验证 → 结合能与机制深化 → 亲和力成熟**
 - **管理与元技能**（5 项）：skill-manager、periodic-review、project-viz、cognitive-profile、research-dream
@@ -100,6 +100,18 @@ FASTA ──[seq-struct-analysis]──> 家族归属+结构锚点
 
 技能分两层：**description**（常驻系统提示、决定触发，受众最先看到）——已全部双语化（中文技能补 `EN:` 摘要行，英文技能补中文触发词行）；**正文与 references**（触发后才加载）——保持中文为主：实证记录为中文原文，机械翻译易失真，重参考资料按需逐步英文化。
 
+### 运行依赖、自检入口与外部资产（protein-design-workflow 核心）
+
+- **Python 依赖**：Python ≥3.10 + `pyyaml`（场景配置）+ `numpy`（分位数）+ `biopython`（几何门，按需导入）。
+  schema 校验器零依赖；`pip install pyyaml numpy biopython` 即可。
+- **自检入口**：`python3 skills/protein-design-workflow/core/pdd.py selftest`——8 组回归用例只用合成场景，
+  **不需要任何外部资产**；GitHub Actions（`.github/workflows/core-selftest.yml`）在 push/PR 时跑同一入口
+  （Python 3.10/3.12 矩阵），并检查公开仓库不含案例 `sequences/`、干净克隆对真实场景报缺资产、模板按设计在 id 处失败。
+- **真实场景的外部资产**：三个案例（`mc4r-vnar` / `glp1r-vhh` / `tnfr1-vhh`）的靶点/对照 `sequences/`、
+  MSA、参照结构与引擎输出**不在公开仓库**（`.gitignore` 排除）。干净克隆 `validate` 会明确报缺哪些资产，
+  按各案例 README 放置后即可通过；本地「完整案例验证通过」与「公开仓库内容」是两件事。
+  结构预测引擎（Mol-1 / OpenDDE / AlphaFold3）由部署端提供，核心只生成输入与解析结果，不调度 GPU。
+
 ## 技能生命周期管理（skill-manager）
 
 内置 `skill-manager` 技能管理本插件全部技能的**添加/合并/下架**：
@@ -131,6 +143,7 @@ FASTA ──[seq-struct-analysis]──> 家族归属+结构锚点
 
 ## 版本
 
+- **v0.9.5**（2026-12-09）：功能评估修复——① AF3 MSA 兼容：v1 `unpairedMsa` 写 A3M 正文（旧版误写路径），v2 可切 `msa_delivery: path`；落盘校验按字段类型分支；缓存指纹按 MSA **正文**哈希（format_version 2，内联/路径同内容同身份）。② 跨轮次汇总：`label`/`geometry --requests` 按候选 × 引擎 × 协议 × 体系归并首轮与补跑，seed 为统计单位（旧版按作业名把 5 个 seed 打成 5 条标签）。③ 缓存归属：作业名携带输入指纹短标识；一份结果只能登记给一个输入；同名同 seed 多输入拒绝；计划后改输入拒绝。④ 阈值表状态与接受：`status=ready/provisional`、`accepted`；临时表不得驱动补种子或打标；NaN 门值/读数拒绝；几何三态 PASS/FAIL/INCOMPLETE（缺必需读数不静默放行）；`schedule` 可直接读场景正式门。⑤ 对照 seeds 按协议绑定（`seed_list_protocols` / `seed_list_by_protocol`），`calibrate` 不再预过滤丢掉对照自定义 seed。⑥ 三案例同步：GLP1R 对照 AF3 侧取协议 100 seeds、s1 调度显式关闭、主线改为专利代表序列复核与跨引擎比较；TNFR1 晋级读 `gates.s05` 正式门、分布表仅诊断；MC4R 增验证状态总览。⑦ 核心自检扩到 8 组并接入 GitHub Actions；双语 README 补依赖/自检/外部资产说明。
 - **v0.9.4**（2026-12-08）：GitHub 交付前审查修复——缓存输入与结果绑定校验（计划后改动输入拒绝登记）、候选 ID 规范化碰撞拒绝、阈值表协议/引擎口径校验、`iptm` 非数值拒绝、`validate` 非严格错误路径与占位符友好报错；模板/TNFR1 基线/workflow 阶段口径对齐。公开仓库不含三个案例的 `sequences/`。
 - **v0.9.3**（2026-12-08）：protein-design-workflow 完成场景化核心与 MC4R/GLP1R/TNFR1 三个案例；新增提交前序列去重、完整输入缓存复用、近门/晋级按需补种子；S3 几何硬门与 RFD4 场景 playbook 迁入场景目录。
 - **v0.9.2**（2026-12-08）：S0.5 曾短暂统一为固定 5 seeds（已被 v0.9.3 按需补种子取代）；保留提交前去重与完整输入+seed 缓存复用。

@@ -2,7 +2,7 @@
 
 English | [简体中文](README.md)
 
-A **full-chain** protein drug design skill plugin (v0.9.4, **48 skills**):
+A **full-chain** protein drug design skill plugin (v0.9.5, **48 skills**):
 
 - **Computation mainline** (5 in-house skills, empirically distilled): **sequence/structure identification → AI structure prediction & batch analysis → molecular dynamics validation → binding energy & mechanism deepening → affinity maturation**
 - **Management & meta** (5): skill-manager, periodic-review, project-viz, cognitive-profile, research-dream
@@ -99,6 +99,12 @@ Rationale: the Agent Skills spec (agentskills.io) is the emerging cross-tool sta
 
 Skills have two layers: **description** (always-on in the system prompt, decides triggering — what the audience sees first) is fully bilingual (Chinese skills carry an `EN:` summary line; English skills carry Chinese trigger aliases). **Bodies & references** (loaded on trigger) remain primarily Chinese: the provenance records are native Chinese and mechanical translation would distort them; heavy references will be English-localized incrementally as needed.
 
+### Runtime deps, self-test entry & external assets (protein-design-workflow core)
+
+- **Python deps**: Python ≥3.10 + `pyyaml` (scenario config) + `numpy` (quantiles) + `biopython` (geometry gates, imported lazily). The schema validator has zero dependencies; `pip install pyyaml numpy biopython` is enough.
+- **Self-test entry**: `python3 skills/protein-design-workflow/core/pdd.py selftest` — 8 regression groups run on a synthetic scenario and need **no external assets**. GitHub Actions (`.github/workflows/core-selftest.yml`) runs the same entry on push/PR (Python 3.10/3.12 matrix) and additionally checks that no case `sequences/` is committed, that a clean clone reports missing assets for real scenarios, and that the template fails by design at its id.
+- **External assets for real scenarios**: target/control `sequences/`, MSAs, reference structures and engine outputs of the three cases (`mc4r-vnar` / `glp1r-vhh` / `tnfr1-vhh`) are **not in the public repo** (`.gitignore`). On a clean clone `validate` reports exactly which assets are missing; place them per each case README to pass. "Fully validated locally" and "what the public repo contains" are two different things. Structure-prediction engines (Mol-1 / OpenDDE / AlphaFold3) come from the deployment side; the core only writes inputs and parses results and never schedules GPUs.
+
 ## Skill Lifecycle Management (skill-manager)
 
 The built-in `skill-manager` skill governs add/merge/remove for all plugin skills:
@@ -130,6 +136,7 @@ The built-in `skill-manager` skill governs add/merge/remove for all plugin skill
 
 ## Changelog
 
+- **0.9.5** (2026-12-09): functional-review fixes — ① AF3 MSA compatibility: v1 `unpairedMsa` now carries the A3M **body** (previously a path by mistake), v2 selectable via `msa_delivery: path`; write-verification branches by field type; cache fingerprints hash the MSA **body** (format_version 2 — inline and path forms of the same content share one identity). ② Cross-round aggregation: `label` / `geometry --requests` merge first-round and top-up jobs per candidate × engine × protocol × assembly with seed as the statistical unit (previously one candidate's 5 seeds became 5 labels). ③ Cache attribution: job names carry a short input-fingerprint tag; one result registers to exactly one input; same name+seed with multiple inputs is rejected; post-planning input edits are rejected. ④ Threshold status & acceptance: `status=ready/provisional`, `accepted`; provisional tables cannot drive top-up seeding or labeling; NaN gate values/readings rejected; geometry is tri-state PASS/FAIL/INCOMPLETE (missing required readings no longer pass silently); `schedule` reads scenario gates directly. ⑤ Control seeds bound per protocol (`seed_list_protocols` / `seed_list_by_protocol`); `calibrate` no longer pre-filters away a control's custom seed. ⑥ Three cases synced: GLP1R AF3 controls take the protocol's 100 seeds, s1 scheduling explicitly disabled, main line restated as patent-representative review + cross-engine comparison; TNFR1 promotion reads the `gates.s05` formal line, distribution table is diagnostic only; MC4R gains a validation-status overview. ⑦ Core self-test expanded to 8 groups and wired into GitHub Actions; bilingual READMEs document deps / self-test / external assets.
 - **0.9.4** (2026-12-08): pre-release audit fixes — cache input/result binding verification (reject registration after inputs change post-planning), normalized candidate-ID collision rejection, threshold-table engine/protocol provenance checks, non-numeric `iptm` rejection, non-strict `validate` error path with friendly placeholder errors; template/TNFR1 baseline/workflow stage wording aligned. The public repo excludes the three case `sequences/` directories.
 - **0.9.3** (2026-12-08): scenario-agnostic protein-design-workflow core plus MC4R/GLP1R/TNFR1 scenarios; pre-submission sequence deduplication, full-input cache reuse, near-gate/promotion seed top-up; S3 geometry hard gates and RFD4 playbooks moved into scenario directories.
 - **0.9.2** (2026-12-08): S0.5 briefly fixed at 5 seeds (superseded by the on-demand top-up in 0.9.3); deduplication and full-input+seed cache reuse retained.

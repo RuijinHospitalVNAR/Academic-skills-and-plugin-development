@@ -106,6 +106,16 @@ class Scenario:
                     errs.append(str(e))
             if c.get("assembly") and c["assembly"] not in self.assemblies():
                 errs.append(f"calibration.controls[{c['name']}]: 引用未声明的体系 {c['assembly']!r}")
+            # 对照 seeds 按协议绑定：引用的协议必须存在，且显式 seed 不允许重复
+            for pname in list(c.get("seed_list_protocols") or []) + list((c.get("seed_list_by_protocol") or {}).keys()):
+                if pname not in self.protocols():
+                    errs.append(f"calibration.controls[{c['name']}]: seed 绑定了未声明的协议 {pname!r}")
+            for label, lst in [("seed_list", c.get("seed_list"))] + \
+                    [(f"seed_list_by_protocol.{k}", v) for k, v in (c.get("seed_list_by_protocol") or {}).items()]:
+                if lst and len(set(lst)) != len(lst):
+                    errs.append(f"calibration.controls[{c['name']}].{label}: seeds 重复")
+                if lst and c.get("n_seeds") is not None and len(lst) < int(c["n_seeds"]):
+                    errs.append(f"calibration.controls[{c['name']}].{label}: 只有 {len(lst)} 个 seed，少于 n_seeds={c['n_seeds']}")
         pos_names = [c["name"] for c in cal["controls"] if c["role"] == "positive"]
         pc = cal.get("positive_control")
         if pc and pc not in pos_names:
@@ -280,6 +290,21 @@ class Scenario:
 
     def protocol_samples(self, name: str) -> int:
         return int(self.protocol(name).get("samples", 1))
+
+    def control_seeds(self, control: Dict[str, Any], protocol: str) -> Dict[str, Any]:
+        """对照在给定协议下应使用的 seeds（返回 {"seeds": [...]|None, "source": ...}）。
+
+        查找顺序: control.seed_list_by_protocol[protocol] → control.seed_list（仅当 seed_list_protocols
+        未声明或包含该协议）→ 协议自身 seeds（any 模式为 None，由调用方决定是否报错）。
+        一个对照可同时服务多个协议（如 Mol-1 随机 seeds 与 AF3 连续 seeds），每个协议各取各的 seeds。
+        """
+        by_proto = control.get("seed_list_by_protocol") or {}
+        if protocol in by_proto:
+            return {"seeds": [int(s) for s in by_proto[protocol]], "source": "seed_list_by_protocol"}
+        bound = control.get("seed_list_protocols")
+        if control.get("seed_list") and (bound is None or protocol in bound):
+            return {"seeds": [int(s) for s in control["seed_list"]], "source": "seed_list"}
+        return {"seeds": self.protocol_seeds(protocol), "source": "protocol"}
 
     # ---------- 序列 ----------
     def target_sequence(self) -> str:

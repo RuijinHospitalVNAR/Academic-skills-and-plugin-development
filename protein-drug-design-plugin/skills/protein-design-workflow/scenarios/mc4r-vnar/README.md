@@ -33,23 +33,28 @@ python3 $CORE/pdd.py calibrate --scenario $S --out <面板目录> \
 
 # 2b) 新候选首轮：1 seed；同序列别名不重复生成作业
 python3 $CORE/pdd.py schedule --scenario $S --protocol s05 --candidates <id,sequence.csv> --out <首轮目录>
-# 引擎完成后登记（输入与结果同名同 seed 且指纹匹配才登记）
+# 引擎完成后登记（作业名自带输入指纹短标识；改过输入的同名计划登记不上旧结果）
 python3 $CORE/pdd.py cache --scenario $S --protocol s05 --engine primary \
        --requests <首轮目录>/requests.jsonl --results '<结果 glob>' --out <缓存目录>
-# 已有读数中位数距弃置线≤0.0567或达到复核线时，只补剩余 seed至原协议5个
+# 已有读数中位数距弃置线≤0.0567或达到复核线时，只补剩余 seed至原协议5个。
+# 门值直接读 gates.s05（source=s00，已写回）——不需要 --thresholds；显式传入的表必须 ready 且与正式门一致，
+# 临时表（缺对照/分离度未通过）或未接受的派生表会被拒绝，不会触发补种子。
 python3 $CORE/pdd.py schedule --scenario $S --protocol s05 --candidates <id,sequence.csv> \
-       --cache <缓存目录>/cache.jsonl --thresholds <本场景阈值.json> --out <补种子目录>
+       --cache <缓存目录>/cache.jsonl --out <补种子目录>
 
-# 3) 用阈值表给任意一批结果打标签
+# 3) 候选级打标：首轮 + 补跑按候选归并（seed 为统计单位）；不给 --requests 则按作业名（兼容多 seed 单作业）
 python3 $CORE/pdd.py label --scenario $S --thresholds <面板目录>/s00_thresholds_MC4R_mol1.json \
-       --results '<结果 glob>' --csv labels.csv
+       --results '<首轮 glob>' '<补跑 glob>' \
+       --requests <首轮目录>/requests.jsonl --requests <补种子目录>/requests.jsonl --csv labels.csv
+# 缺有限读数的候选标为 INCOMPLETE（附原因），不会被当作 PASS/DROP
 
 # 4) 候选池（RFD4 生成结果 → 谱系去重 → Mol-1/OD 输入）
 python3 $CORE/pdd.py pool --scenario $S --gen-dir <生成 out_dir> --out <池目录> --protocol s1
 
-# 5) 几何硬门（二元或三元；对照验证用 --role control）
+# 5) 几何硬门（二元或三元；对照验证用 --role control；三态 PASS/FAIL/INCOMPLETE）
 python3 $CORE/pdd.py geometry --scenario $S --root <引擎输出根> \
        --engine orthogonal --assembly ternary --role control --all-samples --out <几何目录>
+# 已启用判据缺读数（如参照结构未给、SASA 不可用、pair 读数缺失）→ INCOMPLETE 并在 missing 列说明
 ```
 
 ## 3. 配置示例（关键字段，完整见 `scenario.yaml`）
@@ -93,6 +98,15 @@ refinement: {enabled: true, position: after_s05, partial_t: [0.1, 0.2], children
 ```
 
 ## 4. 本场景的实测结论（都有计算依据）
+
+**验证状态总览**（结构预测支持组装与姿态判断；功能结论由对应实验读数支持）：
+
+| 环节 | 状态 | 依据 / 缺口 |
+|---|---|---|
+| 二元（binder + 受体）校准 | **已完成** | S0.0：3 对照 + 背景 n=672 → 阈值表已写回 `gates.s05/s1`（source=s00）；分离度 +0.429 通过 |
+| 三元（+ Gs）几何诊断 | **已做，判不过** | OD 真 pN162 25 样本：受体叠合 RMSD 1.32 Å（受体可信），binder CA RMSD 中位 9.56 Å、链间最小重原子距中位 1.50 Å → 取向错误 + 碰撞；接触复现 25/32（recall 0.78）**通过**，不是判据 |
+| S3 pair 门 | **待校准** | Mol-1 标度的三元对照面板未重建，`gates.s3.pair_gate` 为空；历史 AF3 标度只作参考 |
+| 功能读数验证 | **待实验** | 计算只给组装难易度排序，不是激动检测器；激动/拮抗结论须由 Gs 偶联实验读数支持 |
 
 | 项 | 数值 | 来源 |
 |---|---|---|

@@ -37,19 +37,23 @@ def write_fasta(path: str, records: List[Tuple[str, str]]) -> None:
             fh.write(f">{hdr}\n{seq}\n")
 
 
-def read_a3m_query(path: str) -> Tuple[str, int]:
+def a3m_query_from_text(text: str) -> Tuple[str, int]:
     """返回 (query 序列去 gap 后, 记录数)。A3M 的第一条记录即 query。"""
     seqs: List[str] = []
-    with open(path, encoding="utf-8") as fh:
-        for line in fh:
-            line = line.rstrip("\n")
-            if not line or line.startswith(">"):
-                continue
-            seqs.append(line)
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith(">"):
+            continue
+        seqs.append(line)
     if not seqs:
-        raise ValueError(f"A3M 无序列记录: {path}")
-    n_records = sum(1 for line in open(path, encoding="utf-8") if line.startswith(">"))
+        raise ValueError("A3M 无序列记录")
+    n_records = sum(1 for line in text.splitlines() if line.startswith(">"))
     return seqs[0].replace("-", "").replace(".", "").upper(), n_records
+
+
+def read_a3m_query(path: str) -> Tuple[str, int]:
+    with open(path, encoding="utf-8") as fh:
+        return a3m_query_from_text(fh.read())
 
 
 def check_protein(seq: str, name: str = "sequence") -> str:
@@ -62,6 +66,10 @@ def check_protein(seq: str, name: str = "sequence") -> str:
     return s
 
 
+def query_only_a3m_text(seq: str) -> str:
+    return f">query\n{seq}\n"
+
+
 def write_query_only_a3m(path: str, seq: str) -> None:
     with open(path, "w", encoding="utf-8") as fh:
-        fh.write(f">query\n{seq}\n")
+        fh.write(query_only_a3m_text(seq))

@@ -18,7 +18,15 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 
 from . import results as R
+from .identity import finite
 from .scenario import Scenario
+
+# 阈值键 → (级联阶段, 场景 gates 下的字段名)。调度与打标共用，定义在此避免循环导入。
+GATE_KEYS = {
+    "s05_discard": ("s05", "discard"), "s05_review": ("s05", "review"),
+    "s1_pool_floor": ("s1", "pool_floor"), "s1_axis2_highconf": ("s1", "axis2_highconf"),
+    "s3_pair_gate": ("s3", "pair_gate"),
+}
 
 DEFAULT_RULES: Dict[str, Any] = {
     "s05_discard": {"quantiles": [50, 60]},
@@ -159,14 +167,19 @@ def derive(scn: Scenario, out_dir: str, *, engine_key: str = "primary", protocol
     ctrl_min_seeds = int(min_seeds if min_seeds is not None else 4)
 
     # ---- 对照 ----
+    # 先识别对照，再按每个对照**自身绑定协议的 seed 集合**过滤：对照的自定义 seed（如单 seed 冒烟）
+    # 不能被协议 seeds 预过滤提前丢掉。
     root = controls_root or os.path.join(out_dir, f"{engine_key}_out")
-    scanned = R.scan(root, engine, allowed_seeds=allowed) if os.path.exists(root) or "*" in root else {}
+    scanned_all = R.scan(root, engine) if os.path.exists(root) or "*" in root else {}
     ctrl: Dict[str, Any] = {}
     for c in cal["controls"]:
-        c_allowed = set(int(s) for s in c["seed_list"]) if c.get("seed_list") else allowed
-        sv = {s: rec[METRIC] for s, rec in scanned.get(c["name"], {}).items()
+        picked = scn.control_seeds(c, protocol)
+        c_allowed = set(picked["seeds"]) if picked["seeds"] else allowed
+        sv = {s: rec[METRIC] for s, rec in scanned_all.get(c["name"], {}).items()
               if METRIC in rec and (c_allowed is None or s in c_allowed)}
         ctrl[c["name"]] = {**c, "n_seeds_found": len(sv), "seed_iptm": dict(sorted(sv.items())),
+                           "seed_source": picked["source"],
+                           "seeds_expected": sorted(c_allowed) if c_allowed else None,
                            "median": round(statistics.median(sv.values()), 4) if sv else None,
                            "sd": round(statistics.pstdev(sv.values()), 4) if len(sv) > 1 else None}
     missing = [n for n, c in ctrl.items() if c["n_seeds_found"] < ctrl_min_seeds]
@@ -209,7 +222,8 @@ def derive(scn: Scenario, out_dir: str, *, engine_key: str = "primary", protocol
                        "dedup_by": dedup, "dedup_scope": dedup_scope, "min_seeds": min_seeds,
                        **bg_diag},
         "controls": {n: {"role": c["role"], "label": c.get("label"), "median": c["median"],
-                         "n_seeds_found": c["n_seeds_found"],
+                         "n_seeds_found": c["n_seeds_found"], "seed_source": c["seed_source"],
+                         "seeds_expected": c["seeds_expected"], "seed_iptm": c["seed_iptm"],
                          "min": min(c["seed_iptm"].values()) if c["seed_iptm"] else None,
                          "max": max(c["seed_iptm"].values()) if c["seed_iptm"] else None,
                          "scaffold": c.get("scaffold"), "same_binding_mode": c.get("same_binding_mode")}
@@ -261,7 +275,109 @@ def derive(scn: Scenario, out_dir: str, *, engine_key: str = "primary", protocol
             "review_band": round(float(np.mean((np.asarray(v) >= d_line) & (np.asarray(v) < r_line))), 3) if v else None,
             "pass": round(float(np.mean(np.asarray(v) >= r_line)), 3) if v else None}
         for k, v in bg.items()}
+    # ---- 状态与接受 ----
+    # provisional = 缺对照 / 分离度未通过 / 门值非有限数：只能看，不能驱动补种子或打标。
+    # accepted 由人决定：calibrate --update-gates 写回场景后为 true；或人工在表中标记。
+    separation = thr["checks"].get("separation")
+    nonfinite = [k for k, v in thr["thresholds"].items()
+                 if (v.get("value") is not None and not _is_finite(v["value"]))]
+    provisional_causes = ([] if not missing else [f"对照 seed 数不足: {missing}"]) + \
+        ([] if not (separation is not None and not separation.get("pass")) else ["分离度校验未通过"]) + \
+        ([] if not nonfinite else [f"门值非有限数: {nonfinite}"])
+    thr["status"] = "provisional" if provisional_causes else "ready"
+    thr["provisional_causes"] = provisional_causes
+    thr["accepted"] = False  # 机器派生不能自我接受；--update-gates 写回场景或人工标记后为 true
+    thr["acceptance_rule"] = ("accepted=true，或表中全部已给门值与场景 gates（source=s00/manual）一致；"
+                              "否则只能作分布诊断，不得驱动补种子或打标")
     return thr
+
+
+def _is_finite(value: Any) -> bool:
+    try:
+        finite(value, "value")
+        return True
+    except ValueError:
+        return False
+
+
+def threshold_status(scn: Scenario, protocol: str, engine_keys: List[str],
+                     thresholds: Dict[str, Any]) -> Dict[str, Any]:
+    """阈值表元数据核验（调度与打标共用）。不抛错，返回判定细节。
+
+    reasons          硬性问题：口径不符 / 临时表 / 门值非有限数 → 任何用途都拒绝。
+    acceptance_reason 软性问题：未被接受 → 仅当调用方要求接受时拒绝。
+    values           表中已给的门值（有限数值）。
+    """
+    hard: List[str] = []
+    if not isinstance(thresholds, dict):
+        return {"ok": False, "reasons": ["阈值表不是 JSON 对象"], "acceptance_reason": None, "values": {}}
+    if thresholds.get("scenario") != scn.data["id"]:
+        hard.append(f"阈值表 scenario={thresholds.get('scenario')!r} 与当前场景 {scn.data['id']!r} 不一致")
+    noted_engine = thresholds.get("engine_key")
+    if noted_engine and set(engine_keys) != {noted_engine}:
+        hard.append(f"阈值表来自引擎 {noted_engine!r}，与本次引擎 {sorted(engine_keys)} 不一致")
+    noted_protocol = (thresholds.get("protocol") or {}).get("name")
+    if noted_protocol and noted_protocol != protocol:
+        hard.append(f"阈值表来自协议 {noted_protocol!r}，与本次协议 {protocol!r} 不一致")
+    status = thresholds.get("status")
+    if status is None:
+        sep = (thresholds.get("checks") or {}).get("separation")
+        status = "provisional" if (thresholds.get("missing_controls")
+                                   or (sep is not None and not sep.get("pass"))) else "ready"
+    if status != "ready":
+        hard.append(f"阈值表状态为 {status!r}（{thresholds.get('provisional_causes') or '缺对照/分离度未通过'}），"
+                    "不得用于补种子或打标；先补齐对照并重跑 calibrate")
+    values: Dict[str, float] = {}
+    for key in GATE_KEYS:
+        node = (thresholds.get("thresholds") or {}).get(key)
+        v = node.get("value") if isinstance(node, dict) else node
+        if v is None:
+            continue
+        try:
+            values[key] = finite(v, f"阈值 {key}")
+        except ValueError as e:
+            hard.append(str(e))
+    acceptance_reason = None
+    if thresholds.get("accepted") is not True:
+        mismatch = []
+        for key, v in values.items():
+            stage, field = GATE_KEYS[key]
+            gate = (scn.get("gates", stage) or {})
+            gate_v = gate.get(field)
+            if gate.get("source") not in ("s00", "manual") or gate_v is None or abs(float(gate_v) - v) > 1e-9:
+                mismatch.append(f"{key}={v}（场景 gates.{stage}.{field}={gate_v!r}, source={gate.get('source')!r}）")
+        if mismatch:
+            acceptance_reason = ("阈值表未被接受（accepted≠true）且与场景正式门不一致: " + "; ".join(mismatch)
+                                 + "。用 calibrate --update-gates 写回场景，或人工确认后标 accepted=true")
+    return {"ok": not hard, "reasons": hard, "acceptance_reason": acceptance_reason,
+            "status": status, "values": values}
+
+
+def check_thresholds(scn: Scenario, protocol: str, engine_keys: List[str],
+                     thresholds: Dict[str, Any], *, require_accepted: bool = True,
+                     purpose: str = "调度") -> Dict[str, Any]:
+    """调度/打标共用的阈值表入口校验：硬性问题一律拒绝；按需要求已接受。"""
+    st = threshold_status(scn, protocol, engine_keys, thresholds)
+    problems = list(st["reasons"])
+    if require_accepted and st["acceptance_reason"]:
+        problems.append(st["acceptance_reason"])
+    if problems:
+        raise ValueError(f"{purpose}拒绝该阈值表: " + " | ".join(problems))
+    return st
+
+
+def scenario_thresholds(scn: Scenario, protocol: str, engine_keys: List[str]) -> Optional[Dict[str, Any]]:
+    """从场景 gates 组装一份「已接受的正式门」阈值表；门值全空则返回 None。"""
+    values: Dict[str, Any] = {}
+    for key, (stage, field) in GATE_KEYS.items():
+        gate = scn.get("gates", stage) or {}
+        if gate.get("source") in ("s00", "manual") and gate.get(field) is not None:
+            values[key] = {"value": gate[field], "rule": f"scenario gates.{stage}.{field}（source={gate['source']}）"}
+    if not values:
+        return None
+    return {"scenario": scn.data["id"], "engine_key": engine_keys[0] if len(engine_keys) == 1 else None,
+            "protocol": {"name": protocol, "seeds": scn.protocol_seeds(protocol), "source": "scenario_gates"},
+            "thresholds": values, "status": "ready", "accepted": True, "source": "scenario_gates"}
 
 
 def _templates_label(scn: Scenario) -> str:

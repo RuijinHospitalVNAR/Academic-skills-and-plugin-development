@@ -85,7 +85,10 @@ def cmd_build_controls(a) -> int:
                                        protocol=a.protocol, dry_run=a.dry_run)
     for j in man["jobs"]:
         print(f"{'[dry-run] ' if a.dry_run else ''}{j['name']:<20} {j['role']:<9} seeds {len(j['seeds'])}"
+              f" [{j.get('seed_source')}] {j['seeds'][:3]}{'…' if len(j['seeds']) > 3 else ''}"
               f"  链 " + " + ".join(f"{c['id']}({c['length']}aa)" for c in j["chains"]))
+    if man["engine"].get("msa_delivery"):
+        print(f"MSA 封装: {man['engine']['msa_delivery']}（{'正文内联到 unpairedMsa' if man['engine']['msa_delivery'] == 'inline' else '文件路径 unpairedMsaPath'}）")
     if a.dry_run:
         return 0
     errs = engine_inputs.verify_written(scn, a.out, a.engine)
@@ -129,6 +132,11 @@ def cmd_calibrate(a) -> int:
     scn = _load(a)
     thr = calibration.derive(scn, a.out, engine_key=a.engine, protocol=a.protocol,
                              controls_root=a.controls_root, min_seeds=a.min_seeds)
+    if a.update_gates:
+        changed = calibration.apply_gates(scn, thr)
+        if changed and thr["status"] == "ready":
+            thr["accepted"] = True  # 写回场景正式门 = 接受动作（仅内存，落盘需人工同步 scenario.yaml）
+        print("已写回 gates（source=s00 项）:", json.dumps(changed, ensure_ascii=False))
     paths = calibration.write_outputs(scn, thr, a.out)
     S = thr["background"]["pooled"]
     print(f"背景（合并 n={S['n']}）: 中位 {S['median']} | P40 {S['p40']} P50 {S['p50']} P60 {S['p60']} "
@@ -143,31 +151,40 @@ def cmd_calibrate(a) -> int:
           f" | 重复设计 {bgr.get('duplicate_designs')} | 合并读数 {bgr.get('n_readings_pooled')}"
           f" | 运行间 SD 中位 {bgr.get('between_run_sd_median')}")
     for n, c in thr["controls"].items():
-        print(f"对照 {n:<20} {c['role']:<9} seeds {c['n_seeds_found']} 中位 {c['median']}")
+        exp = f"/{len(c['seeds_expected'])}" if c.get("seeds_expected") else "/不限"
+        print(f"对照 {n:<20} {c['role']:<9} seeds {c['n_seeds_found']}{exp} [{c.get('seed_source')}] 中位 {c['median']}")
     if thr["missing_controls"]:
         print(f"⚠️ 对照 seed 数不足: {thr['missing_controls']} —— 阈值表标为未完成锚定")
     for k, v in thr["thresholds"].items():
         print(f"阈值 {k:<18} = {v['value']}   [{v['rule']}]")
     print("校验:", json.dumps(thr["checks"], ensure_ascii=False))
+    print(f"状态: {thr['status']} | 已接受: {thr['accepted']}"
+          + (f" | 临时原因: {thr['provisional_causes']}" if thr.get("provisional_causes") else ""))
     print("->", paths["thresholds"])
     print("->", paths["report"])
-    if a.update_gates:
-        changed = calibration.apply_gates(scn, thr)
-        print("已写回 gates（source=s00 项）:", json.dumps(changed, ensure_ascii=False))
     return 2 if thr["missing_controls"] else 0
 
 
 def cmd_label(a) -> int:
     scn = _load(a)
     thr = json.load(open(a.thresholds, encoding="utf-8"))
-    rows = labeling.label(scn, thr, a.results, engine_key=a.engine, csv_path=a.csv)
+    try:
+        rows = labeling.label(scn, thr, a.results, engine_key=a.engine, csv_path=a.csv,
+                              requests=a.requests, allow_unaccepted=a.allow_unaccepted, protocol=a.protocol)
+    except ValueError as e:
+        raise SystemExit(str(e))
     s = labeling.summarize_labels(rows)
     t = thr["thresholds"]
-    print(f"阈值表: {a.thresholds}（弃置 <{t['s05_discard']['value']}，复核 "
-          f"[{t['s05_discard']['value']}, {t['s05_review']['value']})，PASS ≥{t['s05_review']['value']}）")
-    print(f"{s['n']} 个设计: DROP {s['DROP']} / REVIEW {s['REVIEW']} / PASS {s['PASS']}")
+    print(f"阈值表: {a.thresholds}（状态 {thr.get('status', 'ready')}，accepted={thr.get('accepted', False)}"
+          f"{'' if thr.get('accepted') else '；仅作探索性打标' if a.allow_unaccepted else ''}）")
+    print(f"门值: 弃置 <{t['s05_discard']['value']}，复核 [{t['s05_discard']['value']}, {t['s05_review']['value']})，"
+          f"PASS ≥{t['s05_review']['value']}")
+    unit = "候选（按 --requests 归并首轮+补跑）" if a.requests else "作业名（未给 --requests 的兼容口径）"
+    print(f"{s['n']} 个{unit}: DROP {s['DROP']} / REVIEW {s['REVIEW']} / PASS {s['PASS']} / INCOMPLETE {s['INCOMPLETE']}")
     if s["low_seed_jobs"]:
-        print(f"⚠️ seed 数 <3 的设计 {len(s['low_seed_jobs'])} 个（标签不可靠）: {s['low_seed_jobs'][:8]}")
+        print(f"⚠️ seed 数 <3 的候选 {len(s['low_seed_jobs'])} 个（标签不可靠）: {s['low_seed_jobs'][:8]}")
+    if s["incomplete_jobs"]:
+        print(f"⚠️ 缺有限读数 {len(s['incomplete_jobs'])} 个: {s['incomplete_jobs'][:8]}")
     if a.csv:
         print("->", a.csv)
     return 0
@@ -185,9 +202,9 @@ def cmd_geometry(a) -> int:
     elif a.protocol:
         seeds = scn.protocol_seeds(a.protocol)
     recs = geometry.collect_records(scn, a.root, engine_key=a.engine, allowed_seeds=seeds,
-                                    sample=None if a.all_samples else 0)
+                                    sample=None if a.all_samples else 0, requests=a.requests)
     if not recs:
-        print("未找到可用记录（检查 --root 与引擎 results 布局）")
+        print("未找到可用记录（检查 --root 与引擎 results 布局；给了 --requests 时还须作业名在清单内）")
         return 1
     custom = plugins.load_metrics(scn) if scn.get("plugins", "metrics_module") else None
     rows, srows = geometry.evaluate_batch(scn, recs, assembly=a.assembly, custom_metrics=custom,
@@ -199,10 +216,11 @@ def cmd_geometry(a) -> int:
     report.geometry_report(scn, rows, srows, os.path.join(out_dir, "geometry_report.md"))
     print(f"{len(rows)} 个样本 / {len(srows)} 个候选 -> {out_dir}")
     for r in srows:
-        print(f"  {r['candidate']:<24} [{r.get('role')}] n={r['n']:<3} pair={r.get('pair_binder_target')} "
-              f"contacts={r.get('n_contacts_binder')} jaccard={r.get('epitope_jaccard')} "
-              f"rmsd_ref={r.get('binder_rmsd_vs_ref')} "
-              f"pass_frac={r.get('geometry_pass_frac')} pass={r.get('geometry_pass')} {r.get('fails', '')}")
+        print(f"  {r['candidate']:<24} [{r.get('role')}] seeds={r.get('n_seeds')} n={r['n']:<3} "
+              f"pair={r.get('pair_binder_target')} contacts={r.get('n_contacts_binder')} "
+              f"jaccard={r.get('epitope_jaccard')} rmsd_ref={r.get('binder_rmsd_vs_ref')} "
+              f"pass_frac={r.get('geometry_pass_frac')} status={r.get('geometry_status')} "
+              f"{r.get('fails', '')} {r.get('missing', '')}")
     return 0
 
 
@@ -261,7 +279,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", required=True)
     p.add_argument("--engine", action="append", help="默认取协议声明的全部引擎；可重复指定子集")
     p.add_argument("--cache", action="append", default=[], help="cache 命令生成的 cache.jsonl，可重复")
-    p.add_argument("--thresholds", help="提供后按场景配置执行近门/晋级补种子；不提供则仅首轮计划")
+    p.add_argument("--thresholds", help="近门/晋级补种子用的阈值表；不提供则读场景 gates 里已声明的正式门"
+                                        "（临时表/未接受的表会被拒绝）")
     p.set_defaults(func=cmd_schedule)
 
     p = common(sub.add_parser("cache", help="将核验一致的输入与结果登记为缓存"))
@@ -279,13 +298,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--protocol", default="s05")
     p.add_argument("--controls-root", default=None, help="对照结果根目录（默认 <out>/<engine>_out）")
     p.add_argument("--min-seeds", type=int, default=None)
-    p.add_argument("--update-gates", action="store_true", help="把 source=s00 的门写回内存中的场景（不落盘）")
+    p.add_argument("--update-gates", action="store_true",
+                   help="把 source=s00 的门写回内存中的场景并标记 accepted=true（不落盘；须人工同步 scenario.yaml）")
     p.set_defaults(func=cmd_calibrate)
 
-    p = common(sub.add_parser("label", help="用阈值表给结果打标签"))
+    p = common(sub.add_parser("label", help="用阈值表给结果打标签（按候选归并首轮+补跑）"))
     p.add_argument("--thresholds", required=True)
     p.add_argument("--results", nargs="+", required=True, help="summary_confidence 的 glob")
     p.add_argument("--engine", default="primary")
+    p.add_argument("--protocol", default=None, help="缺省取阈值表的 protocol.name")
+    p.add_argument("--requests", action="append",
+                   help="schedule 的 requests.jsonl（可重复）；给后按候选归并，不给则按作业名（兼容多 seed 单作业）")
+    p.add_argument("--allow-unaccepted", action="store_true",
+                   help="允许用未接受的 ready 阈值表做探索性打标（临时表仍拒绝）")
     p.add_argument("--csv", default=None)
     p.set_defaults(func=cmd_label)
 
@@ -295,6 +320,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--assembly", default="binary")
     p.add_argument("--protocol", default=None, help="用该协议的 seeds 过滤")
     p.add_argument("--seeds", default=None, help="逗号分隔的 seed 列表")
+    p.add_argument("--requests", action="append",
+                   help="schedule 的 requests.jsonl（可重复）；给后按候选归并首轮+补跑的作业")
     p.add_argument("--role", default=None, choices=["control", "candidate"],
                    help="强制记录角色；缺省按候选名是否命中 calibration.controls 自动判定")
     p.add_argument("--all-samples", action="store_true", help="评估每个 seed 的全部样本（默认只取 sample 0）")

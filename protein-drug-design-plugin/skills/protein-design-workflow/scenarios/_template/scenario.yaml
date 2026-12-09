@@ -70,6 +70,7 @@ engines:
     top_level: list           # list | dict（必须与该引擎历史可用输入一致）
     version: 1
     msa_mode: unpaired        # unpaired | query_only | none
+    # msa_delivery: inline    # 仅 alphafold3：inline=unpairedMsa 写 A3M 正文（v1，缺省）；path=unpairedMsaPath（v2）
     results: {layout: mol1}   # mol1 | opendde | af3 | custom（custom 需 path_regex）
   # orthogonal: {...}         # 正交复核
   # fuse: {...}               # 保险丝（写明 trigger）
@@ -81,7 +82,9 @@ protocols:
   s1: {engines: [primary], seeds: 100, samples: 1, assembly: binary}
   # s3: {engine: primary, seeds: 50, samples: 1, assembly: ternary}
 
-# ---------- S0.0 校准面板 ----------
+# ---------- S0.5 调度 ----------
+# 门值来源：不给 --thresholds 时直接读 gates.s05/s1 的正式门（source=s00/manual）；
+# 配了近门/晋级规则却既无正式门也无阈值表 → 报错（不静默不补）。
 scheduling:
   protocols:
     s05:
@@ -99,6 +102,9 @@ calibration:
       evidence: 身份核验依据（坐标核验 / 来源结构链；禁止按文件名或长度猜）
       sequence: MXXXXXXXXXX
       n_seeds: 5
+      # seed_list: [77001, 77002]        # 对照自己的 seeds（缺省对所有协议生效）
+      # seed_list_protocols: [s05]       # seed_list 只对列出的协议生效；其他协议改用协议自身 seeds
+      # seed_list_by_protocol: {s05_af3: [87231, 87232]}  # 按协议显式指定，优先级最高
     - name: neg_xxx
       role: negative
       label: 阴性对照说明

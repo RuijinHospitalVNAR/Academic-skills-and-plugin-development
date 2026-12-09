@@ -30,14 +30,20 @@ python3 $CORE/pdd.py show --scenario $S --json | head -60
 
 # C0.5 首轮1 seed；同序列别名不重复提交，已有相同输入+seed 用 cache 复用
 python3 $CORE/pdd.py schedule --scenario $S --protocol s05 --candidates <id,sequence.csv> --out <首轮目录>
-# 引擎完成后用 cache --requests ... --results ... 登记；再次 schedule 时传
-# --cache <缓存>/cache.jsonl --thresholds <本场景阈值.json>，达复核线者补至5 seeds。
-# 本场景无候选内 seed-SD 估计，不启用近门带宽；不得借用 MC4R 的0.0567。
+# 引擎完成后用 cache --requests ... --results ... 登记；再次 schedule 时传 --cache <缓存>/cache.jsonl，
+# 达 WT 锚复核线者补至5 seeds。晋级依据直接读 gates.s05 的正式门，**不需要 --thresholds**。
+# 本场景无候选内 seed-SD 估计，不启用 near_gate 带宽；不得借用 MC4R 的 0.0567。
+python3 $CORE/pdd.py cache --scenario $S --protocol s05 --engine primary \
+       --requests <首轮目录>/requests.jsonl --results '<结果 glob>' --out <缓存目录>
+# 候选级打标（首轮+补跑归并；seed 为统计单位）
+python3 $CORE/pdd.py label --scenario $S --thresholds <已接受的阈值表> \
+       --results '<首轮 glob>' '<补跑 glob>' --requests <首轮>/requests.jsonl --requests <补跑>/requests.jsonl
 
-# C0.5 全池分布诊断（WT 锚定线在 gates.s05，source=manual）
+# C0.5 全池分布诊断（WT 锚定线在 gates.s05，source=manual；派生表只作诊断，status=provisional 属预期）
 python3 $CORE/pdd.py calibrate --scenario $S --out <面板目录> \
        --controls-root <WORKSPACE_ROOT>/TNFR1-SDAbs-design/outputs/mol_c0 \
        --engine primary --protocol s05
+# 对照按自身 seed_list（99001）过滤，不被协议 seeds 预过滤；清单 seed_source=seed_list 可核
 
 # 几何门未启用（本场景 pose/表位判据由 C1 承担）
 python3 $CORE/pdd.py geometry --scenario $S --root <输出根>   # 会提示 enabled=false
@@ -56,9 +62,9 @@ python3 $CORE/pdd.py geometry --scenario $S --root <输出根>   # 会提示 ena
 | `engines.primary` | Mol-1（mol1 布局，双层 `<job>/<job>/seed_*/`） | C0/C0.5/C1；**必须加 `--need_atom_confidence true`** 才有全 PAE |
 | `engines.orthogonal` | OpenDDE | C2 top1000 × 25s×1；OD 默认存 full_data |
 | `protocols` | s05=5s（C0.5）、s1=25s（C1 起步）、s1_deep=100s、c2_orthogonal=25s、c0_baseline=20s | seed_root 87231 |
-| `calibration.controls` | 只有 WT 锚（`p2_1206_c0smoke`） | 本战役**没有**无关靶点阴性对照 |
+| `calibration.controls` | 只有 WT 锚（`p2_1206_c0smoke`，seed_list=[99001]） | 本战役**没有**无关靶点阴性对照；对照按自身 seed 集过滤 |
 | `calibration.background` | `mol_c05` 全池（7144），`dedup_by: job` | 定线用 WT 锚 + 池内分位，不是 §7.6 的背景分位阈值表 |
-| `gates.s05` | 弃置 0.9511 / 复核 0.9515（WT mean−2σ / mean−1σ） | WT σ 极窄（<0.001）→ 幸存率 <5% 时必须改池内分位定线 |
+| `gates.s05` | 弃置 0.9511 / 复核 0.9515（WT mean−2σ / mean−1σ） | **晋级依据**（schedule 直接读）；WT σ 极窄（<0.001）→ 幸存率 <5% 时必须改池内分位定线 |
 | `scheduling.s05` | 首轮1 seed；达复核线补至5 seeds；无近门带宽 | 降低全池初始算力；无候选内 seed-SD，不借用其他场景数值 |
 | `geometry.enabled` | **false** | pose/表位判据由 C1 的 wilson_lb + 表位 Jaccard gate 承担 |
 | `generation.routes` | LigandMPNN / AntiBMPNN / IgGM（primary）、RFD4（optional）、AnewOmni（**disabled**） | B5 已彻底关闭 |
@@ -78,11 +84,15 @@ python3 $CORE/pdd.py geometry --scenario $S --root <输出根>   # 会提示 ena
 | 体系 | P1（2:2，1056 aa）OD 不可行（OOM）；P3（2:1，874 aa）全局 ipTM 被柔性铰链稀释（1206 0.39–0.43 / 1208 0.42–0.54）→ 须 chain_pair_iptm 分解 |
 | 交付共识 | D107E 48/49 + Y108H 46/49 = 亲和主驱动推断 → SPR 单点/双点建议序 |
 
+**结论口径**：以上全部是结构预测读数与序列层面的推断，支持的是组装/姿态判断与实验优先级排序。
+**SPR 之前，任何「亲和增强」表述都只能写成「计算筛选结论 + 实验验证优先级」**，不得当作亲和力结论。
+
 ## 5. 局限与风险
 
 - **无阴性对照**、无 §7.6 意义下的阳性/阴性面板：校准锚是 WT 本身 + 池内分位。
 - 磁盘已有 `p2_1206_c0` 的20-seed基线，2026-12-08 已与其原输入 `P2_1206_c0.json` 完成20/20缓存核验；
   但当前校准对照仍是1-seed `p2_1206_c0smoke`，不能把二者混作同一协议。纳入正式校准须另改对照声明并复核门值。
+- `calibrate` 派生的背景分位表在本场景只作分布诊断（对照单 seed → status=provisional），不驱动晋级、不用于打标。
 - WT 历史输入使用完整 binder MSA；当前设计协议为 query-only MSA。即使序列相同，也不得复用该 WT 输入的读数。
 - WT σ 极窄使 mean−2σ 线近乎「不低于 WT」→ 必须准备池内分位定线预案。
 - P1 体系 OD 不可行；P3 须 chain_pair_iptm 分解。

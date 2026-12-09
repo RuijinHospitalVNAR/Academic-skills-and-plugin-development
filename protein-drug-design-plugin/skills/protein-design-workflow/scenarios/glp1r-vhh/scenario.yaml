@@ -3,10 +3,9 @@ id: glp1r-vhh
 name: GLP-1R × VHH（专利 VHH 家族验证 + de novo 候选分诊）
 description: >
   以 GLP-1R（胰高血糖素样肽-1 受体）为靶点的 VHH 项目：从 Twist 专利 WO2020176678A1 的 329 条
-  VHH 中取 49 条代表做计算验证，并对其做 pose/表位分诊与双轴四象限判定。
-  引擎按用户指定为 **Mol-1 + AF3 双模型**（与级联 v4 的「Mol-1 主引擎 + OD 正交」不同：
-  OD 在本靶点出现判别力倒挂，已降级为漂移注记）。
-tags: [GPCR, VHH, patent-validation, dual-engine]
+  VHH 中取 49 条代表做计算验证，主线是**专利代表序列复核与跨引擎比较**（Mol-1 主读；AF3 作按需
+  复核/双轴对照引擎；OD 在本靶点判别力倒挂，已降级为漂移注记），并对其做 pose/表位分诊。
+tags: [GPCR, VHH, patent-validation, cross-engine]
 
 scaffold:
   type: VHH
@@ -108,10 +107,19 @@ engines:
     top_level: dict
     version: 1
     msa_mode: unpaired
+    msa_delivery: inline
     results: {layout: af3}
     note: >
-      用户指定的双模型之一（AF3 100 seeds 做正式双轴四象限；10 seeds 快扫作姿态多样性补充）。
-      本项目 AF3 仍在日常使用（与 MC4R 场景的「AF3 退役为保险丝」不同）。
+      AF3 v1 输入：核心把 A3M **正文**写入 `protein.unpairedMsa`（v1 解析器把该字段当正文读，
+      写成文件路径会被当成一条乱序序列）；`pairedMsa` 保持 ""。若部署端确认是 v2，再把
+      `msa_delivery` 改为 `path`（写 `unpairedMsaPath`），同一链只保留一种封装。
+      部署源码核对（本地 alphafold3-main.zip，2025-11-04 版 `common/folding_input.py`）：
+      `unpairedMsa` 与 `unpairedMsaPath` 同时给出会报错；短于 256 字符且指向存在的文件的 `unpairedMsa`
+      会被拒绝并提示改用 `unpairedMsaPath`；内联正文在 v1/v2 都按原文使用 → **保留 inline 对两版都安全**。
+      历史项目 AF3 输入（`pred/1-inputs/af3_jsons/*.json`）本身就是内联形式，靶点 MSA 正文与当前
+      `non_pairing.a3m` 逐字节一致（sha256 前缀 8f75918b7fb13dce）；2026-12-09 用核心重建的对照输入
+      与之逐字节一致。复用历史结果前仍须用当前规则重新 schedule + `cache --requests` 登记核实。
+      本项目 AF3 用于按需复核与双轴对照（与 MC4R 场景的「AF3 退役为保险丝」不同）。
       ⚠️ 输出布局为**双层嵌套** `<X>/<X>/seed-<s>_sample-0/`，部分体系是 `<X>/<X>_<时间戳>/`
       兄弟目录 → 解析出的 job 名会带时间戳后缀，需在汇总时归一。
   extra:
@@ -139,9 +147,9 @@ protocols:
     af3_quick: {engine: orthogonal, seeds: 10, seeds_mode: explicit, seed_list: [88101, 88102, 88103, 88104, 88105, 88106, 88107, 88108, 88109, 88110],
                 samples: 1, assembly: binary, note: AF3 快扫（与主力 seed 根区分）}
     s0_calib_mol1: {engine: primary, seeds: 5, seeds_mode: any, samples: 1, assembly: binary,
-                    note: S0.0 对照面板（Mol-1 5 seeds；三个对照各自随机 seeds，见各对照 seed_list）}
+                    note: S0.0 对照面板（Mol-1 5 seeds；三个对照各自的随机 seeds 通过 seed_list_protocols 只绑定本协议）}
     s0_calib_af3: {engine: orthogonal, seeds: 100, seeds_mode: contiguous, samples: 1, assembly: binary,
-                   note: S0.0 对照的 AF3 侧（历史输入 modelSeeds = 87231..87330）}
+                   note: S0.0 对照的 AF3 侧——对照 seeds 取**本协议**的 87231..87330（不再误用对照的 5 个 Mol-1 seeds）；build-controls 清单的 seed_source 应为 protocol}
 
 scheduling:
   protocols:
@@ -150,8 +158,14 @@ scheduling:
       seed_list: [134969, 839127, 714529, 826867, 158364]
       note: >
         首轮仅使用以上可复现种子池中的第1个；原 seeds_mode=any 仅保留用于历史随机种子结果。
-        提交前去重与已验证输入缓存可用；正式门值未接受前不自动判近门或晋级，需人工选择后另用 --protocol s1。
+        提交前去重与已验证输入缓存可用；正式门值未接受前不自动判近门或晋级，需人工选择后另用 --protocol s1 制定多种子计划。
         历史输入的 MSA 为目录形式，本核心只登记能核验为文件内容的输入；新旧输入等价性仍待单作业引擎冒烟。
+    s1:
+      enabled: false
+      note: >
+        s1 是 seeds_mode=any 的随机 seed 协议（Mol-1 100 seeds，rng seed=241 分 4 片），核心无法为随机
+        seed 协议生成可缓存的作业计划；可执行入口是 s05（显式 5 种子池）。人工选定晋级者后的多种子
+        深筛仍按项目既有分片脚本运行，核心只负责读数解析与几何/打标。
 
 calibration:
   positive_control: glp1r_P2_fab5e94
@@ -169,6 +183,7 @@ calibration:
       record_name: P2_fab5e94_VH
       n_seeds: 5
       seed_list: [178090, 311418, 444258, 663982, 910226]
+      seed_list_protocols: [s0_calib_mol1]
     - name: glp1r_P1_glp1peptide
       role: positive
       scaffold: peptide
@@ -180,6 +195,7 @@ calibration:
       record_name: P1_glp1peptide
       n_seeds: 5
       seed_list: [103036, 430097, 633985, 644762, 884101]
+      seed_list_protocols: [s0_calib_mol1]
     - name: glp1r_N1_decoy
       role: negative
       scaffold: VHH
@@ -190,6 +206,7 @@ calibration:
       record_name: N1_decoy
       n_seeds: 5
       seed_list: [178619, 694995, 784147, 786249, 988339]
+      seed_list_protocols: [s0_calib_mol1]
   background:
     dedup_by: binder_sequence
     duplicate_policy: pool_seeds
@@ -223,6 +240,9 @@ gates:
     note: >
       阈值表未产出（见 calibration.notes）。历史做法：Mol-1 5 seeds 只做定性 pose + 分诊，
       正式双轴四象限由 AF3 100 seeds 承担。
+      **生产门值继续标记为待接受**：`calibrate` 派生表即使 status=ready 也只是 accepted=false 的候选，
+      写回场景（--update-gates 并人工同步本文件）之前，调度不得据此补种子；打标只能用
+      `label --allow-unaccepted` 做探索性标注并在报告里注明「未接受」。
   s1:
     pool_floor: null
     axis2_highconf: null

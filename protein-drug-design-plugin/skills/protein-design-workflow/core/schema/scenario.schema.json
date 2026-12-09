@@ -213,9 +213,14 @@
               "sequence": {"type": "string"},
               "sequence_file": {"type": "string"},
               "record_name": {"type": "string", "description": "多记录 FASTA 时按 header 前缀取记录"},
-              "n_seeds": {"type": "integer", "minimum": 1},
+              "n_seeds": {"type": "integer", "minimum": 1,
+                          "description": "从协议 seeds 取前 n 个；对照未按协议绑定 seed_list 时生效。已用 seed_list_protocols/seed_list_by_protocol 绑定的对照，对未绑定协议使用协议全部 seeds"},
               "seed_list": {"type": "array", "items": {"type": "integer"},
                             "description": "该对照实际使用的 seeds（每对照各自随机 seed 的协议用）；给出后覆盖协议 seeds"},
+              "seed_list_protocols": {"type": "array", "items": {"type": "string"},
+                                      "description": "seed_list 只对这些协议生效；其他协议改用协议自身 seeds。缺省=全部协议"},
+              "seed_list_by_protocol": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "integer"}, "minItems": 1},
+                                        "description": "按协议显式给对照 seeds（键=协议名），优先级高于 seed_list"},
               "note": {"type": "string"}
             }
           }
@@ -536,6 +541,8 @@
         "version": {"type": "integer", "default": 1},
         "options": {"type": "object", "description": "引擎特定选项（自由键值），仅透传到输入 json 或运行器"},
         "msa_mode": {"type": "string", "enum": ["unpaired", "query_only", "none"], "default": "unpaired"},
+        "msa_delivery": {"type": "string", "enum": ["inline", "path"],
+                         "description": "alphafold3 的 MSA 封装：inline=unpairedMsa 写 A3M 正文（v1，缺省）；path=unpairedMsaPath 写文件路径（v2）。其他引擎固定为路径字段"},
         "results": {
           "type": "object",
           "additionalProperties": false,

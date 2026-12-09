@@ -27,9 +27,10 @@ def calibration_report(scn: Scenario, thr: Dict[str, Any], path: str) -> None:
         + f" × sample {proto['samples']}，模板 {proto['templates']}，读数 {proto['metric']}。", "",
         "## 对照", "",
     ]
-    L += _table(["对照", "角色", "seeds", "中位", "范围"],
-                [[f"{c.get('label') or n}（{n}）", c["role"], c["n_seeds_found"], c["median"],
-                  f"{c['min']}–{c['max']}"] for n, c in C.items()])
+    L += _table(["对照", "角色", "seeds 来源", "找到/期望", "中位", "范围"],
+                [[f"{c.get('label') or n}（{n}）", c["role"], c.get("seed_source", "-"),
+                  f"{c['n_seeds_found']}/{len(c['seeds_expected']) if c.get('seeds_expected') else '不限'}",
+                  c["median"], f"{c['min']}–{c['max']}"] for n, c in C.items()])
     L += ["", "## 候选库背景", ""]
     L += _table(["层", "n", "中位", "P40", "P50", "P60", "P75", "P80", "P85", "P90", "<弃置线", "复核带", "≥复核线"],
                 [[k, s.get("n"), s.get("median"), s.get("p40"), s.get("p50"), s.get("p60"), s.get("p75"),
@@ -66,6 +67,9 @@ def calibration_report(scn: Scenario, thr: Dict[str, Any], path: str) -> None:
                 [[k, f"**{v['value']}**", v["rule"], v.get("band") or v.get("inputs") or ""]
                  for k, v in T.items()])
     L += ["", "## 校验", "", "```", json.dumps(thr["checks"], ensure_ascii=False, indent=1), "```", ""]
+    L += [f"状态: **{thr.get('status', 'ready')}** | 已接受: **{thr.get('accepted', False)}**", ""]
+    if thr.get("provisional_causes"):
+        L += [f"⚠️ 临时表原因: {thr['provisional_causes']} —— 只能看分布，不得驱动补种子或打标。", ""]
     if thr.get("missing_controls"):
         L += [f"⚠️ 对照 seed 数不足: {thr['missing_controls']} —— 阈值表视为**未完成锚定**。", ""]
     lims = scn.get("docs", "limitations") or []
@@ -90,18 +94,20 @@ def geometry_report(scn: Scenario, rows: List[Dict[str, Any]], summary_rows: Lis
          f"聚合 {(scn.get('geometry', 'aggregation') or {}).get('stat', 'median')}，"
          f"通过率下限 {(scn.get('geometry', 'aggregation') or {}).get('min_pass_frac', 0.5)}。", "",
          "pair 分数是**必要条件**；接触数 / 埋藏面积 / 表位一致性 / 漂移 / 穿插是**充分条件**。", "",
-         "## 候选级汇总", ""]
-    keys = ["candidate", "n", "role", "pair_binder_target", "n_contacts_binder", "n_contacts_target",
-            "buried_sasa", "epitope_jaccard", "epitope_core_coverage", "pocket_min_dist",
-            "binder_rmsd_vs_ref", "contact_recall", "contact_jaccard", "min_interchain",
-            "interpenetration_n", "geometry_pass_frac", "geometry_pass", "fails"]
+         "## 候选级汇总", "",
+         "状态三态: PASS（全部启用判据有读数且满足）/ FAIL（判据不满足或穿插）/ "
+         "INCOMPLETE（无 FAIL 但缺必需读数，见 missing 列）。", ""]
+    keys = ["candidate", "n_seeds", "n", "n_err", "role", "pair_binder_target", "n_contacts_binder", "n_contacts_target",
+            "buried_sasa", "epitope_jaccard", "pocket_min_dist", "binder_rmsd_vs_ref", "contact_recall",
+            "min_interchain", "interpenetration_n", "geometry_pass_frac", "n_incomplete", "geometry_status",
+            "geometry_pass", "fails", "missing"]
     L += _table(keys, [[r.get(k) for k in keys] for r in summary_rows])
     L += ["", "## 样本级明细", ""]
-    keys2 = ["candidate", "seed", "sample", "pair_binder_target", "n_contacts_binder", "n_contacts_target",
+    keys2 = ["candidate", "job", "seed", "sample", "pair_binder_target", "n_contacts_binder", "n_contacts_target",
              "buried_sasa", "epitope_jaccard", "pocket_min_dist", "pocket_centroid_dist",
              "binder_rmsd_vs_ref", "target_superpose_rmsd", "contact_reproduced", "contact_recall",
              "min_interchain", "interpenetration", "n_cys", "n_bond", "n_free",
-             "geometry_pass", "geometry_fails", "err"]
+             "geometry_status", "geometry_pass", "geometry_fails", "geometry_missing", "err"]
     L += _table(keys2, [[r.get(k) for k in keys2] for r in rows])
     with open(path, "w", encoding="utf-8") as fh:
         fh.write("\n".join(L) + "\n")

@@ -139,6 +139,9 @@ scheduling:
       promotion_seeds: 5
       note: >
         C0.5 首轮仅1 seed以降低全池初始算力；按完整输入+seed复用历史结果，达到WT锚复核线者补齐至5 seeds。
+        晋级依据直接读本场景 gates.s05 的**正式门**（WT 锚定线，source=manual），不需要 --thresholds；
+        calibrate 产出的背景分位表只作分布诊断（本场景对照只有单 seed 冒烟 → status=provisional 属预期），
+        即使传入也会被拒绝，不会驱动补种子。
         本场景无候选内跨seed SD中位数，不启用near_gate，不借用其他靶点噪声带宽。
         该策略是算力调度选择，不自动淘汰，也不改变WT门值与ipSAE双轴/场景C1几何要求。
 
@@ -160,8 +163,10 @@ calibration:
       note: >
         当前校准对照仍只用 seed_99001 单 seed 冒烟；`outputs/mol_c0/` 的同名 20-seed 基线已存在，
         2026-12-08 已用原输入 `P2_1206_c0.json` 完成 20/20 结果登记核验。
-        正式改用 20-seed WT 基线做校准前，须先把对照 seed_list 与 `--controls-root`/job 名对齐，
-        再重跑 calibrate 复核门值；在此之前门值仍按单 seed 冒烟解释。
+        该 seed_list 对全部协议生效（未设 seed_list_protocols）；核心先识别对照、再按对照自身的 seed 集
+        过滤，99001 不会被协议 seeds（87231 起）预过滤丢掉。smoke 对照与 20-seed WT 基线各自保留证据，
+        不混作同一协议。正式改用 20-seed WT 基线做校准前，须先把对照 seed_list 与 `--controls-root`/job 名
+        对齐，再重跑 calibrate 复核门值；在此之前门值仍按单 seed 冒烟解释。
   background:
     dedup_by: job
     duplicate_policy: pool_seeds
@@ -179,7 +184,7 @@ calibration:
   notes: >
     本战役**没有**无关靶点阴性对照，也没有 §7.6 意义上的阳性/阴性面板——
     校准锚是 WT 本身（C0）+ 池内分位。`calibrate` 在此场景只作分布诊断；
-    对照 seed 数不足会返回 2（未完成锚定），属预期行为。
+    对照 seed 数不足会返回 2（未完成锚定），阈值表 status=provisional，属预期行为。
 
 gates:
   s05:
@@ -187,10 +192,11 @@ gates:
     review: 0.9515
     source: manual
     note: >
-      C0 WT 锚定线（ipTM 0.9519±0.0004）：弃置 = mean−2σ = 0.9511、复核 = mean−1σ = 0.9515；
-      ipSAE 双轴对应线 0.9087。⚠️ WT σ 极窄（<0.001）→ 此线近乎「不低于 WT」；
-      C0.5 分布出来后若幸存率 <5%，必须改**池内分位定线**（bottom20% 弃置 + 双轴≥WT 直升），
-      跑与定线解耦。
+      **用途分工**：本 WT 锚定线（ipTM 0.9519±0.0004：弃置 = mean−2σ = 0.9511、复核 = mean−1σ = 0.9515）
+      是 `schedule` 补种子的**晋级依据**（核心直接读取，无需 --thresholds）；`calibrate` 产出的背景分位表
+      只作**分布诊断**，不写回、不驱动晋级。ipSAE 双轴对应线 0.9087。
+      ⚠️ WT σ 极窄（<0.001）→ 此线近乎「不低于 WT」；C0.5 分布出来后若幸存率 <5%，必须改**池内分位定线**
+      （bottom20% 弃置 + 双轴≥WT 直升），跑与定线解耦；改线须人工更新本文件后再调度。
   s1:
     pool_floor: null
     axis2_highconf: null

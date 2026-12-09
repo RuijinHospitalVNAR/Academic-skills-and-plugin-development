@@ -12,7 +12,9 @@ from typing import Any, Dict, Iterable, List, Optional
 from . import results as R
 from .scenario import Scenario
 
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2  # v2: MSA 以正文哈希进入身份（内联/路径同内容同身份）；v1 缓存行不再匹配
+_MSA_FIELDS = {"unpaired": ("unpairedMsaPath", "unpairedMsa"),
+               "paired": ("pairedMsaPath", "pairedMsa")}
 
 
 @lru_cache(maxsize=None)
@@ -38,7 +40,10 @@ def _hash(obj: Any) -> str:
 
 
 def normalized_payload(job: Dict[str, Any], engine: Dict[str, Any]) -> Dict[str, Any]:
-    """去掉改名和 seed 等非科学身份；MSA 用内容哈希而非路径表示。"""
+    """去掉改名和 seed 等非科学身份；MSA 用**正文**哈希表示，内联与路径只是同一内容的两种封装。
+
+    三种状态进入身份：字段缺省（引擎自动生成 MSA）、空串（无外部 MSA）、有内容（按正文哈希）。
+    """
     out = copy.deepcopy(job)
     out.pop("name", None)
     out.pop("_meta", None)
@@ -53,12 +58,24 @@ def normalized_payload(job: Dict[str, Any], engine: Dict[str, Any]) -> Dict[str,
         if isinstance(body.get("id"), list):
             body["id"] = sorted(body["id"])
         body["count"] = body.get("count", 1)
-        for key in ("unpairedMsaPath", "pairedMsaPath", "unpairedMsa", "pairedMsa"):
-            if body.get(key):
-                path = os.path.abspath(os.path.expanduser(body[key]))
+        msa: Dict[str, str] = {}
+        for kind, (path_key, inline_key) in _MSA_FIELDS.items():
+            path_val, inline_val = body.get(path_key), body.get(inline_key)
+            if path_val and inline_val:
+                raise ValueError(f"同一链同时给出 {path_key} 与 {inline_key}，只能保留一种 MSA 封装")
+            if path_val:
+                path = os.path.abspath(os.path.expanduser(path_val))
                 if not os.path.isfile(path):
                     raise FileNotFoundError(f"缓存身份所需 MSA 不存在: {path}")
-                body[key] = {"sha256": file_sha256(path)}
+                msa[kind] = file_sha256(path)
+            elif inline_val:
+                msa[kind] = hashlib.sha256(inline_val.encode("utf-8")).hexdigest()
+            elif path_val is not None or inline_val is not None:
+                msa[kind] = ""  # 显式空串 = 无外部 MSA
+            body.pop(path_key, None)
+            body.pop(inline_key, None)
+        if msa:
+            body["msa"] = msa
     return out
 
 
@@ -102,6 +119,7 @@ def input_seeds(job: Dict[str, Any]) -> List[int]:
 
 def _input_records(scn: Scenario, engine_key: str, protocol: str,
                    inputs_glob: Optional[str], requests: Optional[List[str]]) -> List[Dict[str, Any]]:
+    """把输入 json 展开为 (job_name, seed) → 指纹 的记录；同名同 seed 不允许对应多个输入指纹。"""
     jobs: List[Dict[str, Any]] = []
     recorded: Dict[tuple, str] = {}
     if requests:
@@ -123,6 +141,7 @@ def _input_records(scn: Scenario, engine_key: str, protocol: str,
             if os.path.isfile(path):
                 jobs.extend(iter_input_jobs(path))
     out = []
+    by_key: Dict[tuple, Dict[str, Any]] = {}
     for job in jobs:
         for seed in input_seeds(job):
             ids = fingerprints(scn, job, engine_key, protocol, seed)
@@ -134,16 +153,36 @@ def _input_records(scn: Scenario, engine_key: str, protocol: str,
                 if want != ids["fingerprint"]:
                     raise ValueError(f"输入文件在计划后已改变（job/seed/序列/MSA/选项不符），"
                                      f"拒绝把旧结果登记给新输入: {key}")
-            out.append({**ids, "schema_version": 1, "scenario": scn.data["id"],
-                        "engine_key": engine_key, "protocol": protocol,
-                        "job_name": job["name"], "seed": seed})
+            rec = {**ids, "schema_version": 1, "format_version": FORMAT_VERSION,
+                   "scenario": scn.data["id"], "engine_key": engine_key, "protocol": protocol,
+                   "job_name": job["name"], "seed": seed}
+            prev = by_key.get(key)
+            if prev is not None and prev["fingerprint"] != rec["fingerprint"]:
+                raise ValueError(f"同名同 seed 对应多个不同输入指纹，拒绝登记: {key}；"
+                                 "请改用 --requests（计划带指纹）或让作业名携带输入指纹短标识")
+            if prev is None:
+                by_key[key] = rec
+                out.append(rec)
     return out
+
+
+def finite(value: Any, what: str) -> float:
+    """读数必须是有限数值：bool / None / 字符串 / NaN / inf 一律拒绝。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{what} 不是数值: {value!r}")
+    v = float(value)
+    if v != v or v in (float("inf"), float("-inf")):
+        raise ValueError(f"{what} 不是有限数值: {value!r}")
+    return v
 
 
 def register(scn: Scenario, out_dir: str, *, engine_key: str, protocol: str,
              results_glob: str, inputs_glob: Optional[str] = None,
              requests: Optional[List[str]] = None) -> Dict[str, Any]:
-    """登记输入与结果可一一对应的作业；缺结果/重复结果均不静默猜测。"""
+    """登记输入与结果可一一对应的作业；缺结果/重复结果均不静默猜测。
+
+    归属规则: 一份结果文件只能登记给一个输入指纹；同名同 seed 的结果只能对应一个输入。
+    """
     if bool(inputs_glob) == bool(requests):
         raise ValueError("cache 必须且只能提供 --inputs-glob 或 --requests 之一")
     engine = scn.engine(engine_key)
@@ -159,6 +198,7 @@ def register(scn: Scenario, out_dir: str, *, engine_key: str, protocol: str,
         by_key[key] = rec
     rows, missing = [], []
     seen = set()
+    claimed: Dict[str, str] = {}
     for req in requests_in:
         key = (req["job_name"], req["seed"])
         rec = by_key.get(key)
@@ -168,8 +208,14 @@ def register(scn: Scenario, out_dir: str, *, engine_key: str, protocol: str,
         pair = (req["fingerprint"], rec["summary_path"])
         if pair in seen:
             continue
+        owner = claimed.get(rec["summary_path"])
+        if owner is not None and owner != req["fingerprint"]:
+            raise ValueError(f"同一份结果 {rec['summary_path']} 不能登记给两个输入指纹"
+                             f"（{owner[:12]}… 与 {req['fingerprint'][:12]}…），拒绝登记")
+        claimed[rec["summary_path"]] = req["fingerprint"]
         seen.add(pair)
-        rows.append({**req, "iptm": rec["iptm"], "result_path": rec["summary_path"],
+        rows.append({**req, "iptm": finite(rec["iptm"], f"结果 iptm（{key}）"),
+                     "result_path": rec["summary_path"],
                      "result_sha256": file_sha256(rec["summary_path"])})
     os.makedirs(out_dir, exist_ok=True)
     cache_path = os.path.join(out_dir, "cache.jsonl")
@@ -184,8 +230,13 @@ def register(scn: Scenario, out_dir: str, *, engine_key: str, protocol: str,
 
 
 def load_cache(paths: List[str]) -> Dict[str, List[Dict[str, Any]]]:
-    """文件改变拒绝复用；同输入的历史重复读数保留，提交时合并而非丢弃。"""
+    """文件改变拒绝复用；同输入的历史重复读数保留，提交时合并而非丢弃。
+
+    旧指纹规则（format_version < 当前）的行不会与新计划匹配，直接跳过而不报错；
+    历史结果若要复用，用当前规则重新 schedule 生成同内容输入后再 cache --requests 登记核实。
+    """
     out: Dict[str, List[Dict[str, Any]]] = {}
+    seen_results: set = set()  # 同一结果文件跨多个缓存文件登记 = 同一次读数，不是独立重复测量
     for path in paths:
         with open(path, encoding="utf-8") as fh:
             for n, line in enumerate(fh, 1):
@@ -196,15 +247,21 @@ def load_cache(paths: List[str]) -> Dict[str, List[Dict[str, Any]]]:
                     required = ("fingerprint", "base_fingerprint", "result_path", "result_sha256", "iptm", "seed")
                     if any(k not in row for k in required):
                         raise ValueError("缺少必需字段")
-                    if isinstance(row["iptm"], bool) or not isinstance(row["iptm"], (int, float)):
-                        raise ValueError(f"iptm 不是数值: {row['iptm']!r}")
-                    readings = out.setdefault(row["fingerprint"], [])
-                    if any(old["result_path"] == row["result_path"] for old in readings):
+                    finite(row["iptm"], "iptm")
+                    if int(row.get("format_version", 1)) != FORMAT_VERSION:
+                        continue  # 旧规则指纹：不可能匹配，跳过
+                    if row["result_path"] in seen_results:
                         continue
                     result = row["result_path"]
                     if not os.path.isfile(result) or file_sha256(result) != row["result_sha256"]:
                         raise ValueError(f"缓存结果缺失或内容已改变: {result}")
-                    readings.append(row)
+                    seen_results.add(result)
+                    out.setdefault(row["fingerprint"], []).append(row)
                 except (ValueError, TypeError, KeyError) as e:
                     raise ValueError(f"缓存 {path}:{n}: {e}") from e
     return out
+
+
+def job_fingerprint_tag(base_fingerprint: str, n: int = 8) -> str:
+    """作业名里的输入指纹短标识：不同输入即使候选 id 相同也不会撞名。"""
+    return base_fingerprint[:n]

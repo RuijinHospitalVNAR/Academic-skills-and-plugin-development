@@ -1,0 +1,78 @@
+name: core-selftest
+
+# 核心自检进 CI：证明「核心不含场景值」「新增场景只靠配置即可跑通」，并锁定 v0.9.5 的回归用例：
+#   [6] 去重 / 缓存复用 / 补种子 / 缓存归属（一果多指纹、同名多输入、计划后改输入）/ 阈值元数据 / 候选级打标
+#   [7] AF3 MSA 内联(v1)/路径(v2) 封装、落盘校验、按正文计算的指纹、对照按协议取 seeds
+#   [8] 几何三态判定（缺必需读数 → INCOMPLETE）
+# 公开克隆不含三个真实案例的 sequences/，因此 CI 只跑合成场景；真实场景 validate 在本地带资产运行。
+on:
+  push:
+    branches: [main]
+    paths:
+      - "protein-drug-design-plugin/skills/protein-design-workflow/core/**"
+      - "protein-drug-design-plugin/skills/protein-design-workflow/scenarios/**"
+      - ".github/workflows/core-selftest.yml"
+  pull_request:
+    paths:
+      - "protein-drug-design-plugin/skills/protein-design-workflow/core/**"
+      - "protein-drug-design-plugin/skills/protein-design-workflow/scenarios/**"
+      - ".github/workflows/core-selftest.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  selftest:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12"]
+    defaults:
+      run:
+        working-directory: protein-drug-design-plugin/skills/protein-design-workflow/core
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install runtime deps (pyyaml + numpy + biopython; schema 校验零依赖)
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyyaml numpy biopython
+
+      - name: Byte-compile core
+        run: python -m py_compile pdd.py pdd_core/*.py
+
+      - name: Core selftest (synthetic scenario only, no external assets)
+        run: python pdd.py selftest
+
+      - name: Public-clone scope check (case sequences must never be committed)
+        working-directory: .
+        run: |
+          if git ls-files | grep -qE 'scenarios/[^/]+/sequences/'; then
+            echo "::error::案例 sequences/ 进入公开仓库"; git ls-files | grep -E 'scenarios/[^/]+/sequences/'; exit 1
+          fi
+          echo "OK: 公开仓库不含案例序列"
+
+      - name: Clean-clone behaviour check (real case validate must report missing assets, not crash)
+        run: |
+          set +e
+          out=$(python pdd.py validate --scenario ../scenarios/glp1r-vhh --set WORKSPACE_ROOT="$RUNNER_TEMP" 2>&1); rc=$?
+          set -e
+          echo "$out" | tail -5
+          if [ $rc -eq 0 ]; then echo "::error::干净克隆不应通过真实场景 validate（缺序列资产）"; exit 1; fi
+          if ! echo "$out" | grep -qiE "sequences/|No such file|不存在"; then echo "::error::应明确报缺序列/MSA 资产"; exit 1; fi
+          echo "OK: 干净克隆按文档报缺资产"
+
+      - name: Template is schema-valid apart from the intentional id
+        run: |
+          set +e
+          out=$(python pdd.py validate --scenario ../scenarios/_template --set WORKSPACE_ROOT="$RUNNER_TEMP" --set HANDOFF_NAME=demo.md 2>&1); rc=$?
+          set -e
+          echo "$out" | tail -4
+          if [ $rc -eq 0 ]; then echo "::error::_template 不应原样通过（id 故意为 _template）"; exit 1; fi
+          echo "$out" | grep -q "不匹配 pattern" || { echo "::error::模板应只因 id pattern 失败"; exit 1; }
+          echo "OK: 模板按设计在 id 处友好失败"

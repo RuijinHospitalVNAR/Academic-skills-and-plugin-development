@@ -4,8 +4,11 @@
   1. schema 可加载且能校验一份最小合法配置
   2. 非法配置被拒绝（缺必填 / 未知字段 / 越界 / 引用不存在的引擎或体系）
   3. 核心源码与 schema 中不含场景 token（靶点名/项目名/具体阈值数字）
-  4. 用一份**合成场景**（虚构靶点与序列）跑通 validate → build-controls → calibrate → label
+  4. 用一份**合成场景**（虚构靶点与序列）跑通 validate → build-controls → calibrate → apply-gates → label
   5. 占位符解析：未提供时报错，提供后通过
+  6. 提交前去重、缓存复用、按需补种子、缓存归属、阈值元数据、候选级打标
+  7. AF3 v1 MSA 内联 / v2 路径封装、落盘校验、按内容计算的指纹、按协议选择的对照 seeds
+  8. 几何三态判定：缺必需读数 → INCOMPLETE；显式关闭 / 角色不适用 → 不参与
 """
 from __future__ import annotations
 
@@ -17,7 +20,7 @@ import shutil
 import tempfile
 from typing import Any, Dict, List
 
-from . import calibration, engine_inputs, labeling, schema
+from . import calibration, engine_inputs, geometry, labeling, schema
 from .scenario import Scenario, ScenarioError
 
 CORE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -99,20 +102,32 @@ def _write_synthetic(tmp: str) -> str:
     return d
 
 
+def _write_scene(tmp: str, data: Dict[str, Any], name: str = "selftest-demo") -> str:
+    import yaml
+    d = os.path.join(tmp, name)
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "scenario.yaml"), "w", encoding="utf-8") as fh:
+        yaml.safe_dump(data, fh, allow_unicode=True, sort_keys=False)
+    return d
+
+
+def _fake_result(tmp: str, job: str, seed: int, iptm: float, root: str = "out") -> str:
+    d = os.path.join(tmp, root, "primary_out", "shard_g0", job, f"seed_{seed}", "predictions")
+    os.makedirs(d, exist_ok=True)
+    p = os.path.join(d, f"{job}_summary_confidence_sample_0.json")
+    with open(p, "w", encoding="utf-8") as fh:
+        json.dump({"iptm": iptm, "ptm": iptm, "chain_pair_iptm": [[1.0, iptm], [iptm, 1.0]]}, fh)
+    return p
+
+
 def _fake_results(tmp: str) -> None:
     """造一批符合 mol1 布局的假结果：对照 + 背景。"""
-    def one(job: str, seed: int, iptm: float) -> None:
-        d = os.path.join(tmp, "out", "primary_out", "shard_g0", job, f"seed_{seed}", "predictions")
-        os.makedirs(d, exist_ok=True)
-        with open(os.path.join(d, f"{job}_summary_confidence_sample_0.json"), "w", encoding="utf-8") as fh:
-            json.dump({"iptm": iptm, "ptm": iptm, "chain_pair_iptm": [[1.0, iptm], [iptm, 1.0]]}, fh)
-
     for s in range(1000, 1005):
-        one("pos_demo", s, 0.90 + 0.001 * (s - 1000))
-        one("neg_demo", s, 0.20 + 0.001 * (s - 1000))
+        _fake_result(tmp, "pos_demo", s, 0.90 + 0.001 * (s - 1000))
+        _fake_result(tmp, "neg_demo", s, 0.20 + 0.001 * (s - 1000))
     for i in range(12):
         for s in range(1000, 1003):
-            one(f"bg_{i:02d}", s, 0.30 + 0.03 * i + 0.002 * (s - 1000))
+            _fake_result(tmp, f"bg_{i:02d}", s, 0.30 + 0.03 * i + 0.002 * (s - 1000))
     # 背景层 glob 指向 <SELFTEST_TMP>/bg/...，这里建等价目录
     bg = os.path.join(tmp, "bg")
     os.makedirs(bg, exist_ok=True)
@@ -122,21 +137,30 @@ def _fake_results(tmp: str) -> None:
             shutil.copytree(os.path.join(src, job), os.path.join(bg, job), dirs_exist_ok=True)
 
 
+def _expect_error(fn, *args, needle: str = "", what: str = "", **kw) -> None:
+    try:
+        fn(*args, **kw)
+    except ValueError as e:
+        if needle and needle not in str(e):
+            raise AssertionError(f"{what}: 报错信息应含 {needle!r}，实际: {e}")
+        return
+    raise AssertionError(f"{what}: 应拒绝")
+
+
+# ============================================================
+# 6) 调度 / 缓存归属 / 阈值元数据 / 候选级打标
+# ============================================================
 def _test_scheduling() -> None:
-    """去重、缓存和补种子的端到端契约；不调用任何真实引擎。"""
     import csv
-    import yaml
     from . import identity, scheduling
     tmp = tempfile.mkdtemp(prefix="pdd_schedule_")
     try:
         data = _synthetic_scenario_dict()
+        data["gates"] = {"s05": {"discard": 0.5, "review": 0.8, "source": "s00"}, "s1": {"source": "s00"}}
         data["scheduling"] = {"protocols": {"s05": {
             "initial_seeds": 1, "near_gate": "s05_discard", "near_margin": 0.05,
             "near_gate_seeds": 3, "promotion_gate": "s05_review", "promotion_seeds": 3}}}
-        scene = os.path.join(tmp, "selftest-demo")
-        os.makedirs(scene)
-        with open(os.path.join(scene, "scenario.yaml"), "w", encoding="utf-8") as fh:
-            yaml.safe_dump(data, fh, allow_unicode=True)
+        scene = _write_scene(tmp, data)
         scn = Scenario.load(scene, overrides={"SELFTEST_TMP": tmp})
         candidates = os.path.join(tmp, "candidates.csv")
         with open(candidates, "w", encoding="utf-8") as fh:
@@ -144,33 +168,67 @@ def _test_scheduling() -> None:
                      "\nhigh,M" + "D" * 109 + "\nnear_alias,M" + "A" * 109 + "\n")
         first = scheduling.plan(scn, candidates, os.path.join(tmp, "first"), protocol="s05")
         assert first["submissions"] == 3 and first["duplicate_sequences"] == 1, first
+        assert first["threshold_source"] == "scenario_gates", first  # 无缓存也按场景正式门解析，首轮仍只 1 seed
         request_path = os.path.join(tmp, "first", "requests.jsonl")
         with open(request_path, encoding="utf-8") as fh:
             requests = [json.loads(line) for line in fh if line.strip()]
         for req in requests:
             name, seed = req["job_name"], req["seed"]
-            pred = os.path.join(tmp, "results", name, f"seed_{seed}", "predictions")
-            os.makedirs(pred, exist_ok=True)
+            # 作业名携带输入指纹短标识：不同输入不会同名
+            assert re.search(r"--seed\d+--[0-9a-f]{8}$", name), name
+            assert name.endswith(identity.job_fingerprint_tag(req["base_fingerprint"])), name
+            assert req["assembly"] == "binary" and req["id"] == name.split("--")[0]
             score = {"near": 0.52, "far": 0.1, "high": 0.9}[req["id"]]
-            with open(os.path.join(pred, f"{name}_summary_confidence_sample_0.json"), "w") as fh:
-                json.dump({"iptm": score}, fh)
+            _fake_result(tmp, name, seed, score, root="results")
         cached = identity.register(scn, os.path.join(tmp, "cache"), engine_key="primary", protocol="s05",
                                    results_glob=os.path.join(tmp, "results", "**", "*summary_confidence_sample_0.json"),
                                    requests=[request_path])
         assert cached["registered"] == 3 and not cached["missing"], cached
-        thresholds = {"scenario": scn.data["id"], "thresholds": {
-            "s05_discard": {"value": 0.5}, "s05_review": {"value": 0.8}}}
-        args = dict(protocol="s05", cache_paths=[cached["cache"]], thresholds=thresholds)
-        second = scheduling.plan(scn, candidates, os.path.join(tmp, "second"), **args)
+        with open(cached["cache"], encoding="utf-8") as fh:
+            cache_rows = [json.loads(line) for line in fh if line.strip()]
+        assert all(r["format_version"] == identity.FORMAT_VERSION for r in cache_rows)
+        # 阈值表：未接受的表（门值与场景 gates 不一致）必须拒绝
+        bad_accept = {"scenario": scn.data["id"], "protocol": {"name": "s05"}, "status": "ready",
+                      "thresholds": {"s05_discard": {"value": 0.4}, "s05_review": {"value": 0.7}}}
+        _expect_error(scheduling.plan, scn, candidates, os.path.join(tmp, "bad_acc"), protocol="s05",
+                      thresholds=bad_accept, needle="未被接受", what="未接受的阈值表")
+        # 临时表（缺对照 / 分离度未通过）必须拒绝，不得触发补种子
+        for prov in ({"scenario": scn.data["id"], "protocol": {"name": "s05"}, "status": "provisional",
+                      "thresholds": {"s05_discard": {"value": 0.5}, "s05_review": {"value": 0.8}}},
+                     {"scenario": scn.data["id"], "protocol": {"name": "s05"}, "missing_controls": ["pos_demo"],
+                      "thresholds": {"s05_discard": {"value": 0.5}, "s05_review": {"value": 0.8}}},
+                     {"scenario": scn.data["id"], "protocol": {"name": "s05"},
+                      "checks": {"separation": {"pass": False}},
+                      "thresholds": {"s05_discard": {"value": 0.5}, "s05_review": {"value": 0.8}}}):
+            _expect_error(scheduling.plan, scn, candidates, os.path.join(tmp, "bad_prov"), protocol="s05",
+                          thresholds=prov, needle="provisional", what="临时阈值表")
+        # NaN 门值必须拒绝
+        nan_thr = {"scenario": scn.data["id"], "protocol": {"name": "s05"}, "accepted": True,
+                   "thresholds": {"s05_discard": {"value": float("nan")}, "s05_review": {"value": 0.8}}}
+        _expect_error(scheduling.plan, scn, candidates, os.path.join(tmp, "bad_nan"), protocol="s05",
+                      thresholds=nan_thr, needle="有限数值", what="NaN 门值")
+        # 场景 gates 里已声明的正式门 → 不给 --thresholds 也能按场景配置补种子
+        second = scheduling.plan(scn, candidates, os.path.join(tmp, "second"), protocol="s05",
+                                 cache_paths=[cached["cache"]])
         assert second["submissions"] == 4 and second["cached_results"] == 3, second
+        assert second["adaptive_enabled"] is True and second["threshold_source"] == "scenario_gates", second
         with open(second["decisions"], encoding="utf-8") as fh:
             decisions = {r["id"]: r for r in csv.DictReader(fh)}
         assert decisions["near"]["decision"] == "near_gate_topup" and decisions["near"]["n_submit"] == "2"
         assert decisions["high"]["decision"] == "promotion_topup" and decisions["high"]["n_submit"] == "2"
         assert decisions["far"]["decision"] == "reuse_complete" and decisions["far"]["n_submit"] == "0"
         assert decisions["near_alias"]["decision"] == "duplicate_sequence"
-        third = scheduling.plan(scn, candidates, os.path.join(tmp, "third"), **args)
-        assert third["submissions"] == second["submissions"]
+        # 显式给与场景 gates 一致的阈值表 → 结果相同（文件口径）
+        same_thr = {"scenario": scn.data["id"], "protocol": {"name": "s05"}, "status": "ready",
+                    "thresholds": {"s05_discard": {"value": 0.5}, "s05_review": {"value": 0.8}}}
+        third = scheduling.plan(scn, candidates, os.path.join(tmp, "third"), protocol="s05",
+                                cache_paths=[cached["cache"]], thresholds=same_thr)
+        assert third["submissions"] == second["submissions"] and third["threshold_source"] == "thresholds_file"
+        # 配了补种子规则却既无阈值表也无正式门 → 报错而不是静默不补
+        scn_no_gate = Scenario.load(scene, overrides={"SELFTEST_TMP": tmp})
+        scn_no_gate.data["gates"]["s05"] = {"source": "unset"}
+        _expect_error(scheduling.plan, scn_no_gate, candidates, os.path.join(tmp, "no_gate"), protocol="s05",
+                      needle="未声明正式门", what="补种子规则缺正式门")
         # CLI 的无阈值分支必须与直接调用一致，且只生成计划、不运行引擎。
         import contextlib
         import io
@@ -181,58 +239,56 @@ def _test_scheduling() -> None:
                            "--out", os.path.join(tmp, "cli_plan")])
         assert rc == 0
         with open(os.path.join(tmp, "cli_plan", "plan.json"), encoding="utf-8") as fh:
-            assert json.load(fh)["submissions"] == 0
+            cli_plan = json.load(fh)
+        assert cli_plan["submissions"] == second["submissions"] == 4, cli_plan
         inputs = [next(identity.iter_input_jobs(r["input"])) for r in requests]
         assert len({j["sequences"][0]["proteinChain"]["unpairedMsaPath"] for j in inputs}) == 3, \
             "不同序列不得覆盖同一份 query-only MSA"
-        # 历史同 seed 重复读数保留合并，但不触发新提交。
+        # 补跑作业也出结果，并再造一份首轮的重复读数（不同运行）
+        second_req = second["requests"]
+        with open(second_req, encoding="utf-8") as fh:
+            reqs2 = [json.loads(line) for line in fh if line.strip()]
+        for req in reqs2:
+            _fake_result(tmp, req["job_name"], req["seed"], {"near": 0.53, "high": 0.91}[req["id"]], root="results")
         for req in requests:
             name, seed = req["job_name"], req["seed"]
-            pred = os.path.join(tmp, "results_again", name, f"seed_{seed}", "predictions")
-            os.makedirs(pred, exist_ok=True)
-            with open(os.path.join(pred, f"{name}_summary_confidence_sample_0.json"), "w") as fh:
-                json.dump({"iptm": {"near": 0.53, "far": 0.11, "high": 0.91}[req["id"]]}, fh)
+            _fake_result(tmp, name, seed, {"near": 0.53, "far": 0.11, "high": 0.91}[req["id"]], root="results_again")
         cached2 = identity.register(scn, os.path.join(tmp, "cache2"), engine_key="primary", protocol="s05",
                                     results_glob=os.path.join(tmp, "results_again", "**", "*summary_confidence_sample_0.json"),
                                     requests=[request_path])
+        cached3 = identity.register(scn, os.path.join(tmp, "cache3"), engine_key="primary", protocol="s05",
+                                    results_glob=os.path.join(tmp, "results", "**", "*summary_confidence_sample_0.json"),
+                                    requests=[request_path, second_req])
+        assert cached3["registered"] == 7, cached3  # 首轮 3 + 补跑 2（+ 首轮在 results 目录的原读数）
         fourth = scheduling.plan(scn, candidates, os.path.join(tmp, "fourth"), protocol="s05",
-                                 cache_paths=[cached["cache"], cached2["cache"]], thresholds=thresholds)
-        assert fourth["submissions"] == 4 and fourth["cached_results"] == 6, fourth
+                                 cache_paths=[cached["cache"], cached2["cache"], cached3["cache"]])
+        assert fourth["submissions"] == 0 and fourth["cached_results"] == 10, fourth  # near/high 各 4 读数、far 2
         job = next(identity.iter_input_jobs(requests[0]["input"]))
         fp1 = identity.fingerprints(scn, job, "primary", "s05", requests[0]["seed"])
         scn.data["engines"]["primary"]["version"] = 2
         fp2 = identity.fingerprints(scn, job, "primary", "s05", requests[0]["seed"])
         assert fp1 != fp2
+        scn.data["engines"]["primary"]["version"] = 1
         msa_path = job["sequences"][0]["proteinChain"]["unpairedMsaPath"]
         with open(msa_path, encoding="utf-8") as fh:
             original_msa = fh.read()
         with open(msa_path, "a", encoding="utf-8") as fh:
             fh.write(">changed\n" + job["sequences"][0]["proteinChain"]["sequence"] + "\n")
-        assert identity.fingerprints(scn, job, "primary", "s05", requests[0]["seed"]) != fp2
+        assert identity.fingerprints(scn, job, "primary", "s05", requests[0]["seed"]) != fp1
         with open(msa_path, "w", encoding="utf-8") as fh:
             fh.write(original_msa)
-        with open(cached["cache"], encoding="utf-8") as fh:
-            cache_rows = [json.loads(line) for line in fh if line.strip()]
         # 门值必须与协议/引擎同口径，跨口径直接拒绝。
         for bad in ({"scenario": scn.data["id"], "engine_key": "nope", "thresholds": {}},
-                    {"scenario": scn.data["id"], "protocol": {"name": "s1"}, "thresholds": {}}):
-            try:
-                scheduling.plan(scn, candidates, os.path.join(tmp, "bad_thr"), protocol="s05",
-                                cache_paths=[cached["cache"]], thresholds=bad)
-            except ValueError:
-                pass
-            else:
-                raise AssertionError(f"阈值表口径不符必须拒绝: {bad}")
+                    {"scenario": scn.data["id"], "protocol": {"name": "s1"}, "thresholds": {}},
+                    {"scenario": "other", "thresholds": {}}):
+            _expect_error(scheduling.plan, scn, candidates, os.path.join(tmp, "bad_thr"), protocol="s05",
+                          cache_paths=[cached["cache"]], thresholds=bad, what="阈值表口径不符")
         # 候选 ID 规范化后碰撞必须拒绝，避免静默覆盖 job 输入。
         collide = os.path.join(tmp, "collide.fasta")
         with open(collide, "w", encoding="utf-8") as fh:
             fh.write(">A/B\n" + "ACDEFGHIK" * 12 + "\n>A_B\n" + "ACDEFGHIK" * 12 + "L\n")
-        try:
-            scheduling.plan(scn, collide, os.path.join(tmp, "collide_plan"), protocol="s05")
-        except ValueError:
-            pass
-        else:
-            raise AssertionError("候选 ID 规范化后碰撞必须拒绝")
+        _expect_error(scheduling.plan, scn, collide, os.path.join(tmp, "collide_plan"), protocol="s05",
+                      needle="规范化后冲突", what="候选 ID 碰撞")
         # 计划后改动输入（序列变化）必须拒绝把旧结果登记给新输入。
         planned_input = requests[0]["input"]
         with open(planned_input, encoding="utf-8") as fh:
@@ -242,39 +298,325 @@ def _test_scheduling() -> None:
         with open(planned_input, "w", encoding="utf-8") as fh:
             json.dump(payload, fh)
         try:
-            identity.register(scn, os.path.join(tmp, "cache_drift"), engine_key="primary", protocol="s05",
-                              results_glob=os.path.join(tmp, "results", "**", "*summary_confidence_sample_0.json"),
-                              requests=[request_path])
-        except ValueError:
-            pass
-        else:
-            raise AssertionError("输入在计划后改变时必须拒绝登记旧结果")
+            _expect_error(identity.register, scn, os.path.join(tmp, "cache_drift"), engine_key="primary", protocol="s05",
+                          results_glob=os.path.join(tmp, "results", "**", "*summary_confidence_sample_0.json"),
+                          requests=[request_path], needle="计划后已改变", what="计划后改输入")
         finally:
             with open(planned_input, "w", encoding="utf-8") as fh:
                 fh.write(backup)
-        # 缓存里的 iptm 必须是数值，null/字符串一律拒绝。
-        bad_cache = os.path.join(tmp, "bad_cache.jsonl")
-        with open(bad_cache, "w", encoding="utf-8") as fh:
+        # 改过输入的同名候选 → 新计划产生新作业名（指纹短标识不同）→ 旧结果一律登记不上
+        changed_csv = os.path.join(tmp, "changed.csv")
+        with open(changed_csv, "w", encoding="utf-8") as fh:
+            fh.write("id,sequence\nnear,M" + "A" * 108 + "G\nfar,M" + "C" * 109 + "\nhigh,M" + "D" * 109 + "\n")
+        changed_plan = scheduling.plan(scn, changed_csv, os.path.join(tmp, "changed_plan"), protocol="s05",
+                                       cache_paths=[cached["cache"], cached3["cache"]])
+        with open(changed_plan["requests"], encoding="utf-8") as fh:
+            changed_reqs = [json.loads(line) for line in fh if line.strip()]
+        assert changed_plan["submissions"] == 1 and len(changed_reqs) == 1, changed_plan
+        assert changed_plan["cached_results"] == 4, changed_plan  # far 1 + high 3 读数复用；near 改输入后不复用
+        new_name = changed_reqs[0]["job_name"]
+        assert new_name.rsplit("--", 1)[-1] != requests[0]["job_name"].rsplit("--", 1)[-1], new_name
+        stale = identity.register(scn, os.path.join(tmp, "cache_stale"), engine_key="primary", protocol="s05",
+                                  results_glob=os.path.join(tmp, "results", "**", "*summary_confidence_sample_0.json"),
+                                  requests=[changed_plan["requests"]])
+        assert stale["registered"] == 0 and stale["missing"] == [{"job_name": new_name, "seed": 1000}], stale
+        # 一份旧结果不能登记给两个输入指纹：两个同 job 名/seed 但序列不同的输入 + 一份结果
+        dup_dir = os.path.join(tmp, "dup_inputs")
+        os.makedirs(dup_dir)
+        base_input = json.loads(backup)
+        for i, extra in enumerate(("", "GG")):
+            obj = json.loads(json.dumps(base_input))
+            obj[0]["sequences"][0]["proteinChain"]["sequence"] += extra
+            with open(os.path.join(dup_dir, f"in_{i}.json"), "w", encoding="utf-8") as fh:
+                json.dump(obj, fh)
+        old_name = requests[0]["job_name"]
+        old_result_dir = os.path.join(tmp, "dup_results", old_name, "seed_1000", "predictions")
+        os.makedirs(old_result_dir)
+        with open(os.path.join(old_result_dir, f"{old_name}_summary_confidence_sample_0.json"), "w") as fh:
+            json.dump({"iptm": 0.5}, fh)
+        _expect_error(identity.register, scn, os.path.join(tmp, "cache_dup"), engine_key="primary", protocol="s05",
+                      results_glob=os.path.join(tmp, "dup_results", "**", "*summary_confidence_sample_0.json"),
+                      inputs_glob=os.path.join(dup_dir, "*.json"),
+                      needle="对应多个不同输入指纹", what="一果多指纹")
+        # 缓存里的 iptm 必须是有限数值，null/NaN/字符串一律拒绝。
+        for bad_val in (None, float("nan"), "0.5"):
+            bad_cache = os.path.join(tmp, "bad_cache.jsonl")
+            with open(bad_cache, "w", encoding="utf-8") as fh:
+                row = dict(cache_rows[0])
+                row["iptm"] = bad_val
+                fh.write(json.dumps(row) + "\n")
+            _expect_error(identity.load_cache, [bad_cache], needle="iptm", what="缓存 iptm 非有限数值")
+        # 旧指纹规则的缓存行不会匹配也不会报错（跳过）
+        old_cache = os.path.join(tmp, "old_cache.jsonl")
+        with open(old_cache, "w", encoding="utf-8") as fh:
             row = dict(cache_rows[0])
-            row["iptm"] = None
+            row["format_version"] = 1
             fh.write(json.dumps(row) + "\n")
-        try:
-            identity.load_cache([bad_cache])
-        except ValueError:
-            pass
-        else:
-            raise AssertionError("iptm 非数值的缓存必须拒绝")
+        assert identity.load_cache([old_cache]) == {}
         changed = next(r["result_path"] for r in cache_rows if r["job_name"].startswith("far--"))
         with open(changed, "w", encoding="utf-8") as fh:
             json.dump({"iptm": -999.0}, fh)
-        try:
-            identity.load_cache([cached["cache"]])
-        except ValueError:
-            pass
-        else:
-            raise AssertionError("结果文件改变后必须拒绝缓存")
+        _expect_error(identity.load_cache, [cached["cache"]], needle="内容已改变", what="结果文件改变")
+        with open(changed, "w", encoding="utf-8") as fh:
+            json.dump({"iptm": 0.1}, fh)
+
+        # ---- 候选级打标：首轮 + 补跑归并为 1 条候选记录，seed 为统计单位 ----
+        thr = {"scenario": scn.data["id"], "engine_key": "primary", "protocol": {"name": "s05", "seeds": [1000, 1001, 1002, 1003, 1004]},
+               "status": "ready", "accepted": True,
+               "thresholds": {"s05_discard": {"value": 0.5}, "s05_review": {"value": 0.8},
+                              "s1_pool_floor": {"value": 0.45}, "s1_axis2_highconf": {"value": 0.75}}}
+        globs = [os.path.join(tmp, "results", "**", "*summary_confidence_sample_0.json"),
+                 os.path.join(tmp, "results_again", "**", "*summary_confidence_sample_0.json")]
+        by_job = labeling.label(scn, thr, globs)
+        assert len(by_job) == 7, [r["candidate"] for r in by_job]  # 兼容口径：按作业名 → 3 个候选被拆成 7 条
+        rows = labeling.label(scn, thr, globs, requests=[request_path, second_req])
+        assert len(rows) == 3, rows  # near / far / high 各一条，near_alias 复用 representative
+        by_cand = {r["candidate"]: r for r in rows}
+        assert by_cand["near"]["n_seeds"] == 3 and by_cand["near"]["n_readings"] == 4, by_cand["near"]
+        assert by_cand["near"]["s05"] == "REVIEW" and by_cand["near"]["status"] == "OK"
+        assert by_cand["far"]["n_seeds"] == 1 and by_cand["far"]["s05"] == "DROP" and by_cand["far"]["status"] == "LOW_SEEDS"
+        assert by_cand["high"]["n_seeds"] == 3 and by_cand["high"]["s05"] == "PASS" and by_cand["high"]["s1_axis2_highconf"] is True
+        assert by_cand["near"]["jobs"].count(";") == 2, by_cand["near"]  # 3 个作业名归并
+        # 打标同样拒绝跨场景 / 跨引擎 / 临时表 / 未接受的表
+        for bad in (dict(thr, scenario="other"), dict(thr, engine_key="nope"),
+                    dict(thr, status="provisional"), dict(thr, accepted=False)):
+            _expect_error(labeling.label, scn, bad, globs, what="打标阈值元数据")
+        # --allow-unaccepted 只放行未接受，仍拒绝临时表
+        labeling.label(scn, dict(thr, accepted=False), globs, allow_unaccepted=True)
+        _expect_error(labeling.label, scn, dict(thr, status="provisional"), globs,
+                      allow_unaccepted=True, needle="provisional", what="临时表探索性打标")
+        # NaN 读数 → INCOMPLETE（不是 PASS 也不是 DROP）
+        _fake_result(tmp, "nanjob", 1000, float("nan"), root="nan_out")
+        nan_rows = labeling.label(scn, thr, [os.path.join(tmp, "nan_out", "**", "*summary_confidence_sample_0.json")])
+        assert len(nan_rows) == 1 and nan_rows[0]["s05"] == "INCOMPLETE" and "非有限" in nan_rows[0]["reason"], nan_rows
+        summ = labeling.summarize_labels(nan_rows)
+        assert summ["INCOMPLETE"] == 1 and summ["PASS"] == 0, summ
+        # 没有结果文件的作业 → 不出现在打标行里（而不是空 PASS）
+        assert all(r["candidate"] != "near_alias" for r in rows)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+# ============================================================
+# 7) AF3 MSA 封装 / 落盘校验 / 内容指纹 / 按协议选择对照 seeds
+# ============================================================
+def _af3_scenario(tmp: str) -> Dict[str, Any]:
+    data = _synthetic_scenario_dict()
+    target_seq = data["target"]["construct"]["sequence"]
+    msa_path = os.path.join(tmp, "target.a3m")
+    with open(msa_path, "w", encoding="utf-8") as fh:
+        fh.write(f">query\n{target_seq}\n>homolog_1\n{target_seq[:-1]}-\n")
+    data["target"]["msa"] = {"path": msa_path, "n_seqs": 2, "kind": "unpaired"}
+    data["engines"]["orthogonal"] = {"name": "DemoAF3", "dialect": "alphafold3", "top_level": "dict",
+                                     "version": 1, "msa_mode": "unpaired", "results": {"layout": "af3"}}
+    data["protocols"].setdefault("extra", {})["s05_af3"] = {"engine": "orthogonal", "seeds": 3}
+    data["calibration"]["controls"][0]["seed_list"] = [77001]
+    data["calibration"]["controls"][0]["seed_list_protocols"] = ["s05"]
+    data["calibration"]["controls"][0]["n_seeds"] = 1  # 已按协议绑定 → 未绑定的 s05_af3 不按 n_seeds 截断
+    return data
+
+
+def _test_af3_msa() -> None:
+    import hashlib
+    from . import identity
+    tmp = tempfile.mkdtemp(prefix="pdd_af3_")
+    try:
+        scene = _write_scene(tmp, _af3_scenario(tmp))
+        scn = Scenario.load(scene, overrides={"SELFTEST_TMP": tmp})
+        target_msa_text = open(scn.target_msa(), encoding="utf-8").read()
+        binder_seq = "M" + "G" * 110
+        # dry-run：query-only a3m 尚未落盘，内联正文仍可预览，且不落盘
+        dry_job = engine_inputs.build_job(scn, name="pos_demo", engine_key="orthogonal", assembly_name="binary",
+                                          seeds=[1000], design_sequence=binder_seq,
+                                          msa_dir=os.path.join(tmp, "dry", "msa"), dry_run=True)
+        assert not os.path.isdir(os.path.join(tmp, "dry")), "dry-run 不得落盘 MSA"
+        assert dry_job["sequences"][0]["protein"]["unpairedMsa"] == f">query\n{binder_seq}\n"
+        dry_man = engine_inputs.build_controls(scn, os.path.join(tmp, "dry_panel"), engine_key="orthogonal",
+                                               protocol="s05_af3", dry_run=True)
+        assert len(dry_man["jobs"]) == 2 and not os.path.isdir(os.path.join(tmp, "dry_panel"))
+        # 正式生成：AF3 v1 → unpairedMsa 为 A3M 正文；每对照按协议选择 seeds
+        man = engine_inputs.build_controls(scn, os.path.join(tmp, "panel"), engine_key="orthogonal", protocol="s05_af3")
+        pos = next(j for j in man["jobs"] if j["name"] == "pos_demo")
+        assert pos["seeds"] == [1000, 1001, 1002] and pos["seed_source"] == "protocol", pos  # seed_list 只绑定 s05
+        d = json.load(open(pos["path"], encoding="utf-8"))
+        assert isinstance(d, dict) and d["dialect"] == "alphafold3" and d["modelSeeds"] == [1000, 1001, 1002]
+        binder, target = d["sequences"][0]["protein"], d["sequences"][1]["protein"]
+        assert "unpairedMsaPath" not in binder and "unpairedMsaPath" not in target
+        assert target["unpairedMsa"] == target_msa_text, "靶点 MSA 应内联为正文"
+        assert binder["unpairedMsa"] == f">query\n{binder_seq}\n"
+        assert binder["pairedMsa"] == "" and target["pairedMsa"] == "" and binder["templates"] == []
+        assert engine_inputs.verify_written(scn, os.path.join(tmp, "panel"), "orthogonal") == []
+        neg = next(j for j in man["jobs"] if j["name"] == "neg_demo")
+        assert neg["seed_source"] == "protocol" and neg["seeds"] == pos["seeds"]
+        # 对照 seed_list 绑定的协议（s05）仍用对照自己的 seeds
+        man_mol = engine_inputs.build_controls(scn, os.path.join(tmp, "panel_mol"), engine_key="primary", protocol="s05")
+        pos_mol = next(j for j in man_mol["jobs"] if j["name"] == "pos_demo")
+        assert pos_mol["seeds"] == [77001] and pos_mol["seed_source"] == "seed_list", pos_mol
+        # Mol-1 / OD 的 JSON 与修复前逐字段一致（proteinChain + unpairedMsaPath，顶层 list）
+        mol = json.load(open(pos_mol["path"], encoding="utf-8"))
+        chain = mol[0]["sequences"][0]["proteinChain"]
+        assert isinstance(mol, list) and mol[0]["dialect"] == "mol"
+        assert chain == {"id": ["A"], "count": 1, "sequence": binder_seq, "unpairedMsaPath": chain["unpairedMsaPath"]}
+        assert os.path.isfile(chain["unpairedMsaPath"])
+        # 落盘校验按字段类型分支：内联正文 query 不一致 / 同链双封装 / 路径不存在 都要报
+        bad_dir = os.path.join(tmp, "bad")
+        sub = os.path.join(bad_dir, "orthogonal_input")
+        os.makedirs(sub)
+        raw = json.loads(json.dumps(d))
+        raw["sequences"][0]["protein"]["unpairedMsa"] = ">query\n" + "A" * 110 + "\n"
+        json.dump(raw, open(os.path.join(sub, "pos_demo.json"), "w"))
+        json.dump(d, open(os.path.join(sub, "neg_demo.json"), "w"))
+        errs = engine_inputs.verify_written(scn, bad_dir, "orthogonal")
+        assert any("unpairedMsa 的 query 与链序列不一致" in e for e in errs), errs
+        raw["sequences"][0]["protein"]["unpairedMsaPath"] = scn.target_msa()
+        json.dump(raw, open(os.path.join(sub, "pos_demo.json"), "w"))
+        errs = engine_inputs.verify_written(scn, bad_dir, "orthogonal")
+        assert any("同时给出" in e for e in errs), errs
+        raw["sequences"][0]["protein"].pop("unpairedMsa")
+        raw["sequences"][0]["protein"]["unpairedMsaPath"] = os.path.join(tmp, "missing.a3m")
+        json.dump(raw, open(os.path.join(sub, "pos_demo.json"), "w"))
+        errs = engine_inputs.verify_written(scn, bad_dir, "orthogonal")
+        assert any("路径不存在" in e for e in errs), errs
+        # 指纹：内联（v1）与路径（v2）封装同一份正文 → 同一身份；改 MSA 正文 → 身份改变
+        job_v1 = engine_inputs.build_job(scn, name="pos_demo", engine_key="orthogonal", assembly_name="binary",
+                                         seeds=[1000], design_sequence=binder_seq, msa_dir=os.path.join(tmp, "panel", "msa"))
+        qpath = os.path.join(tmp, "panel", "msa", "binder_queryonly.a3m")
+        open(qpath, "w", encoding="utf-8").write(job_v1["sequences"][0]["protein"]["unpairedMsa"])
+        job_v2 = json.loads(json.dumps(job_v1))
+        job_v2["name"], job_v2["modelSeeds"] = "pos_demo_renamed", [1001]
+        job_v2["sequences"] = [{"protein": {"id": c["protein"]["id"], "sequence": c["protein"]["sequence"],
+                                            "unpairedMsaPath": p, "pairedMsaPath": "", "templates": []}}
+                               for c, p in zip(job_v2["sequences"], [qpath, scn.target_msa()])]
+        af3_v2 = dict(scn.engine("orthogonal"), version=2)
+        p1 = identity.normalized_payload(job_v1, scn.engine("orthogonal"))
+        p2 = identity.normalized_payload(job_v2, af3_v2)
+        assert p1["sequences"] == p2["sequences"], (p1["sequences"], p2["sequences"])
+        want = {"unpaired": hashlib.sha256(target_msa_text.encode()).hexdigest(), "paired": ""}
+        assert p1["sequences"][1]["protein"]["msa"] == want, p1["sequences"][1]["protein"]["msa"]
+        # 显式空串（无外部 MSA）与字段缺省（引擎自动生成）是不同身份
+        no_msa = json.loads(json.dumps(job_v1))
+        no_msa["sequences"][1]["protein"]["unpairedMsa"] = ""
+        auto = json.loads(json.dumps(job_v1))
+        auto["sequences"][1]["protein"].pop("unpairedMsa")
+        pn = identity.normalized_payload(no_msa, scn.engine("orthogonal"))["sequences"][1]["protein"]
+        pa = identity.normalized_payload(auto, scn.engine("orthogonal"))["sequences"][1]["protein"]
+        assert pn["msa"] == {"unpaired": "", "paired": ""} and pa["msa"] == {"paired": ""}, (pn, pa)
+        # 内联正文被当作路径打开的旧缺陷不得复现：内联值不再触发 FileNotFoundError
+        try:
+            identity.normalized_payload(job_v1, scn.engine("orthogonal"))
+        except FileNotFoundError as e:
+            raise AssertionError(f"内联 MSA 不应被当作路径: {e}")
+        # 修改 MSA 正文改变指纹：路径形式改文件、内联形式改正文，两种封装口径一致
+        with open(scn.target_msa(), "a", encoding="utf-8") as fh:
+            fh.write(">extra\n" + target_msa_text.split("\n")[1][:-2] + "--\n")
+        p3 = identity.normalized_payload(job_v2, af3_v2)
+        assert p3["sequences"][1]["protein"]["msa"] != p1["sequences"][1]["protein"]["msa"]
+        with open(scn.target_msa(), "w", encoding="utf-8") as fh:
+            fh.write(target_msa_text)
+        inline_changed = json.loads(json.dumps(job_v1))
+        inline_changed["sequences"][1]["protein"]["unpairedMsa"] += ">extra\n" + binder_seq + "\n"
+        p4 = identity.normalized_payload(inline_changed, scn.engine("orthogonal"))
+        assert p4["sequences"][1]["protein"]["msa"] != p1["sequences"][1]["protein"]["msa"]
+        # calibration：对照的自定义 seed 不被协议 seeds 预过滤丢掉；缺对照 → 临时表 → 不得触发补种子
+        _fake_result(tmp, "pos_demo", 99001, 0.95)
+        _fake_result(tmp, "neg_demo", 99002, 0.2)
+        scn2 = Scenario.load(scene, overrides={"SELFTEST_TMP": tmp})
+        scn2.data["calibration"]["controls"][0]["seed_list"] = [99001]
+        scn2.data["calibration"]["controls"][1]["seed_list"] = [99002]
+        for c in scn2.data["calibration"]["controls"]:
+            c.pop("seed_list_protocols", None)
+        _fake_results(tmp)  # 背景层需要 <tmp>/bg
+        thr = calibration.derive(scn2, os.path.join(tmp, "out"), engine_key="primary", protocol="s05")
+        assert thr["controls"]["pos_demo"]["seed_iptm"] == {99001: 0.95}, thr["controls"]["pos_demo"]
+        assert thr["controls"]["neg_demo"]["seed_iptm"] == {99002: 0.2}
+        assert thr["controls"]["pos_demo"]["seed_source"] == "seed_list" and thr["status"] == "provisional"
+        assert "对照 seed 数不足" in " ".join(thr["provisional_causes"]), thr["provisional_causes"]
+        scn2.data["gates"]["s05"] = {"discard": thr["thresholds"]["s05_discard"]["value"],
+                                     "review": thr["thresholds"]["s05_review"]["value"], "source": "manual"}
+        scn2.data["scheduling"] = {"protocols": {"s05": {"initial_seeds": 1, "promotion_gate": "s05_review",
+                                                          "promotion_seeds": 3}}}
+        cand = os.path.join(tmp, "cand.csv")
+        open(cand, "w", encoding="utf-8").write("id,sequence\nx,M" + "A" * 109 + "\n")
+        from . import scheduling
+        _expect_error(scheduling.plan, scn2, cand, os.path.join(tmp, "plan_prov"), protocol="s05", thresholds=thr,
+                      needle="provisional", what="缺对照的临时表触发补种子")
+        # 场景正式门虽已声明，但显式传入的临时表仍被拒绝（显式表优先且必须 ready）
+        _expect_error(scheduling.plan, scn2, cand, os.path.join(tmp, "plan_prov2"), protocol="s05", thresholds=thr,
+                      needle="provisional", what="显式临时表")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+# ============================================================
+# 8) 几何三态判定
+# ============================================================
+def _test_geometry_states() -> None:
+    scn = Scenario(path="x", dir="x", data={
+        "geometry": {"criteria": {"min_contacts": 3, "min_buried_sasa": 100.0, "max_binder_rmsd_vs_ref": 4.0},
+                     "reference": {"applies_to": ["control"]}},
+        "gates": {"s3": {"pair_gate": 0.5}}, "scaffold": {}})
+    crit = scn.get("geometry", "criteria")
+    ok_row = {"n_contacts_binder": 10, "buried_sasa": 200.0, "pair_binder_target": 0.9, "role": "candidate"}
+    v = geometry._verdict(scn, ok_row, crit, role="candidate")
+    assert v["geometry_status"] == "PASS" and v["geometry_pass"] == 1, v  # 参照类判据对 candidate 不适用
+    missing = geometry._verdict(scn, {"n_contacts_binder": 10, "pair_binder_target": 0.9}, crit, role="candidate")
+    assert missing["geometry_status"] == "INCOMPLETE" and missing["geometry_pass"] == 0, missing
+    assert "min_buried_sasa" in missing["geometry_missing"], missing
+    ref_missing = geometry._verdict(scn, ok_row, crit, role="control")
+    assert ref_missing["geometry_status"] == "INCOMPLETE" and "max_binder_rmsd_vs_ref" in ref_missing["geometry_missing"], ref_missing
+    fail = geometry._verdict(scn, {"n_contacts_binder": 1, "buried_sasa": 200.0, "pair_binder_target": 0.9}, crit, role="candidate")
+    assert fail["geometry_status"] == "FAIL" and fail["geometry_pass"] == 0 and "min_contacts" in fail["geometry_fails"], fail
+    nan = geometry._verdict(scn, {"n_contacts_binder": 10, "buried_sasa": float("nan"), "pair_binder_target": 0.9}, crit, role="candidate")
+    assert nan["geometry_status"] == "INCOMPLETE", nan
+    no_pair = geometry._verdict(scn, {"n_contacts_binder": 10, "buried_sasa": 200.0}, crit, role="candidate")
+    assert no_pair["geometry_status"] == "INCOMPLETE" and "pair_gate" in no_pair["geometry_missing"], no_pair
+    # 显式关闭的判据缺读数 → 不参与判定
+    scn.data["geometry"]["criteria"] = {"min_contacts": None, "min_buried_sasa": None, "max_binder_rmsd_vs_ref": None}
+    scn.data["gates"]["s3"]["pair_gate"] = None
+    off = geometry._verdict(scn, {"n_contacts_binder": 10}, scn.get("geometry", "criteria"), role="control")
+    assert off["geometry_status"] == "PASS", off
+    # 候选级聚合：按候选归并首轮+补跑作业；3 PASS + 2 INCOMPLETE → INCOMPLETE；3 PASS + 2 FAIL → PASS（通过率口径）
+    scn2 = Scenario(path="x", dir="x", data={
+        "id": "g", "geometry": {"criteria": {}, "aggregation": {"stat": "median", "min_pass_frac": 0.5}, "reference": {}},
+        "gates": {}, "scaffold": {}, "calibration": {"controls": []}})
+    rows = [{"candidate": "c1", "job": f"c1--s05--primary--seed{s}--abcdef12", "seed": s, "sample": 0,
+             "structure": f"s{s}.cif", "role": "candidate", "n_contacts_binder": 10,
+             "geometry_fails": "", "geometry_missing": ""} for s in range(5)]
+    def with_status(statuses: List[str]) -> Dict[str, Any]:
+        for r, st in zip(rows, statuses):
+            r["geometry_status"], r["geometry_pass"] = st, int(st == "PASS")
+        return _aggregate_rows(scn2, rows)
+    srow = with_status(["PASS", "PASS", "INCOMPLETE", "PASS", "INCOMPLETE"])
+    assert srow["geometry_status"] == "INCOMPLETE" and srow["geometry_pass"] == 0 and srow["n_incomplete"] == 2, srow
+    srow = with_status(["PASS", "PASS", "FAIL", "PASS", "FAIL"])
+    assert srow["geometry_status"] == "PASS" and srow["geometry_pass"] == 1 and srow["geometry_pass_frac"] == 0.6, srow
+    srow = with_status(["PASS", "FAIL", "FAIL", "FAIL", "FAIL"])
+    assert srow["geometry_status"] == "FAIL" and srow["geometry_pass"] == 0, srow
+    srow = with_status(["FAIL"] * 5)
+    assert srow["geometry_status"] == "FAIL", srow
+    assert srow["candidate"] == "c1" and srow["n_seeds"] == 5 and srow["n"] == 5, srow
+    # 全部样本解析失败 → 候选 INCOMPLETE，而不是空 PASS
+    err_rows = [{"candidate": "c9", "job": "c9--j", "seed": 1, "sample": 0, "structure": "x.cif",
+                 "role": "candidate", "err": "boom", "geometry_status": "INCOMPLETE", "geometry_pass": 0,
+                 "geometry_fails": "", "geometry_missing": "structure_error(boom)"}]
+    srow = _aggregate_rows(scn2, err_rows)
+    assert srow["geometry_status"] == "INCOMPLETE" and srow["n"] == 0 and srow["n_err"] == 1, srow
+
+
+def _aggregate_rows(scn: Scenario, rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """只跑 evaluate_batch 的聚合段（用已判定的样本行替代结构解析）。"""
+    real = geometry.evaluate_structure
+    by_path = {r["structure"]: r for r in rows}
+    def fake(scn_, path_, **kw):
+        return dict(by_path[path_])
+    try:
+        geometry.evaluate_structure = fake
+        recs = [{"candidate": r["candidate"], "job": r["job"], "seed": r["seed"], "sample": 0,
+                 "structure": r["structure"], "summary": {}} for r in rows]
+        _, srows = geometry.evaluate_batch(scn, recs)
+    finally:
+        geometry.evaluate_structure = real
+    return srows[0]
 
 
 def run(verbose: bool = True) -> int:
@@ -304,6 +646,8 @@ def run(verbose: bool = True) -> int:
         "随机种子协议缺少显式调度种子": lambda d: (d["protocols"]["s05"].update({"seeds_mode": "any"}),
                                                   d.update({"scheduling": {"protocols": {"s05": {"initial_seeds": 1}}}})),
         "晋级门缺少目标种子数": lambda d: d.update({"scheduling": {"protocols": {"s05": {"promotion_gate": "s05_review"}}}}),
+        "对照 seed 绑定未声明协议": lambda d: d["calibration"]["controls"][0].update({"seed_list_protocols": ["nope"]}),
+        "AF3 非法 MSA 封装": lambda d: d["engines"]["primary"].update({"dialect": "alphafold3", "msa_delivery": "sideways"}),
     }
     import yaml
     bad_root = tempfile.mkdtemp(prefix="pdd_bad_")
@@ -350,19 +694,25 @@ def run(verbose: bool = True) -> int:
             fails.append("阈值顺序异常: 弃置线应低于复核线")
         if not thr["checks"].get("separation", {}).get("pass"):
             fails.append("合成数据的分离度校验应通过")
+        if thr["status"] != "ready" or thr["accepted"] is not False:
+            fails.append(f"完整面板应为 ready 且机器派生默认未接受: {thr['status']} / {thr['accepted']}")
         if not t["s1_axis2_highconf"]["same_type_control"]:
             fails.append("同型判定应为 True（合成阳性与设计同骨架同模式）")
         if t["s1_axis2_highconf"]["value"] != max(t["s1_axis2_highconf"]["inputs"]["bg_band_mid"],
                                                  t["s1_axis2_highconf"]["inputs"]["positive_plus_offset"]):
             fails.append("同型时轴二门应取 max(背景项, 阳性项)")
-        rows = labeling.label(scn, thr, [os.path.join(tmp, "bg", "*", "seed_*", "predictions",
-                                                     "*summary_confidence_sample_0.json")],
-                              engine_key="primary")
+        # 未写回 → 打标拒绝；写回场景正式门（= 接受动作）→ 打标通过
+        bg_glob = os.path.join(tmp, "bg", "*", "seed_*", "predictions", "*summary_confidence_sample_0.json")
+        _expect_error(labeling.label, scn, thr, [bg_glob], needle="未被接受", what="未写回的派生表打标")
+        changed = calibration.apply_gates(scn, thr)
+        assert changed and thr["status"] == "ready"
+        thr["accepted"] = True
+        rows = labeling.label(scn, thr, [bg_glob], engine_key="primary")
         if not rows:
             fails.append("label 未产出任何行")
         say(f"[4] 端到端（合成场景）: 对照 {len(man['jobs'])} 个、背景 n={thr['background']['n']}、"
             f"弃置 {t['s05_discard']['value']} / 复核 {t['s05_review']['value']} / "
-            f"轴二 {t['s1_axis2_highconf']['value']}、打标 {len(rows)} 条")
+            f"轴二 {t['s1_axis2_highconf']['value']}、打标 {len(rows)} 条、状态 {thr['status']}")
     except Exception as e:  # noqa: BLE001
         fails.append(f"端到端异常: {type(e).__name__}: {e}")
     finally:
@@ -382,12 +732,16 @@ def run(verbose: bool = True) -> int:
     finally:
         shutil.rmtree(tmp2, ignore_errors=True)
 
-    # 6) 提交前去重、缓存复用与按需补种子
-    try:
-        _test_scheduling()
-        say("[6] 提交前去重 / 缓存复用 / 近门与晋级补种子: 通过")
-    except Exception as e:  # noqa: BLE001
-        fails.append(f"调度自检异常: {type(e).__name__}: {e}")
+    # 6-8) 回归用例
+    for label_, fn in (("[6] 去重 / 缓存复用 / 补种子 / 缓存归属 / 阈值元数据 / 候选级打标", _test_scheduling),
+                       ("[7] AF3 MSA 内联与路径 / 落盘校验 / 内容指纹 / 对照按协议取 seeds", _test_af3_msa),
+                       ("[8] 几何三态判定（缺读数 → INCOMPLETE）", _test_geometry_states)):
+        try:
+            fn()
+            say(f"{label_}: 通过")
+        except Exception as e:  # noqa: BLE001
+            import traceback
+            fails.append(f"{label_} 异常: {type(e).__name__}: {e}\n{traceback.format_exc()[-600:]}")
 
     if fails:
         print("自检失败:")

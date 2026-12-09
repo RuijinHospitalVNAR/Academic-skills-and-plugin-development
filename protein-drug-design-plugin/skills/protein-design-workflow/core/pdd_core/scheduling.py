@@ -10,41 +10,44 @@ from collections import defaultdict
 from typing import Any, Dict, List, Optional
 
 from . import engine_inputs as E
-from .identity import fingerprints, load_cache
+from .calibration import GATE_KEYS, check_thresholds, scenario_thresholds  # noqa: F401  (GATE_KEYS 再导出)
+from .identity import fingerprints, job_fingerprint_tag, load_cache
 from .scenario import Scenario
 from .seqio import check_protein, read_fasta
 
-GATE_KEYS = {
-    "s05_discard": ("s05", "discard"), "s05_review": ("s05", "review"),
-    "s1_pool_floor": ("s1", "pool_floor"), "s1_axis2_highconf": ("s1", "axis2_highconf"),
-    "s3_pair_gate": ("s3", "pair_gate"),
-}
-
 
 def gate_value(thresholds: Dict[str, Any], name: str) -> Optional[float]:
-    value = thresholds.get("thresholds", {}).get(name, {}).get("value")
+    value = (thresholds.get("thresholds") or {}).get(name, {}).get("value")
     return float(value) if value is not None else None
 
 
 def _num(value: Any, what: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{what} 不是有效数值: {value!r}")
-    return float(value)
+    v = float(value)
+    if v != v or v in (float("inf"), float("-inf")):
+        raise ValueError(f"{what} 不是有限数值: {value!r}")
+    return v
 
 
-def _check_thresholds(scn: Scenario, protocol: str, engines: List[str],
-                      thresholds: Optional[Dict[str, Any]]) -> None:
-    """门值必须来自同一场景、同一协议、同一引擎，避免跨口径误用。"""
-    if not thresholds:
-        return
-    if thresholds.get("scenario") != scn.data["id"]:
-        raise ValueError("阈值表 scenario 与当前场景不一致")
-    noted_engine = thresholds.get("engine_key")
-    if noted_engine and set(engines) != {noted_engine}:
-        raise ValueError(f"阈值表来自引擎 {noted_engine!r}，与本次调度引擎 {sorted(engines)} 不一致")
-    noted_protocol = (thresholds.get("protocol") or {}).get("name")
-    if noted_protocol and noted_protocol != protocol:
-        raise ValueError(f"阈值表来自协议 {noted_protocol!r}，与本次调度协议 {protocol!r} 不一致")
+def resolve_thresholds(scn: Scenario, protocol: str, engines: List[str],
+                       thresholds: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """调度用阈值表：显式 --thresholds 优先；否则读场景 gates 里已声明的正式门。
+
+    两者都没有而场景又配置了近门/晋级规则 → 报错而不是静默不补种子。
+    """
+    adaptive = any(cfg is not None for cfg in (
+        (scn.data.get("scheduling", {}).get("protocols", {}) or {}).get(protocol, {}).get(k)
+        for k in ("near_gate", "promotion_gate")))
+    if thresholds is None:
+        thresholds = scenario_thresholds(scn, protocol, engines)
+        if thresholds is None and adaptive:
+            raise ValueError(f"协议 {protocol} 配置了近门/晋级补种子，但场景 gates 未声明正式门且未提供 "
+                             "--thresholds；请先 calibrate --update-gates 或移除补种子规则")
+        if thresholds is None:
+            return None
+    check_thresholds(scn, protocol, engines, thresholds, require_accepted=True, purpose="调度")
+    return thresholds
 
 
 def read_candidates(path: str) -> List[Dict[str, str]]:
@@ -96,7 +99,8 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
          thresholds: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     cfg = config(scn, protocol)
     if not cfg["enabled"]:
-        raise ValueError(f"协议 {protocol} 的 scheduling.enabled=false；请先按场景说明补齐前提")
+        raise ValueError(f"协议 {protocol} 的 scheduling.enabled=false，核心不为该协议生成作业计划"
+                         + (f"：{cfg['note']}" if cfg["note"] else "；请先按场景说明补齐前提"))
     if not cfg["seed_list"]:
         raise ValueError(f"协议 {protocol} 的 seeds_mode=any；须在 scheduling.protocols.{protocol}.seed_list 显式给种子")
     pool = [int(s) for s in cfg["seed_list"]]
@@ -106,7 +110,8 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
     for key in engines:
         if key not in scn._protocol_engines(scn.protocol(protocol)):
             raise ValueError(f"引擎 {key} 不在协议 {protocol} 中")
-    _check_thresholds(scn, protocol, engines, thresholds)
+    thresholds = resolve_thresholds(scn, protocol, engines, thresholds)
+    threshold_source = (thresholds or {}).get("source") or ("thresholds_file" if thresholds else None)
     cache = load_cache(cache_paths or [])
     by_base: Dict[str, Dict[int, List[Dict[str, Any]]]] = defaultdict(lambda: defaultdict(list))
     for readings in cache.values():
@@ -135,8 +140,8 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
     for candidate in unique:
         for key in engines:
             engine = scn.engine(key)
-            job = E.build_job(scn, name=candidate["id"], engine_key=key,
-                              assembly_name=scn.protocol(protocol).get("assembly", "binary"),
+            asm_name = scn.protocol(protocol).get("assembly", "binary")
+            job = E.build_job(scn, name=candidate["id"], engine_key=key, assembly_name=asm_name,
                               seeds=[pool[0]], design_sequence=candidate["sequence"],
                               msa_dir=os.path.join(out_dir, "msa"))
             ids = fingerprints(scn, job, key, protocol, pool[0])
@@ -168,18 +173,18 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
                 decision = "reuse_complete" if not extra_cache else "reuse_extra_observations"
             job_dir = os.path.join(out_dir, "jobs", key)
             for seed in missing:
+                # 作业名携带输入指纹短标识：候选 id 相同但输入改变时不会与旧结果同名。
                 name = re.sub(r"[^A-Za-z0-9_.-]+", "_",
-                              f"{candidate['id']}--{protocol}--{key}--seed{seed}")
-                job = E.build_job(scn, name=name, engine_key=key,
-                                  assembly_name=scn.protocol(protocol).get("assembly", "binary"),
+                              f"{candidate['id']}--{protocol}--{key}--seed{seed}--{job_fingerprint_tag(base)}")
+                job = E.build_job(scn, name=name, engine_key=key, assembly_name=asm_name,
                                   seeds=[seed], design_sequence=candidate["sequence"],
                                   msa_dir=os.path.join(out_dir, "msa"))
                 ids = fingerprints(scn, job, key, protocol, seed)
                 input_path = os.path.join(job_dir, name + ".json")
                 E.dump_job(job, engine, input_path)
                 row = {"id": candidate["id"], "sequence": candidate["sequence"],
-                       "engine_key": key, "protocol": protocol, "seed": seed,
-                       "job_name": name, "input": os.path.abspath(input_path), **ids}
+                       "engine_key": key, "protocol": protocol, "assembly": asm_name,
+                       "seed": seed, "job_name": name, "input": os.path.abspath(input_path), **ids}
                 submissions.append(row)
                 requests.append(row)
             decisions.append({"id": candidate["id"], "sequence": candidate["sequence"], "engine_key": key,
@@ -210,6 +215,8 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
             "submissions": len(submissions), "requests": request_path,
             "decisions": os.path.join(out_dir, "decisions.csv"), "jobs": os.path.join(out_dir, "jobs"),
             "adaptive_enabled": bool(thresholds and (cfg["near_margin"] is not None or cfg["promotion_gate"])),
+            "threshold_source": threshold_source,
+            "threshold_status": (thresholds or {}).get("status"),
             "note": cfg["note"]}
     with open(os.path.join(out_dir, "plan.json"), "w", encoding="utf-8") as fh:
         json.dump(info, fh, indent=2, ensure_ascii=False)

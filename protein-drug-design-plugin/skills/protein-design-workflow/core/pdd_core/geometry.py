@@ -1,8 +1,13 @@
 """geometry — 几何硬门（接触 / 埋藏面积 / 表位一致性 / 漂移 / 穿插 / 叠合 RMSD）。
 
-为什么需要（用户 2026-12-07 定稿）: 多链 pair 分数只是**必要条件**（OD 真阳性 5/5 过门，
-但受体叠合后 binder CA RMSD 9–10 Å、实验接触只复现 5–6 个）；几何量才是**充分条件**。
-因此任何 pair/ipTM 判读必须伴随几何核验。
+为什么需要: 多链 pair 分数只是**必要条件**——门控过的姿态仍可能是取向错误或链间碰撞；
+几何量才是**充分条件**。因此任何 pair/ipTM 判读必须伴随几何核验（具体数值与实证见各场景 README）。
+
+判定状态（三态，不静默放行）:
+  PASS         全部启用的判据都有读数且全部满足
+  FAIL         任一启用判据有读数且不满足，或存在穿插
+  INCOMPLETE   无 FAIL，但至少一条「已启用且对该角色适用」的判据缺读数（附 geometry_missing 原因）
+  显式关闭（null）/ 仅报告 / 对当前角色不适用（如参照类判据不在 applies_to 内）的指标不参与判定。
 
 实现约束: 一律用 Biopython 官方 API（MMCIFParser / Superimposer / ShrakeRupley），
 不手写 Kabsch、不手写 SASA。判据全部来自 scenario.yaml 的 geometry 段，核心不写死数值。
@@ -349,57 +354,96 @@ def evaluate_structure(scn: Scenario, path: str, *, assembly: str = "binary",
     return row
 
 
+def _finite(val: Any) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and val == val \
+        and val not in (float("inf"), float("-inf"))
+
+
 def _verdict(scn: Scenario, row: Dict[str, Any], crit: Dict[str, Any], role: str = "candidate") -> Dict[str, Any]:
+    """三态判定：FAIL 优先；无 FAIL 但缺必需读数 → INCOMPLETE；否则 PASS。"""
     fails: List[str] = []
+    missing: List[str] = []
     if row.get("interpenetration"):
         fails.append("interpenetration")
     ref_applies = role in ((scn.get("geometry", "reference") or {}).get("applies_to")
                            or ["control", "candidate"])
+    # (判据键, 行内读数键, 运算, 是否对该角色适用, 缺读数时的原因)
     checks = [
-        ("min_contacts", row.get("n_contacts_binder"), ">="),
-        ("min_buried_sasa", row.get("buried_sasa"), ">="),
-        ("epitope_jaccard_min", row.get("epitope_jaccard"), ">="),
-        ("epitope_core_coverage_min", row.get("epitope_core_coverage"), ">="),
-        ("max_pocket_min_dist", row.get("pocket_min_dist"), "<="),
-        ("max_binder_rmsd_vs_ref", row.get("binder_rmsd_vs_ref") if ref_applies else None, "<="),
-        ("min_contact_recall", row.get("contact_recall") if ref_applies else None, ">="),
+        ("min_contacts", "n_contacts_binder", ">=", True, "链缺失或未解析"),
+        ("min_buried_sasa", "buried_sasa", ">=", True, "SASA 不可用（Biopython ShrakeRupley）"),
+        ("epitope_jaccard_min", "epitope_jaccard", ">=", True, "表位集未定义或链缺失"),
+        ("epitope_core_coverage_min", "epitope_core_coverage", ">=", True, "表位集未定义或链缺失"),
+        ("max_pocket_min_dist", "pocket_min_dist", "<=", True, "口袋残基未定义或链缺失"),
+        ("max_binder_rmsd_vs_ref", "binder_rmsd_vs_ref", "<=", ref_applies, "参照结构未给或配对残基不足"),
+        ("min_contact_recall", "contact_recall", ">=", ref_applies, "参照结构/参照接触未给"),
     ]
-    for key, val, op in checks:
+    for key, rkey, op, applies, why in checks:
         thr = crit.get(key)
-        if thr is None or val is None:
+        if thr is None or not applies:
+            continue
+        val = row.get(rkey)
+        if val is None or not _finite(val):
+            missing.append(f"{key}({why})")
             continue
         ok = (val >= thr) if op == ">=" else (val <= thr)
         if not ok:
             fails.append(f"{key}({val} vs {op}{thr})")
+    inter_cut = crit.get("interpenetration_cutoff")
+    if inter_cut is not None and row.get("interpenetration") is None:
+        missing.append("interpenetration_cutoff(链间距离不可计算)")
     pair_gate = scn.get("gates", "s3", "pair_gate")
     pair = row.get("pair_binder_target")
-    if pair_gate is not None and pair is not None and pair < pair_gate:
-        fails.append(f"pair_gate({pair} < {pair_gate})")
+    if pair_gate is not None:
+        if pair is None or not _finite(pair):
+            missing.append("pair_gate(结果缺 chain_pair_iptm 读数)")
+        elif pair < pair_gate:
+            fails.append(f"pair_gate({pair} < {pair_gate})")
     # 骨架二硫键 QC
     qc = scn.get("scaffold", "qc") or {}
-    if qc.get("cys_pair_check") and "n_cys" in row:
-        exp = qc.get("expected_cys_count")
-        if exp is not None and row["n_cys"] != int(exp):
-            fails.append(f"cys_count({row['n_cys']} vs {exp})")
-        need = qc.get("cys_pairs_required")
-        if need is not None and row["n_bond"] < int(need):
-            fails.append(f"cys_pairs({row['n_bond']} < {need})")
-        if qc.get("free_cys_allowed") is False and row["n_free"] > 0:
-            fails.append(f"free_cys({row['free']})")
-    return {"geometry_pass": int(not fails), "geometry_fails": ";".join(fails)}
+    if qc.get("cys_pair_check"):
+        if "n_cys" not in row:
+            missing.append("cys_pair_check(binder 链缺失)")
+        else:
+            exp = qc.get("expected_cys_count")
+            if exp is not None and row["n_cys"] != int(exp):
+                fails.append(f"cys_count({row['n_cys']} vs {exp})")
+            need = qc.get("cys_pairs_required")
+            if need is not None and row["n_bond"] < int(need):
+                fails.append(f"cys_pairs({row['n_bond']} < {need})")
+            if qc.get("free_cys_allowed") is False and row["n_free"] > 0:
+                fails.append(f"free_cys({row['free']})")
+    status = "FAIL" if fails else ("INCOMPLETE" if missing else "PASS")
+    return {"geometry_pass": int(status == "PASS"), "geometry_status": status,
+            "geometry_fails": ";".join(fails), "geometry_missing": ";".join(missing)}
 
 
 # ---------------- 批量 ----------------
 def collect_records(scn: Scenario, root: str, *, engine_key: str = "primary",
                     allowed_seeds: Optional[Iterable[int]] = None,
-                    sample: Optional[int] = None) -> List[Dict[str, Any]]:
-    """从引擎输出目录收集 (候选, seed, sample, 结构, summary) 记录。sample=None 收全部样本。"""
+                    sample: Optional[int] = None,
+                    requests: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+    """从引擎输出目录收集 (候选, job, seed, sample, 结构, summary) 记录。sample=None 收全部样本。
+
+    给 requests（schedule 的 requests.jsonl）时按作业名映射回候选：首轮与补跑的不同作业名
+    归并到同一候选；不在清单内的作业名跳过（含改过输入前的旧作业）。
+    """
     engine = scn.engine(engine_key)
+    job_map = {}
+    if requests:
+        from .labeling import load_request_map
+        job_map = load_request_map(requests)
     recs: List[Dict[str, Any]] = []
     for rec in R.scan_records(root, engine, allowed_seeds=allowed_seeds, sample=sample):
         if not rec.get("structure"):
             continue
-        recs.append({"candidate": rec["job"], "seed": rec["seed"], "sample": rec.get("sample"),
+        if job_map:
+            meta = job_map.get(rec["job"])
+            if meta is None or meta["engine_key"] != engine_key:
+                continue
+            cand = meta["id"]
+        else:
+            cand = rec["job"]
+        recs.append({"candidate": cand, "job": rec["job"], "seed": rec["seed"], "sample": rec.get("sample"),
                      "structure": rec["structure"], "summary": rec.get("summary")})
     return recs
 
@@ -431,10 +475,13 @@ def evaluate_batch(scn: Scenario, records: List[Dict[str, Any]], *, assembly: st
                                      ref_contacts=ref_contacts,
                                      custom_metrics=custom_metrics, role=r_role)
         except Exception as e:  # noqa: BLE001
-            row = {"structure": rec["structure"], "err": str(e)[:160], "role": r_role}
-        row = {"candidate": rec["candidate"], "seed": rec["seed"], "sample": rec.get("sample"), **row}
+            row = {"structure": rec["structure"], "err": str(e)[:160], "role": r_role,
+                   "geometry_status": "INCOMPLETE", "geometry_pass": 0,
+                   "geometry_fails": "", "geometry_missing": f"structure_error({str(e)[:60]})"}
+        row = {"candidate": rec["candidate"], "job": rec.get("job"), "seed": rec["seed"],
+               "sample": rec.get("sample"), **row}
         rows.append(row)
-    # 候选级聚合
+    # 候选级聚合（首轮与补跑、不同 seed/sample 全部归并到同一候选）
     agg_stat = (geo.get("aggregation") or {}).get("stat", "median")
     min_pass_frac = float((geo.get("aggregation") or {}).get("min_pass_frac", 0.5))
     fn = {"median": statistics.median, "mean": statistics.fmean, "max": max}[agg_stat]
@@ -445,6 +492,8 @@ def evaluate_batch(scn: Scenario, records: List[Dict[str, Any]], *, assembly: st
     for cand, rs in sorted(by_cand.items()):
         ok = [r for r in rs if "err" not in r]
         srow: Dict[str, Any] = {"candidate": cand, "n": len(ok), "n_err": len(rs) - len(ok),
+                                "n_seeds": len({r["seed"] for r in ok}),
+                                "jobs": ";".join(sorted({r.get("job", "") for r in rs if r.get("job")})),
                                 "role": ok[0].get("role") if ok else None}
         if ok:
             for key in ("pair_binder_target", "iptm", "n_contacts_binder", "n_contacts_target",
@@ -452,15 +501,29 @@ def evaluate_batch(scn: Scenario, records: List[Dict[str, Any]], *, assembly: st
                         "pocket_centroid_dist", "binder_rmsd_vs_ref", "target_superpose_rmsd",
                         "ref_contacts_target", "contact_reproduced", "contact_recall", "contact_jaccard",
                         "min_interchain", "n_cys", "n_bond", "n_free", "n_ambiguous"):
-                vals = [r[key] for r in ok if isinstance(r.get(key), (int, float))]
+                vals = [r[key] for r in ok if _finite(r.get(key))]
                 if vals:
                     srow[key] = round(float(fn(vals)), 3)
             srow["interpenetration_n"] = sum(int(r.get("interpenetration") or 0) for r in ok)
             srow["geometry_pass_frac"] = round(sum(r.get("geometry_pass", 0) for r in ok) / len(ok), 3)
-            srow["geometry_pass"] = int(srow["geometry_pass_frac"] >= min_pass_frac
-                                        and srow["interpenetration_n"] == 0)
+            n_inc = sum(1 for r in ok if r.get("geometry_status") == "INCOMPLETE")
+            n_fail = sum(1 for r in ok if r.get("geometry_status") == "FAIL")
+            srow["n_incomplete"] = n_inc
+            srow["n_fail"] = n_fail
+            if srow["geometry_pass_frac"] < min_pass_frac or srow["interpenetration_n"] > 0:
+                status = "FAIL"  # 原口径：PASS 占比不足或存在穿插 → 判不过
+            elif n_inc > 0:
+                status = "INCOMPLETE"  # 无 FAIL 定论，但有样本缺必需读数 → 不能宣称通过
+            else:
+                status = "PASS"
             fails = [f for r in ok for f in (r.get("geometry_fails") or "").split(";") if f]
             srow["fails"] = ";".join(sorted(set(fails)))
+            srow["missing"] = ";".join(sorted({f for r in ok for f in (r.get("geometry_missing") or "").split(";") if f}))
+            srow["geometry_status"] = status
+            srow["geometry_pass"] = int(status == "PASS")
+        else:
+            srow.update({"geometry_status": "INCOMPLETE", "geometry_pass": 0, "fails": "",
+                         "missing": "all_samples_errored"})
         summary_rows.append(srow)
     return rows, summary_rows
 
