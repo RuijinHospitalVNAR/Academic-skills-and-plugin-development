@@ -98,6 +98,16 @@ python3 pdd.py schedule --scenario ../scenarios/<id> --protocol s05 \
 （与 `load_cache` 同口径），文件已不在则该 seed 按缺结果处理。评估清单里的复用作业没有 `input`，`cache --requests`
 不接受它。全部命中缓存时 `requests.jsonl` 为空而 `evaluation.jsonl` 仍是完整的。
 
+**清单索引是四元组（引擎 / 协议 / 作业名 / seed）**：经 `cache --inputs-glob` 登记的历史作业常常**一个作业名
+下有多个 seed**（如一份输入 JSON 的 `modelSeeds` 含 100 个 seed），其指纹逐 seed 不同——这是合法的，`label` /
+`geometry` 按 seed 逐条认领。只有**同一四元组**对应不同输入指纹才拒绝整份清单（`请求清单中作业 …（seed …）
+对应多个输入指纹`）。**历史复用只认登记过的文件**：复用作业的结果只从 `evaluation.jsonl` 复用行的
+`result_path` 读取；`--results` / `--root` 范围里即使出现同名同 seed 的文件，只要不是清单登记过的路径，
+就计入 `n_unregistered` 并忽略（不会顶替、也不会把读数混进标签）。已登记的文件缺失时沿用缺跑判定
+（多 seed 排期 → PENDING 并列 `missing_seeds`）。**CIF 按完整样本编号匹配**：从文件名
+`_sample_<N>.cif` 提取整个编号转整数比较，sample 1 不会拿到 sample 10 的结构；summary 不带编号而目录里
+只有带编号的 CIF 时不猜（结构置空，该样本 INCOMPLETE）。
+
 **门值来源**：不给 `--thresholds` 时直接读场景 `gates.s05/s1` 里 `source=s00|manual` 的正式门；显式
 `--thresholds` 优先。两者都没有而场景又配了近门/晋级规则 → 报错，不静默不补。
 

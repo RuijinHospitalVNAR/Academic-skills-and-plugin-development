@@ -10,6 +10,9 @@
      重复 seed 与调度同口径、空清单语义、结果归属（放错目录不认领）、重叠 glob 去重、PENDING 无 S1 信号
   6b. 双引擎共用一份计划时分别登记缓存
   6c. 评估清单 evaluation.jsonl：已复用的历史作业 + 新提交作业 → label/geometry 不漏算复用的 seed
+  6d. 同名多 seed 历史作业（清单按 引擎/协议/作业名/seed 四元组索引）可评估；历史复用只认清单登记过的
+      文件路径（未登记的同名同 seed 文件计入 n_unregistered 并忽略，已登记文件缺失 → PENDING/缺结果）；
+      CIF 按完整样本编号整数匹配（sample 1 不会拿 sample 10 的结构）
   7. AF3 v1 MSA 内联 / v2 路径封装、落盘校验、按内容计算的指纹、按协议选择的对照 seeds
   8. 几何判定：缺必需读数 / 样本解析失败 → INCOMPLETE；补跑未齐 → PENDING；按候选×输入指纹分组；
      已排期无 summary 的作业合成记录不消失；按协议过滤清单；放错目录不认领；
@@ -756,6 +759,139 @@ def _test_evaluation_manifest() -> None:
 
 
 # ============================================================
+# 6d) 历史多 seed 单作业 + 已登记路径白名单 + CIF 完整编号匹配
+# ============================================================
+def _test_multi_seed_history() -> None:
+    from . import identity, results as R, scheduling
+    tmp = tempfile.mkdtemp(prefix="pdd_hist_")
+    try:
+        data = _synthetic_scenario_dict()
+        data["gates"] = {"s05": {"discard": 0.5, "review": 0.8, "source": "s00"}, "s1": {"source": "s00"}}
+        data["scheduling"] = {"protocols": {"s05": {
+            "initial_seeds": 1, "promotion_gate": "s05_review", "promotion_seeds": 5}}}
+        scene = _write_scene(tmp, data)
+        scn = Scenario.load(scene, overrides={"SELFTEST_TMP": tmp})
+        cand = os.path.join(tmp, "cand.csv")
+        with open(cand, "w", encoding="utf-8") as fh:
+            fh.write("id,sequence\nhist,M" + "A" * 106 + "GGG\n")
+        thr = {"scenario": scn.data["id"], "engine_key": "primary", "protocol": {"name": "s05",
+               "seeds": [1000, 1001, 1002, 1003, 1004]}, "status": "ready", "accepted": True,
+               "thresholds": {"s05_discard": {"value": 0.5}, "s05_review": {"value": 0.8}}}
+
+        # ---- 构造「一个历史作业名下有两个 seed」：旧式输入一份 JSON、modelSeeds 两个，经 --inputs-glob 登记 ----
+        hist_name = "hist_legacy_job"
+        hist_input = os.path.join(tmp, "hist_inputs")
+        os.makedirs(hist_input)
+        job = engine_inputs.build_job(scn, name=hist_name, engine_key="primary", assembly_name="binary",
+                                      seeds=[1000, 1001], design_sequence="M" + "A" * 106 + "GGG",
+                                      msa_dir=os.path.join(hist_input, "msa"))
+        engine_inputs.dump_job(job, scn.engine("primary"), os.path.join(hist_input, "hist.json"))
+        hist_glob = os.path.join(tmp, "hist_out", "**", "*summary_confidence_sample_0.json")
+        _fake_result(tmp, hist_name, 1000, 0.80, root="hist_out")   # ≥ 复核线 → 触发晋级补至 5
+        _fake_result(tmp, hist_name, 1001, 0.80, root="hist_out")
+        cache = identity.register(scn, os.path.join(tmp, "cache"), engine_key="primary", protocol="s05",
+                                  results_glob=hist_glob,
+                                  inputs_glob=os.path.join(hist_input, "*.json"))["cache"]
+        with open(cache, encoding="utf-8") as fh:
+            crows = [json.loads(line) for line in fh if line.strip()]
+        assert len(crows) == 2 and {r["seed"] for r in crows} == {1000, 1001}
+        assert len({r["job_name"] for r in crows}) == 1 and len({r["fingerprint"] for r in crows}) == 2, \
+            "历史多 seed 单作业：一个作业名对应多个逐 seed 不同的指纹"
+
+        # ---- P1-a：旧版 load_request_map 按作业名建索引 → 同名多指纹 → 拒绝整份清单 ----
+        plan = scheduling.plan(scn, cand, os.path.join(tmp, "plan"), protocol="s05", cache_paths=[cache])
+        assert plan["submissions"] == 3 and plan["evaluation_reused_jobs"] == 2, plan
+        ev = [json.loads(line) for line in open(plan["evaluation"], encoding="utf-8") if line.strip()]
+        reused_rows = [r for r in ev if r["reused"]]
+        assert len(reused_rows) == 2 and {r["seed"] for r in reused_rows} == {1000, 1001}
+        assert len({r["job_name"] for r in reused_rows}) == 1
+        # 清单索引不再因同名多 seed 而拒绝；仅「同一 (引擎, 协议, 作业名, seed) 对应不同指纹」才拒
+        job_map = labeling.load_request_map([plan["evaluation"]])
+        assert len(job_map) == 5, job_map
+        same_key_dup = os.path.join(tmp, "dup.jsonl")
+        with open(same_key_dup, "w", encoding="utf-8") as fh:
+            a = dict(reused_rows[0]); b = dict(reused_rows[0], fingerprint="f" * 64)
+            fh.write(json.dumps(a) + "\n" + json.dumps(b) + "\n")
+        _expect_error(labeling.load_request_map, [same_key_dup], needle="对应多个输入指纹", what="同四元组不同指纹")
+        for req in [r for r in ev if not r["reused"]]:
+            _fake_result(tmp, req["job_name"], req["seed"], 0.80, root="new_out")
+        new_glob = os.path.join(tmp, "new_out", "**", "*summary_confidence_sample_0.json")
+        # label：同名多 seed 历史作业可评估，5/5
+        rows = labeling.label(scn, thr, [new_glob], requests=[plan["evaluation"]])
+        assert len(rows) == 1, rows
+        assert rows[0]["n_seeds"] == 5 and rows[0]["n_expected_seeds"] == 5, rows[0]
+        assert rows[0]["median_iptm"] == 0.8 and rows[0]["s05"] == "PASS", rows[0]
+        assert rows[0]["n_misplaced"] == 0 and rows[0]["n_unregistered"] == 0, rows[0]
+        # geometry：同样不再拒绝整份清单；5 条记录，其中 2 条是历史复用（合成结果无 CIF → 评估时 INCOMPLETE）
+        recs = geometry.collect_records(scn, os.path.join(tmp, "new_out"), requests=[plan["evaluation"]])
+        assert len(recs) == 5 and not any(r["missing_result"] for r in recs), recs
+        assert sum(1 for r in recs if r["job"] == hist_name) == 2, recs
+        assert {(r["job"], r["seed"]) for r in recs if r["job"] == hist_name} == {(hist_name, 1000), (hist_name, 1001)}
+
+        # ---- P1-b：未登记的同名同 seed 文件不能混入历史复用结果，也不能顶替已登记文件 ----
+        # 在另一个目录放一份同名同 seed（1000）的未登记结果，读数 0.10
+        _fake_result(tmp, hist_name, 1000, 0.10, root="rogue_out")
+        rogue_glob = os.path.join(tmp, "rogue_out", "**", "*summary_confidence_sample_0.json")
+        # 旧版：扫描范围覆盖 rogue 目录 → 0.10 被当成 seed 1000 的独立读数 → 与 0.80 取中位 0.45 → REVIEW
+        rows_rogue = labeling.label(scn, thr, [new_glob, rogue_glob], requests=[plan["evaluation"]])
+        r0 = rows_rogue[0]
+        assert r0["median_iptm"] == 0.8 and r0["s05"] == "PASS", r0
+        assert r0["n_seeds"] == 5 and r0["n_readings"] == 5, r0
+        assert r0["n_unregistered"] == 1 and "未登记" in r0["reason"], r0
+        assert labeling.summarize_labels(rows_rogue)["unregistered_jobs"] == ["hist"]
+        # 几何同样不认 rogue 文件：--root 只有 rogue_out，历史复用靠清单里已登记的路径纳入
+        recs_rogue = geometry.collect_records(scn, os.path.join(tmp, "rogue_out"), requests=[plan["evaluation"]])
+        r1000 = [r for r in recs_rogue if r["job"] == hist_name and r["seed"] == 1000]
+        assert len(r1000) == 1 and r1000[0]["summary"]["iptm"] == 0.80, r1000  # 用的是已登记文件，不是 rogue 的 0.10
+        assert not any(r["summary"] is not None and r["summary"].get("iptm") == 0.10 for r in recs_rogue), recs_rogue
+        # 新提交的 3 个结果在 new_out（不在 --root 下）→ 按缺结果合成记录；两个历史 seed 已纳入
+        assert sum(1 for r in recs_rogue if r["missing_result"]) == 3, recs_rogue
+        assert {r["seed"] for r in recs_rogue if r["missing_result"]} == {1002, 1003, 1004}
+        # 删除已登记文件：rogue 不能顶替，seed 1000 按缺结果处理 → PENDING（缺 1000）
+        reg_path = next(p for p, _ in labeling.reused_results([plan["evaluation"]]))
+        os.remove(reg_path)
+        rows_gone = labeling.label(scn, thr, [new_glob, rogue_glob], requests=[plan["evaluation"]])[0]
+        assert rows_gone["s05"] == "PENDING" and rows_gone["n_seeds"] == 4, rows_gone
+        assert rows_gone["missing_seeds"] == "1000", rows_gone
+        assert rows_gone["s1_in_pool"] is None and rows_gone["s1_axis2_highconf"] is None, rows_gone
+        assert rows_gone["n_unregistered"] == 1, rows_gone  # rogue 仍被忽略，不顶替
+        recs_gone = geometry.collect_records(scn, os.path.join(tmp, "new_out"), requests=[plan["evaluation"]])
+        gone = [r for r in recs_gone if r["job"] == hist_name and r["seed"] == 1000]
+        assert len(gone) == 1 and gone[0]["missing_result"] is True, recs_gone  # 合成缺结果，不拿 rogue 顶替
+
+        # ---- 旧式无 seed 的清单行（兼容）：新提交行不带 seed 时 geometry 不合成多余的缺结果记录 ----
+        legacy = os.path.join(tmp, "legacy.jsonl")
+        with open(legacy, "w", encoding="utf-8") as fh:
+            for r in ev:
+                r2 = dict(r)
+                if not r2["reused"]:
+                    r2.pop("seed", None)
+                fh.write(json.dumps(r2) + "\n")
+        recs_leg = geometry.collect_records(scn, os.path.join(tmp, "new_out"), requests=[legacy])
+        assert len(recs_leg) == 5, recs_leg  # 无 seed 的 3 行已被结果覆盖；只补已登记文件被删的 seed 1000
+        assert {r["seed"] for r in recs_leg if r["missing_result"]} == {1000}, recs_leg
+
+        # ---- P2：CIF 按完整编号匹配（sample 1 缺 CIF、目录里有 sample 10 的 CIF）----
+        od = {"name": "DemoOD", "dialect": "opendde", "top_level": "list", "msa_mode": "query_only",
+              "results": {"layout": "opendde"}}
+        ms_dir = os.path.join(tmp, "idx_out", "primary_out", "g0", "jobIX", "seed_1000", "predictions")
+        os.makedirs(ms_dir)
+        for smp in (1, 10):
+            with open(os.path.join(ms_dir, f"jobIX_summary_confidence_sample_{smp}.json"), "w") as fh:
+                json.dump({"iptm": 0.5}, fh)
+        open(os.path.join(ms_dir, "jobIX_sample_10.cif"), "w").close()
+        ixx = {r["sample"]: r for r in R.scan_records(os.path.join(tmp, "idx_out"), od, sample=None)
+               if r["job"] == "jobIX"}
+        assert set(ixx) == {1, 10}, ixx
+        # 旧版：子串 "_sample_1" 命中 "_sample_10" → sample 1 拿到 sample 10 的 CIF
+        assert ixx[1]["structure"] is None, ixx
+        assert ixx[10]["structure"] and ixx[10]["structure"].endswith("jobIX_sample_10.cif"), ixx
+        assert R._sample_index("a_sample_10.cif") == 10 and R._sample_index("a_model.cif") is None
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+# ============================================================
 # 7) AF3 MSA 封装 / 落盘校验 / 内容指纹 / 按协议选择对照 seeds
 # ============================================================
 def _af3_scenario(tmp: str) -> Dict[str, Any]:
@@ -1277,6 +1413,8 @@ def run(verbose: bool = True) -> int:
                        ("[6b] 双引擎共用计划：按引擎筛选清单分别登记缓存", _test_dual_engine_cache),
                        ("[6c] 评估清单：历史复用 + 新提交作业完整纳入 label/geometry，不漏算复用的 seed",
                         _test_evaluation_manifest),
+                       ("[6d] 同名多 seed 历史作业可评估 / 历史复用只认已登记文件 / CIF 完整编号匹配",
+                        _test_multi_seed_history),
                        ("[7] AF3 MSA 内联与路径 / 落盘校验 / 内容指纹 / 对照按协议取 seeds", _test_af3_msa),
                        ("[8] 几何四态判定（缺读数/解析失败 → INCOMPLETE；补跑未齐 → PENDING；按输入指纹分组）",
                         _test_geometry_states)):

@@ -42,6 +42,15 @@ def extract_metrics(summary: Dict[str, Any], metric_keys: Optional[Dict[str, str
     return out
 
 
+_SAMPLE_IDX = re.compile(r"_sample_(\d+)")
+
+
+def _sample_index(name: str) -> Optional[int]:
+    """从文件名提取完整样本编号（`_sample_N` → N）；无编号返回 None。"""
+    m = _SAMPLE_IDX.search(name)
+    return int(m.group(1)) if m else None
+
+
 def scan_records(root: str, engine: Dict[str, Any], allowed_seeds: Optional[Iterable[int]] = None,
                  summary_glob: Optional[str] = None, sample: Optional[int] = None,
                  exclude_globs: Optional[Iterable[str]] = None) -> List[Dict[str, Any]]:
@@ -96,11 +105,15 @@ def scan_records(root: str, engine: Dict[str, Any], allowed_seeds: Optional[Iter
         struct = None
         if structs:
             # 目录里若存在带样本编号的结构（_sample_N），必须按完整样本编号匹配；找不到本样本的
-            # 结构就保留空值，绝不把别的样本的 CIF 分配给本样本（旧版回退到目录里第一个 CIF）。
-            tagged = [s for s in structs if re.search(r"_sample_\d+", os.path.basename(s))]
-            if smp is not None and tagged:
-                hit = [s for s in tagged if f"_sample_{smp}" in os.path.basename(s)]
+            # 结构就保留空值，绝不把别的样本的 CIF 分配给本样本。
+            # 编号从文件名提取并转成 int 后比较：子串匹配会把 _sample_10 配给 sample 1。
+            indexed = [(s, _sample_index(os.path.basename(s))) for s in structs]
+            indexed = [(s, i) for s, i in indexed if i is not None]
+            if smp is not None and indexed:
+                hit = [s for s, i in indexed if i == smp]
                 struct = hit[0] if hit else None
+            elif indexed:
+                struct = None  # summary 不带样本编号却面对多样本目录：无法确定对应哪个结构，不猜
             else:
                 struct = structs[0]  # 单样本目录（如 AF3 的 seed-<s>_sample-<n>/）
         out.append({"job": m.group("job"), "seed": seed, "sample": smp, "summary_path": f,

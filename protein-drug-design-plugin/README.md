@@ -2,7 +2,7 @@
 
 [English](README_EN.md) | 简体中文
 
-蛋白质药物设计**全链路**技能插件（v0.9.10，**48 项技能**）：
+蛋白质药物设计**全链路**技能插件（v0.9.11，**48 项技能**）：
 
 - **计算主线**（5 项自研技能，实证固化）：**序列/结构鉴定 → AI 结构预测与批量分析 → 分子动力学验证 → 结合能与机制深化 → 亲和力成熟**
 - **管理与元技能**（5 项）：skill-manager、periodic-review、project-viz、cognitive-profile、research-dream
@@ -143,6 +143,7 @@ FASTA ──[seq-struct-analysis]──> 家族归属+结构锚点
 
 ## 版本
 
+- **v0.9.11**（2026-12-09）：六次复查修复——① **同名多 seed 的历史作业可以评估**：经 `cache --inputs-glob` 登记的历史作业（如一份输入 JSON 的 `modelSeeds` 含 100 个 seed）一个作业名下有多个 seed、指纹逐 seed 不同，旧版清单按作业名索引、把这种合法情形判成「同一作业对应多个指纹」并拒绝整份清单。现在 `label` / `geometry` 的清单索引是**引擎 / 协议 / 作业名 / seed 四元组**，按 seed 逐条认领；只有同一四元组对应不同输入指纹才拒绝。② **历史复用只认登记过的文件**：复用作业的结果只从 `evaluation.jsonl` 复用行的 `result_path` 读取；`--results` / `--root` 范围里出现同名同 seed 但未登记的文件（别的目录里多扫到一份）不再混入——此前会把 0.80/PASS 稀释成 0.475/REVIEW，删掉已登记文件后还会被未登记文件顶替、仍显示 5/5。现在未登记文件计入新列 `n_unregistered` 并忽略；已登记文件缺失沿用缺跑判定（PENDING + `missing_seeds`）。`geometry` 的已覆盖集合同步改为 (作业, seed) 粒度，多 seed 作业缺的 seed 会合成缺结果记录。③ **CIF 完整编号匹配**：结构匹配从「文件名含 sample_N」改为提取整个编号转整数比较——sample 1 缺 CIF、目录里有 sample 10 的 CIF 时不再把 10 配给 1（主要影响历史 `--all-samples` 诊断；三处真实布局复核不受影响）；summary 不带编号而目录里只有带编号 CIF 时不猜。自检新增 [6d]。
 - **v0.9.10**（2026-12-09）：**协议固定 s×1 硬约束**——① schema 把 `protocols.*.samples` 约束为 `maximum=1`：sample 是伪重复（同 seed 共享 featurization，仅重掷扩散噪声；ICC 实证见 SKILL.md §7），`samples > 1` 直接校验失败，历史 5×5 那类批次不会再产生；此前 schema 只要求 `minimum: 1`，没有拦住。② 核心读取固定取 sample 0（引擎按 `ranking_score` 降序落盘，sample 0 即该 seed 最优样本，真实 OD 三元 5/5 个 seed 验证一致）；`geometry --all-samples` 明确为「同 seed 内姿态一致性」诊断，不把 sample 当独立观测。③ MC4R 措辞更正：「25 样本」改为「5 seeds × 5 samples，有效 seed n=5」；`25/32` 是接触残基数（32 个实验接触残基复现 25 个），与样本数无关、保持不变；scenario 写明后续所有运行（含 OD 三元）一律 s×1，历史 5×5 批不重跑、按 seed 聚合即等价。④ 自检新增 [2b]：四个场景协议全部 s×1。
 - **v0.9.9**（2026-12-09）：五次复查修复——① **历史缓存复用后打标不再漏算已复用的 seed**：`schedule` 额外输出**完整评估清单** `evaluation.jsonl`（已复用的历史作业 + 新提交作业；复用行带登记时核验过的 `result_path` / `result_sha256`），现有提交清单 `requests.jsonl` 继续供运行端派单与 `cache` 登记。`label` / `geometry` 按评估清单自动把历史复用结果纳入读取（历史目录不在 `--results` / `--root` 范围内也不漏算；内容与登记时不一致则拒绝，文件已不在则按缺结果处理），并与扫描范围重叠的同一文件只收一次。此前补种子轮只拿提交清单打标，会把复用的 seed 漏掉（目标 5 个、复用 1 个、提交 4 个 → 4/4）。② **多样本几何不再读错结构**：Mol-1 / OpenDDE 把多个 sample 的 summary 与 CIF 放在同一目录，旧版在找不到本样本 CIF 时回退到目录里第一个 CIF，把 sample 0 的结构分配给 sample 1；现在按**完整样本编号**匹配，找不到就把结构留空，该样本进入 INCOMPLETE（计入通过率分母），`--all-samples` 分析不再被污染；AF3 的单样本目录（CIF 文件名不带编号）照常读取。有 summary 但缺结构的记录一律保留，不静默跳过。自检扩到 10 组。
 - **v0.9.8**（2026-12-09）：四次复查修复——① **结果归属四重核对**：`label`/`geometry` 按引擎、协议、作业名、**seed** 核对结果——目录里的 seed 必须等于清单中该作业的 seed；放错目录的结果（如把 seed 1001 的输出塞进 seed 1000 的作业目录）不认领，计入 `n_misplaced` 并注明「放错目录，已忽略」，该 seed 仍按缺结果处理，不再凑成 PASS。`geometry --protocol` 只认该协议的清单作业，同 seed 的其他协议记录不再混入。② **PENDING / INCOMPLETE 不给 S1 晋级信号**：两行的 `s1_in_pool` 与 `s1_axis2_highconf` 一律置空，`median_iptm` 保留供查看——下游只筛 s1 列不会提前推进未完成候选。③ **重叠 `--results` 去重**：多个 glob 命中同一结果文件时按规范化路径只计一次（旧版 0.20/0.90 两次读数加重叠路径会变成 0.90/PASS）；来自不同文件的独立重复测量照常保留。

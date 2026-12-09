@@ -431,8 +431,9 @@ def collect_records(scn: Scenario, root: str, *, engine_key: str = "primary",
     其他协议记录不混入）；结果目录里的 seed 必须等于清单中该作业的 seed，放错目录的结果不认领该作业。
     **清单即预期集合**：已排期但连 summary 都没有（或结果放错目录未被认领）的作业合成一条
     `missing_result=True` 的记录（structure/summary 为 None），评估时进入 INCOMPLETE，不会从报告中消失。
-    **历史复用结果自动纳入**：评估清单（schedule 的 evaluation.jsonl）里 reused 作业带 result_path，
-    这些文件直接并入读取——历史结果不在本轮 --root 范围内也不漏算（内容与登记时不一致则报错）。
+    **历史复用结果自动纳入，且只认已登记的文件**：评估清单（schedule 的 evaluation.jsonl）里 reused 作业带
+    result_path，这些文件直接并入读取——历史结果不在本轮 --root 范围内也不漏算（内容与登记时不一致则报错）；
+    扫描范围里同名同 seed 的**未登记**文件不认领、不顶替，该 seed 仍按缺结果合成记录。
     **结构按完整样本编号匹配**：多样本目录里找不到本样本的 CIF 时 structure 为空（→ INCOMPLETE），
     不会拿别的样本的结构来顶替；有 summary 但缺结构的记录同样保留，不静默丢弃。
     **显式传入空清单 ≠ 省略 --requests**：空清单返回 []，不退回按作业名扫描。
@@ -440,13 +441,17 @@ def collect_records(scn: Scenario, root: str, *, engine_key: str = "primary",
     engine = scn.engine(engine_key)
     use_manifest = bool(requests)
     job_map = {}
+    registered: set = set()
     if use_manifest:
-        from .labeling import load_request_map, reused_result_inputs
+        from .labeling import load_request_map, lookup_meta, registered_reused_paths, reused_result_inputs
         job_map = load_request_map(requests)
         extra_inputs = reused_result_inputs(requests, engine_key=engine_key)
+        registered = registered_reused_paths(requests, engine_key=engine_key)
     else:
         extra_inputs = []
     recs: List[Dict[str, Any]] = []
+    # covered 按 (job, seed) 记：一个作业名下可能有多个 seed（历史多 seed 作业），一个 seed 有结果
+    # 不代表其余 seed 也有——缺的那个仍要合成缺结果记录
     covered: set = set()
     seen_paths: set = set()
     # --root 扫描范围与清单里的历史结果文件可能重叠：同一结果文件（规范化路径）只收一次
@@ -457,14 +462,13 @@ def collect_records(scn: Scenario, root: str, *, engine_key: str = "primary",
                 continue
             seen_paths.add(sp)
             if use_manifest:
-                meta = job_map.get(rec["job"])
-                if meta is None or meta["engine_key"] != engine_key:
-                    continue
-                if protocol is not None and meta["protocol"] != protocol:
-                    continue  # --protocol 给定：只认该协议的清单作业，同 seed 的其他协议记录不混入
-                if meta.get("seed") is not None and int(rec["seed"]) != int(meta["seed"]):
-                    continue  # 结果放错目录：不认领该作业（留待合成缺结果记录）
-                covered.add(rec["job"])
+                meta = lookup_meta(job_map, engine_key=engine_key, protocol=protocol,
+                                   job=rec["job"], seed=int(rec["seed"]))
+                if meta is None:
+                    continue  # 不在清单内（含放错目录的结果）→ 不认领
+                if meta["reused"] and sp not in registered:
+                    continue  # 历史复用只认清单登记过的文件；未登记文件不顶替，该 seed 留待合成缺结果记录
+                covered.add((rec["job"], int(rec["seed"])))
                 recs.append({"candidate": meta["id"], "base_fingerprint": meta["base_fingerprint"],
                              "protocol": meta["protocol"], "engine_key": meta["engine_key"],
                              "job": rec["job"], "seed": rec["seed"], "sample": rec.get("sample"),
@@ -477,16 +481,18 @@ def collect_records(scn: Scenario, root: str, *, engine_key: str = "primary",
                              "summary": rec.get("summary"), "missing_result": False})
     if use_manifest:
         allowed = set(int(s) for s in allowed_seeds) if allowed_seeds is not None else None
-        for job, meta in sorted(job_map.items()):
-            if meta["engine_key"] != engine_key or job in covered:
+        for (ekey_m, proto_m, job, seed), meta in sorted(job_map.items(), key=lambda kv: tuple(str(x) for x in kv[0])):
+            if meta["engine_key"] != engine_key:
                 continue
             if protocol is not None and meta["protocol"] != protocol:
                 continue
-            if allowed is not None and meta.get("seed") is not None and int(meta["seed"]) not in allowed:
+            if (job, seed) in covered or (seed is None and any(j == job for j, _ in covered)):
+                continue  # 旧式无 seed 的清单行：该作业名下任一 seed 有结果即视为已覆盖
+            if allowed is not None and seed is not None and int(seed) not in allowed:
                 continue
             recs.append({"candidate": meta["id"], "base_fingerprint": meta["base_fingerprint"],
                          "protocol": meta["protocol"], "engine_key": meta["engine_key"],
-                         "job": job, "seed": meta.get("seed"), "sample": None,
+                         "job": job, "seed": seed, "sample": None,
                          "structure": None, "summary": None, "missing_result": True})
     return recs
 

@@ -52,6 +52,8 @@ python3 $CORE/pdd.py label --scenario $S --thresholds <面板目录>/s00_thresho
 python3 $CORE/pdd.py label --scenario $S --thresholds <已接受的阈值表> \
        --results '<首轮 glob>' '<补跑 glob>' --requests <首轮>/requests.jsonl --requests <补跑>/evaluation.jsonl
 # ⚠️ 补跑轮传 evaluation.jsonl（含已复用的历史 seed + 新提交）；只传 requests.jsonl 会漏算复用的 seed
+# 历史复用只认清单登记过的 result_path：结果范围里同名同 seed 但未登记的文件计入 n_unregistered 并忽略；
+#    一份输入 JSON 含多个 modelSeeds 的历史作业（AF3 对照那种）按 seed 逐条认领，不会因作业名同名被拒
 # 清单即预期 seed 集合：排了多个 seed 只回一部分 → PENDING（补跑未齐，不下结论）
 # ⚠️ 全部命中缓存时 schedule 会写出空 requests.jsonl：显式传空清单只报「无计划作业」，不会退回按作业名扫描
 

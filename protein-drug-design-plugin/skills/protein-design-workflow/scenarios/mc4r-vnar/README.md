@@ -49,6 +49,8 @@ python3 $CORE/pdd.py label --scenario $S --thresholds <面板目录>/s00_thresho
        --requests <首轮目录>/requests.jsonl --requests <补种子目录>/evaluation.jsonl --csv labels.csv
 # ⚠️ 补种子轮必须传 evaluation.jsonl：只传 requests.jsonl 会漏掉已复用的历史 seed（目标 5 个 → 只算 4 个）；
 #    复用作业的历史结果自动纳入读取，不需要把历史目录加进 --results
+# 历史复用只认 evaluation.jsonl 登记过的 result_path：--results 范围里同名同 seed 但未登记的文件计入
+#    n_unregistered 并忽略（不会顶替已登记文件）；已登记文件缺失 → PENDING + missing_seeds
 # 同一候选改过输入 = 两个输入版本，分别输出并告警（只传一版清单 = 选定该版本）
 # 清单即预期 seed 集合：排了 5 个 seed 只回 4 个 → PENDING（补跑未齐，不下结论），missing_seeds 列出缺的 seed；
 # PENDING/INCOMPLETE 行的 s1_in_pool / s1_axis2_highconf 为空，不会被当作晋级信号

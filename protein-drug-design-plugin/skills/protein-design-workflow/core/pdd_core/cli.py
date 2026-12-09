@@ -208,6 +208,10 @@ def cmd_label(a) -> int:
     if s.get("misplaced_jobs"):
         print(f"⚠️ {len(s['misplaced_jobs'])} 个候选有结果 seed 与清单不符（放错目录，已忽略）: "
               f"{s['misplaced_jobs'][:8]}")
+    if s.get("unregistered_jobs"):
+        print(f"⚠️ {len(s['unregistered_jobs'])} 个候选的结果范围里有同名同 seed 但**未登记**的历史复用文件"
+              f"（已忽略）：历史复用只认 evaluation.jsonl 登记过的 result_path；已登记文件缺失按缺结果处理。: "
+              f"{s['unregistered_jobs'][:8]}")
     if s["pending_jobs"] or s["incomplete_jobs"]:
         print("  （PENDING / INCOMPLETE 的候选 s1_in_pool 与 s1_axis2_highconf 均为空，不会被当作晋级信号）")
     if a.csv:
