@@ -26,7 +26,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from . import results as R
 from .calibration import check_thresholds
-from .identity import finite
+from .identity import file_sha256, finite
 from .scenario import Scenario
 
 INCOMPLETE = "INCOMPLETE"
@@ -34,28 +34,73 @@ PENDING = "PENDING"
 NO_RESULT = "已排期但无结果文件"
 
 
+def _iter_requests(request_paths: List[str]):
+    for path in request_paths:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                if line.strip():
+                    yield json.loads(line)
+
+
 def load_request_map(request_paths: List[str]) -> Dict[str, Dict[str, Any]]:
-    """requests.jsonl → {job_name: {id, protocol, engine_key, assembly, fingerprint, base_fingerprint, seed}}。
+    """requests.jsonl / evaluation.jsonl → {job_name: {id, protocol, engine_key, assembly, fingerprint,
+    base_fingerprint, seed, reused}}。
 
     作业名携带输入指纹短标识，因此一个作业名只对应一个候选的一种完整输入。
     """
     out: Dict[str, Dict[str, Any]] = {}
-    for path in request_paths:
-        with open(path, encoding="utf-8") as fh:
-            for line in fh:
-                if not line.strip():
-                    continue
-                req = json.loads(line)
-                name = req.get("job_name")
-                if not name:
-                    raise ValueError(f"请求清单缺少 job_name: {path}")
-                prev = out.get(name)
-                if prev and prev.get("fingerprint") != req.get("fingerprint"):
-                    raise ValueError(f"请求清单中作业名 {name!r} 对应多个输入指纹，拒绝归并")
-                out[name] = {"id": req["id"], "protocol": req["protocol"], "engine_key": req["engine_key"],
-                             "assembly": req.get("assembly"), "fingerprint": req.get("fingerprint"),
-                             "base_fingerprint": req.get("base_fingerprint"), "seed": req.get("seed")}
+    for req in _iter_requests(request_paths):
+        name = req.get("job_name")
+        if not name:
+            raise ValueError(f"请求清单缺少 job_name: {req.get('id')!r}")
+        prev = out.get(name)
+        if prev and prev.get("fingerprint") != req.get("fingerprint"):
+            raise ValueError(f"请求清单中作业名 {name!r} 对应多个输入指纹，拒绝归并")
+        out[name] = {"id": req["id"], "protocol": req["protocol"], "engine_key": req["engine_key"],
+                     "assembly": req.get("assembly"), "fingerprint": req.get("fingerprint"),
+                     "base_fingerprint": req.get("base_fingerprint"), "seed": req.get("seed"),
+                     "reused": bool(req.get("reused"))}
     return out
+
+
+def reused_results(request_paths: List[str], *, engine_key: Optional[str] = None) -> List[Tuple[str, Optional[str]]]:
+    """评估清单里**历史复用**作业的结果文件（按规范化路径去重）：[(绝对路径, sha256)]。
+
+    schedule 的 evaluation.jsonl 把已复用的历史作业也列进来，并带上登记缓存时核验过的 result_path /
+    result_sha256。label / geometry 用它把这些文件直接纳入读取——历史结果不在本轮 --results / --root
+    范围内也不会漏算；内容与登记时不一致则拒绝（与 load_cache 同口径）。
+    engine_key 给定时只取该引擎的复用作业（评估清单可能同时含双引擎作业）。
+    """
+    out: List[Tuple[str, Optional[str]]] = []
+    seen: Set[str] = set()
+    for req in _iter_requests(request_paths):
+        if not req.get("reused") or not req.get("result_path"):
+            continue
+        if engine_key is not None and req.get("engine_key") != engine_key:
+            continue
+        p = os.path.abspath(os.path.expanduser(req["result_path"]))
+        if p in seen:
+            continue
+        seen.add(p)
+        out.append((p, req.get("result_sha256")))
+    return out
+
+
+def reused_result_inputs(request_paths: Optional[List[str]], *,
+                         engine_key: Optional[str] = None) -> List[str]:
+    """历史复用结果中**当前存在且内容未变**的文件路径；用于并入 label / geometry 的读取输入。
+
+    文件已不在 → 不纳入（该 seed 按缺结果处理，进入 PENDING / INCOMPLETE）；
+    内容与登记时不同 → 报错（须重新 cache 登记后再 schedule）。
+    """
+    inputs: List[str] = []
+    for p, sha in reused_results(request_paths or [], engine_key=engine_key):
+        if not os.path.isfile(p):
+            continue
+        if sha and file_sha256(p) != sha:
+            raise ValueError(f"历史复用结果内容已改变: {p}；须用原始输入重新 cache 登记后再 schedule")
+        inputs.append(p)
+    return inputs
 
 
 def planned_jobs(request_paths: List[str], *, engine_key: str, protocol: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -115,7 +160,9 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
             if meta.get("seed") is not None:
                 expected.setdefault(key, set()).add(int(meta["seed"]))
     seen_paths: Set[str] = set()
-    for pat in results_globs:
+    # 历史复用结果（评估清单带 result_path）直接并入读取：不在本轮 --results 范围内也不漏算
+    inputs: List[str] = list(results_globs) + reused_result_inputs(requests, engine_key=engine_key)
+    for pat in inputs:
         for rec in R.scan_records(pat, engine, allowed_seeds=allowed, sample=0):
             # 重叠的 --results glob：同一结果文件（规范化路径）只计一次；不同文件的同 seed 读数是独立重复测量，保留
             sp = os.path.abspath(os.path.expanduser(rec["summary_path"]))

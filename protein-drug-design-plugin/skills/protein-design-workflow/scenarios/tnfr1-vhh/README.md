@@ -37,7 +37,8 @@ python3 $CORE/pdd.py cache --scenario $S --protocol s05 --engine primary \
        --requests <首轮目录>/requests.jsonl --results '<结果 glob>' --out <缓存目录>
 # 候选级打标（首轮+补跑按「候选 × 输入指纹」归并；seed 为统计单位；缺结果 → INCOMPLETE；补跑未齐 → PENDING）
 python3 $CORE/pdd.py label --scenario $S --thresholds <已接受的阈值表> \
-       --results '<首轮 glob>' '<补跑 glob>' --requests <首轮>/requests.jsonl --requests <补跑>/requests.jsonl
+       --results '<首轮 glob>' '<补跑 glob>' --requests <首轮>/requests.jsonl --requests <补跑>/evaluation.jsonl
+# ⚠️ 补跑轮传 evaluation.jsonl（含已复用的历史 seed + 新提交）；只传 requests.jsonl 会漏算复用的 seed
 # ⚠️ 全部命中缓存时 schedule 会写出空 requests.jsonl：显式传空清单只报「无计划作业」，不会退回按作业名扫描
 
 # C0.5 全池分布诊断（WT 锚定线在 gates.s05，source=manual；派生表只作诊断，status=provisional 属预期）

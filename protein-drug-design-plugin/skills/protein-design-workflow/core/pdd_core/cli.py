@@ -112,6 +112,12 @@ def cmd_schedule(a) -> int:
                                engine_keys=a.engine, cache_paths=a.cache, thresholds=thresholds)
         print(json.dumps(info, ensure_ascii=False, indent=1))
         print("仅生成作业计划与输入，未启动预测。")
+        print(f"requests.jsonl   -> 运行端派单 / cache --requests 登记（{info['submissions']} 个新提交作业）")
+        print(f"evaluation.jsonl -> label / geometry 的完整预期集合（{info.get('evaluation_jobs', 0)} 个作业，"
+              f"其中 {info.get('evaluation_reused_jobs', 0)} 个为历史复用）")
+        if info.get("evaluation_reused_jobs"):
+            print("  ⚠️ 本轮复用了历史缓存：打标/几何请传 --requests evaluation.jsonl（不要只传 requests.jsonl，"
+                  "否则会漏算已复用的 seed）；历史结果文件会自动纳入读取")
         return 0
     except (ValueError, OSError) as e:
         raise SystemExit(str(e))
@@ -183,6 +189,9 @@ def cmd_label(a) -> int:
     unit = "候选×输入版本（按 --requests 归并首轮+补跑）" if a.requests else "作业名（未给 --requests 的兼容口径）"
     print(f"{s['n']} 个{unit}: DROP {s['DROP']} / REVIEW {s['REVIEW']} / PASS {s['PASS']} / "
           f"PENDING {s['PENDING']} / INCOMPLETE {s['INCOMPLETE']}")
+    n_reused_files = len(labeling.reused_result_inputs(a.requests or [], engine_key=a.engine))
+    if n_reused_files:
+        print(f"已自动纳入 {n_reused_files} 份历史复用结果（评估清单 reused 作业，内容已与登记时核验一致）")
     if s["multi_version_candidates"]:
         shown = {c: [v[:8] for v in vs] for c, vs in list(s["multi_version_candidates"].items())[:6]}
         print(f"⚠️ {len(s['multi_version_candidates'])} 个候选存在多个输入版本，已按指纹**分别输出**，"
@@ -222,10 +231,16 @@ def cmd_geometry(a) -> int:
         seeds = [int(s) for s in a.seeds.split(",")]
     elif a.protocol:
         seeds = scn.protocol_seeds(a.protocol)
-    recs = geometry.collect_records(scn, a.root, engine_key=a.engine, allowed_seeds=seeds,
-                                    sample=None if a.all_samples else 0, requests=a.requests,
-                                    protocol=a.protocol)
+    try:
+        recs = geometry.collect_records(scn, a.root, engine_key=a.engine, allowed_seeds=seeds,
+                                        sample=None if a.all_samples else 0, requests=a.requests,
+                                        protocol=a.protocol)
+    except ValueError as e:
+        raise SystemExit(str(e))
     out_dir = a.out or os.path.join(a.root, "geometry")
+    n_reused_files = len(labeling.reused_result_inputs(a.requests or [], engine_key=a.engine))
+    if n_reused_files:
+        print(f"已自动纳入 {n_reused_files} 份历史复用结果（评估清单 reused 作业，内容已与登记时核验一致）")
     if not recs:
         # 空跑也要覆盖旧报告：旧的 geometry_summary.csv 不能被当成本轮产物
         os.makedirs(out_dir, exist_ok=True)
@@ -320,7 +335,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--engine", default="primary")
     p.add_argument("--results", required=True, help="历史结果 summary glob")
     p.add_argument("--inputs-glob", help="历史输入 JSON glob（与 --requests 二选一）")
-    p.add_argument("--requests", action="append", help="schedule 生成的 requests.jsonl（可重复）")
+    p.add_argument("--requests", action="append",
+                   help="schedule 生成的**提交清单** requests.jsonl（可重复）；不接受 evaluation.jsonl"
+                        "（历史复用作业无 input）")
     p.add_argument("--out", required=True)
     p.set_defaults(func=cmd_cache)
 
@@ -340,7 +357,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--engine", default="primary")
     p.add_argument("--protocol", default=None, help="缺省取阈值表的 protocol.name")
     p.add_argument("--requests", action="append",
-                   help="schedule 的 requests.jsonl（可重复）；给后按候选归并，不给则按作业名（兼容多 seed 单作业）")
+                   help="schedule 生成的清单（可重复）：补种子轮请传 evaluation.jsonl（含历史复用+新提交，"
+                        "不漏算已复用的 seed）；首轮传 requests.jsonl 即可。给后按候选×输入版本归并，"
+                        "不给则按作业名（兼容多 seed 单作业）")
     p.add_argument("--allow-unaccepted", action="store_true",
                    help="允许用未接受的 ready 阈值表做探索性打标（临时表仍拒绝）")
     p.add_argument("--csv", default=None)
@@ -350,13 +369,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--root", required=True, help="引擎输出根目录")
     p.add_argument("--engine", default="primary")
     p.add_argument("--assembly", default="binary")
-    p.add_argument("--protocol", default=None, help="用该协议的 seeds 过滤")
+    p.add_argument("--protocol", default=None, help="用该协议的 seeds 过滤，且只认该协议的清单作业")
     p.add_argument("--seeds", default=None, help="逗号分隔的 seed 列表")
     p.add_argument("--requests", action="append",
-                   help="schedule 的 requests.jsonl（可重复）；给后按候选归并首轮+补跑的作业")
+                   help="schedule 生成的清单（可重复）：补种子轮请传 evaluation.jsonl（含历史复用+新提交，"
+                        "历史结果自动纳入读取）；不给则按作业名扫描")
     p.add_argument("--role", default=None, choices=["control", "candidate"],
                    help="强制记录角色；缺省按候选名是否命中 calibration.controls 自动判定")
-    p.add_argument("--all-samples", action="store_true", help="评估每个 seed 的全部样本（默认只取 sample 0）")
+    p.add_argument("--all-samples", action="store_true",
+                   help="评估每个 seed 的全部样本（默认只取 sample 0）；结构按完整样本编号匹配，"
+                        "缺本样本 CIF 的样本进入 INCOMPLETE")
     p.add_argument("--out", default=None)
     p.set_defaults(func=cmd_geometry)
 

@@ -41,11 +41,14 @@ python3 $CORE/pdd.py cache --scenario $S --protocol s05 --engine primary \
 # 临时表（缺对照/分离度未通过）或未接受的派生表会被拒绝，不会触发补种子。
 python3 $CORE/pdd.py schedule --scenario $S --protocol s05 --candidates <id,sequence.csv> \
        --cache <缓存目录>/cache.jsonl --out <补种子目录>
+# 产出两份清单：requests.jsonl（仅新提交，派单/登记用）+ evaluation.jsonl（已复用 + 新提交，打标/几何用）
 
 # 3) 候选级打标：首轮 + 补跑按「候选 × 输入指纹」归并（seed 为统计单位）；不给 --requests 则按作业名
 python3 $CORE/pdd.py label --scenario $S --thresholds <面板目录>/s00_thresholds_MC4R_mol1.json \
        --results '<首轮 glob>' '<补跑 glob>' \
-       --requests <首轮目录>/requests.jsonl --requests <补种子目录>/requests.jsonl --csv labels.csv
+       --requests <首轮目录>/requests.jsonl --requests <补种子目录>/evaluation.jsonl --csv labels.csv
+# ⚠️ 补种子轮必须传 evaluation.jsonl：只传 requests.jsonl 会漏掉已复用的历史 seed（目标 5 个 → 只算 4 个）；
+#    复用作业的历史结果自动纳入读取，不需要把历史目录加进 --results
 # 同一候选改过输入 = 两个输入版本，分别输出并告警（只传一版清单 = 选定该版本）
 # 清单即预期 seed 集合：排了 5 个 seed 只回 4 个 → PENDING（补跑未齐，不下结论），missing_seeds 列出缺的 seed；
 # PENDING/INCOMPLETE 行的 s1_in_pool / s1_axis2_highconf 为空，不会被当作晋级信号
@@ -60,6 +63,7 @@ python3 $CORE/pdd.py pool --scenario $S --gen-dir <生成 out_dir> --out <池目
 # 5) 几何硬门（二元或三元；对照验证用 --role control；四态 PASS/FAIL/PENDING/INCOMPLETE）
 python3 $CORE/pdd.py geometry --scenario $S --root <引擎输出根> \
        --engine orthogonal --assembly ternary --role control --all-samples --out <几何目录>
+# --all-samples：结构按完整样本编号匹配，只有 sample 0 有 CIF 时其余样本进入 INCOMPLETE，不拿 sample 0 的结构顶替
 # 已启用判据缺读数（如参照结构未给、SASA 不可用、pair 读数缺失）→ INCOMPLETE 并在 missing 列说明
 # 给了 --requests 时：已排期但连 summary 都缺的作业合成记录进入 INCOMPLETE，不会从报告里消失；
 # 排了多个 seed 但补跑没齐 → PENDING；整批无记录 → rc=1 并用空表覆盖旧报告

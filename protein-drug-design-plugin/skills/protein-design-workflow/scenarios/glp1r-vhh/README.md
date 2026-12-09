@@ -50,7 +50,8 @@ python3 $CORE/pdd.py label --scenario $S --thresholds <面板目录>/s00_thresho
 
 # 候选级打标：首轮 + 补跑按候选×输入指纹归并（不给 --requests 则按作业名，兼容多 seed 单作业）
 python3 $CORE/pdd.py label --scenario $S --thresholds <已接受的阈值表> \
-       --results '<首轮 glob>' '<补跑 glob>' --requests <首轮>/requests.jsonl --requests <补跑>/requests.jsonl
+       --results '<首轮 glob>' '<补跑 glob>' --requests <首轮>/requests.jsonl --requests <补跑>/evaluation.jsonl
+# ⚠️ 补跑轮传 evaluation.jsonl（含已复用的历史 seed + 新提交）；只传 requests.jsonl 会漏算复用的 seed
 # 清单即预期 seed 集合：排了多个 seed 只回一部分 → PENDING（补跑未齐，不下结论）
 # ⚠️ 全部命中缓存时 schedule 会写出空 requests.jsonl：显式传空清单只报「无计划作业」，不会退回按作业名扫描
 

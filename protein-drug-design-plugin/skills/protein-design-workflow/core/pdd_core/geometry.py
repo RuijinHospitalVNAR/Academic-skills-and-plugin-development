@@ -431,39 +431,50 @@ def collect_records(scn: Scenario, root: str, *, engine_key: str = "primary",
     其他协议记录不混入）；结果目录里的 seed 必须等于清单中该作业的 seed，放错目录的结果不认领该作业。
     **清单即预期集合**：已排期但连 summary 都没有（或结果放错目录未被认领）的作业合成一条
     `missing_result=True` 的记录（structure/summary 为 None），评估时进入 INCOMPLETE，不会从报告中消失。
+    **历史复用结果自动纳入**：评估清单（schedule 的 evaluation.jsonl）里 reused 作业带 result_path，
+    这些文件直接并入读取——历史结果不在本轮 --root 范围内也不漏算（内容与登记时不一致则报错）。
+    **结构按完整样本编号匹配**：多样本目录里找不到本样本的 CIF 时 structure 为空（→ INCOMPLETE），
+    不会拿别的样本的结构来顶替；有 summary 但缺结构的记录同样保留，不静默丢弃。
     **显式传入空清单 ≠ 省略 --requests**：空清单返回 []，不退回按作业名扫描。
-    不给清单时保留旧口径：没有结构文件的记录跳过。
     """
     engine = scn.engine(engine_key)
     use_manifest = bool(requests)
     job_map = {}
     if use_manifest:
-        from .labeling import load_request_map
+        from .labeling import load_request_map, reused_result_inputs
         job_map = load_request_map(requests)
+        extra_inputs = reused_result_inputs(requests, engine_key=engine_key)
+    else:
+        extra_inputs = []
     recs: List[Dict[str, Any]] = []
     covered: set = set()
-    for rec in R.scan_records(root, engine, allowed_seeds=allowed_seeds, sample=sample):
-        if use_manifest:
-            meta = job_map.get(rec["job"])
-            if meta is None or meta["engine_key"] != engine_key:
+    seen_paths: set = set()
+    # --root 扫描范围与清单里的历史结果文件可能重叠：同一结果文件（规范化路径）只收一次
+    for src in [root] + extra_inputs:
+        for rec in R.scan_records(src, engine, allowed_seeds=allowed_seeds, sample=sample):
+            sp = os.path.abspath(os.path.expanduser(rec["summary_path"]))
+            if sp in seen_paths:
                 continue
-            if protocol is not None and meta["protocol"] != protocol:
-                continue  # --protocol 给定：只认该协议的清单作业，同 seed 的其他协议记录不混入
-            if meta.get("seed") is not None and int(rec["seed"]) != int(meta["seed"]):
-                continue  # 结果放错目录：不认领该作业（留待合成缺结果记录）
-            covered.add(rec["job"])
-            recs.append({"candidate": meta["id"], "base_fingerprint": meta["base_fingerprint"],
-                         "protocol": meta["protocol"], "engine_key": meta["engine_key"],
-                         "job": rec["job"], "seed": rec["seed"], "sample": rec.get("sample"),
-                         "structure": rec.get("structure"), "summary": rec.get("summary"),
-                         "missing_result": False})
-        else:
-            if not rec.get("structure"):
-                continue
-            recs.append({"candidate": rec["job"], "base_fingerprint": None, "protocol": None,
-                         "engine_key": engine_key, "job": rec["job"], "seed": rec["seed"],
-                         "sample": rec.get("sample"), "structure": rec["structure"],
-                         "summary": rec.get("summary"), "missing_result": False})
+            seen_paths.add(sp)
+            if use_manifest:
+                meta = job_map.get(rec["job"])
+                if meta is None or meta["engine_key"] != engine_key:
+                    continue
+                if protocol is not None and meta["protocol"] != protocol:
+                    continue  # --protocol 给定：只认该协议的清单作业，同 seed 的其他协议记录不混入
+                if meta.get("seed") is not None and int(rec["seed"]) != int(meta["seed"]):
+                    continue  # 结果放错目录：不认领该作业（留待合成缺结果记录）
+                covered.add(rec["job"])
+                recs.append({"candidate": meta["id"], "base_fingerprint": meta["base_fingerprint"],
+                             "protocol": meta["protocol"], "engine_key": meta["engine_key"],
+                             "job": rec["job"], "seed": rec["seed"], "sample": rec.get("sample"),
+                             "structure": rec.get("structure"), "summary": rec.get("summary"),
+                             "missing_result": False})
+            else:
+                recs.append({"candidate": rec["job"], "base_fingerprint": None, "protocol": None,
+                             "engine_key": engine_key, "job": rec["job"], "seed": rec["seed"],
+                             "sample": rec.get("sample"), "structure": rec.get("structure"),
+                             "summary": rec.get("summary"), "missing_result": False})
     if use_manifest:
         allowed = set(int(s) for s in allowed_seeds) if allowed_seeds is not None else None
         for job, meta in sorted(job_map.items()):
@@ -506,6 +517,12 @@ def evaluate_batch(scn: Scenario, records: List[Dict[str, Any]], *, assembly: st
             row = {"structure": None, "err": "已排期但无结果文件", "role": r_role,
                    "geometry_status": "INCOMPLETE", "geometry_pass": 0,
                    "geometry_fails": "", "geometry_missing": "no_result_file", "missing_result": 1}
+        elif not rec.get("structure"):
+            # 有 summary 但缺本样本的结构（多样本目录里没有同编号的 CIF）：保留空值 → INCOMPLETE，
+            # 不拿别的样本的结构顶替（样本计入通过率分母）
+            row = {"structure": None, "err": "有 summary 但缺本样本的结构文件", "role": r_role,
+                   "geometry_status": "INCOMPLETE", "geometry_pass": 0,
+                   "geometry_fails": "", "geometry_missing": "no_structure_file", "missing_result": 0}
         else:
             try:
                 row = evaluate_structure(scn, rec["structure"], assembly=assembly,
@@ -574,14 +591,30 @@ def evaluate_batch(scn: Scenario, records: List[Dict[str, Any]], *, assembly: st
             srow["fails"] = ";".join(sorted(set(fails)))
             srow["missing"] = ";".join(sorted({f for r in ok for f in (r.get("geometry_missing") or "").split(";") if f}))
             if n_err:
-                srow["missing"] = ";".join(filter(None, [srow["missing"], f"{n_err} 个样本解析失败"]))
+                n_nostruct = sum(1 for r in rs if r.get("geometry_missing") == "no_structure_file")
+                parts = [srow["missing"]]
+                if n_nostruct:
+                    parts.append(f"{n_nostruct} 个样本缺本样本的结构文件")
+                if n_err - n_nostruct:
+                    parts.append(f"{n_err - n_nostruct} 个样本解析失败")
+                srow["missing"] = ";".join(filter(None, parts))
             srow["geometry_status"] = status
             srow["geometry_pass"] = int(status == "PASS")
         else:
+            # 全部样本都不可评估：按原因分类列明（缺结果 / 缺结构 / 解析失败），不笼统写成「全部出错」
+            n_nores = sum(1 for r in rs if r.get("missing_result"))
+            n_nostruct = sum(1 for r in rs if r.get("geometry_missing") == "no_structure_file")
+            n_parse = len(rs) - n_nores - n_nostruct
+            parts = ["all_samples_errored"]
+            if n_nores:
+                parts.append(f"{n_nores} 个作业无结果文件")
+            if n_nostruct:
+                parts.append(f"{n_nostruct} 个样本缺本样本的结构文件")
+            if n_parse:
+                parts.append(f"{n_parse} 个样本解析失败")
             srow.update({"geometry_status": "INCOMPLETE", "geometry_pass": 0, "fails": "",
-                         "missing": "all_samples_errored" + ("" if not n_missing_jobs
-                                                             else f"；{n_missing_jobs} 个作业无结果文件"),
-                         "geometry_pass_frac": 0.0, "n_incomplete": 0, "n_fail": 0})
+                         "missing": "；".join(parts), "geometry_pass_frac": 0.0,
+                         "n_incomplete": 0, "n_fail": 0})
         summary_rows.append(srow)
     return rows, summary_rows
 

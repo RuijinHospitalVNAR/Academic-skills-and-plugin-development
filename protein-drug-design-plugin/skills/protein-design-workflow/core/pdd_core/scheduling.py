@@ -136,7 +136,11 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
                                  f"都会生成 job 名 {cleaned!r}")
             seen[cleaned] = candidate["id"]
     os.makedirs(out_dir, exist_ok=True)
-    decisions, submissions, requests = [], [], []
+    # requests   = 仅新提交作业 → 运行端派单、cache --requests 登记
+    # evaluation = 已复用的历史作业 + 新提交作业 → label / geometry 的完整预期结果集合
+    #              （只拿 requests 打标会把复用的 seed 漏掉：目标 5 个 seed、复用 1 个、提交 4 个 → 4/4）
+    decisions, submissions, requests, evaluation = [], [], [], []
+    n_reused_rows = 0
     for candidate in unique:
         for key in engines:
             engine = scn.engine(key)
@@ -151,6 +155,16 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
             per_seed = {seed: [_num(row["iptm"], f"缓存 iptm（{row['job_name']} seed {row['seed']}）")
                                for row in readings]
                         for seed, readings in observed.items() if seed in pool}
+            # 评估清单纳入协议种子池内**全部**已核验读数（含 extra_cached_seeds，与上面的中位数同口径）
+            for seed in sorted(per_seed):
+                for row in observed[seed]:
+                    evaluation.append({
+                        "id": candidate["id"], "engine_key": key, "protocol": protocol, "assembly": asm_name,
+                        "seed": seed, "job_name": row["job_name"], "fingerprint": row["fingerprint"],
+                        "base_fingerprint": row["base_fingerprint"], "reused": True,
+                        "result_path": row["result_path"], "result_sha256": row["result_sha256"],
+                        "cached_iptm": row["iptm"]})
+                    n_reused_rows += 1
             median = R.median_of_seed_medians(per_seed)
             n_readings = sum(len(v) for v in per_seed.values())
             target = int(cfg["initial_seeds"])
@@ -190,6 +204,7 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
                        "seed": seed, "job_name": name, "input": os.path.abspath(input_path), **ids}
                 submissions.append(row)
                 requests.append(row)
+                evaluation.append({**row, "reused": False})
             decisions.append({"id": candidate["id"], "sequence": candidate["sequence"], "engine_key": key,
                               "protocol": protocol, "decision": decision, "base_fingerprint": base,
                               "n_cached": n_readings, "n_seeds_cached": len(per_seed),
@@ -213,10 +228,16 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
     with open(request_path, "w", encoding="utf-8") as fh:
         for row in requests:
             fh.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
+    evaluation_path = os.path.join(out_dir, "evaluation.jsonl")
+    with open(evaluation_path, "w", encoding="utf-8") as fh:
+        for row in evaluation:
+            fh.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
     info = {"scenario": scn.data["id"], "protocol": protocol, "candidates": len(candidates),
             "unique_sequences": len(unique), "duplicate_sequences": len(aliases),
             "cached_results": sum(int(r["n_reused"]) for r in decisions),
             "submissions": len(submissions), "requests": request_path,
+            "evaluation": evaluation_path, "evaluation_jobs": len(evaluation),
+            "evaluation_reused_jobs": n_reused_rows,
             "decisions": os.path.join(out_dir, "decisions.csv"), "jobs": os.path.join(out_dir, "jobs"),
             "adaptive_enabled": bool(thresholds and (cfg["near_margin"] is not None or cfg["promotion_gate"])),
             "threshold_source": threshold_source,

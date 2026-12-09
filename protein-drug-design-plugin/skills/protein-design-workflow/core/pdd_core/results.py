@@ -49,6 +49,11 @@ def scan_records(root: str, engine: Dict[str, Any], allowed_seeds: Optional[Iter
 
     sample=None 收全部样本（几何门用）；sample=0 只收 sample 0（校准/打标用，与
     「seeds × sample 1」协议一致——多样本输出若不限定会互相覆盖）。
+
+    root 也可以是**单个结果文件的显式路径**（评估清单里历史复用结果的 result_path）。
+    结构文件按**完整样本编号**匹配：目录里存在带样本编号的结构（`_sample_N`）时，只认与本样本编号
+    一致的 CIF；找不到就保留空值（几何评估进入 INCOMPLETE），**绝不回退到别的样本的结构**。
+    目录本身是单样本（如 AF3 的 `seed-<s>_sample-<n>/`，CIF 文件名不带编号）时直接取。
     """
     import fnmatch
     res = engine.get("results") or {}
@@ -58,13 +63,17 @@ def scan_records(root: str, engine: Dict[str, Any], allowed_seeds: Optional[Iter
     allowed = set(int(s) for s in allowed_seeds) if allowed_seeds is not None else None
     excl = list(exclude_globs or [])
     out: List[Dict[str, Any]] = []
-    has_glob = any(ch in root for ch in "*?[")
-    pattern = root if has_glob else os.path.join(root, "**", sglob)
-    files = [f for f in sorted(glob.glob(pattern, recursive=True)) if os.path.isfile(f)]
-    if has_glob and not files:
-        # 传入的是「目录级 glob」（如 <root>/<id>_[PN]*）→ 补上 **/summary_glob 再试
-        files = sorted(glob.glob(os.path.join(root, "**", sglob), recursive=True))
-        files = [f for f in files if os.path.isfile(f)]
+    root_exp = os.path.expanduser(root)
+    if os.path.isfile(root_exp):
+        files = [root_exp]
+    else:
+        has_glob = any(ch in root for ch in "*?[")
+        pattern = root if has_glob else os.path.join(root, "**", sglob)
+        files = [f for f in sorted(glob.glob(pattern, recursive=True)) if os.path.isfile(f)]
+        if has_glob and not files:
+            # 传入的是「目录级 glob」（如 <root>/<id>_[PN]*）→ 补上 **/summary_glob 再试
+            files = sorted(glob.glob(os.path.join(root, "**", sglob), recursive=True))
+            files = [f for f in files if os.path.isfile(f)]
     for f in files:
         norm = f.replace(os.sep, "/")
         if excl and any(fnmatch.fnmatch(norm, p) for p in excl):
@@ -86,10 +95,14 @@ def scan_records(root: str, engine: Dict[str, Any], allowed_seeds: Optional[Iter
         structs = sorted(glob.glob(os.path.join(d, st_glob)))
         struct = None
         if structs:
-            # 优先与本样本编号对应的结构文件
-            tag = f"_sample_{smp}" if smp is not None else None
-            hit = [s for s in structs if tag and tag in os.path.basename(s)] if tag else []
-            struct = (hit or structs)[0]
+            # 目录里若存在带样本编号的结构（_sample_N），必须按完整样本编号匹配；找不到本样本的
+            # 结构就保留空值，绝不把别的样本的 CIF 分配给本样本（旧版回退到目录里第一个 CIF）。
+            tagged = [s for s in structs if re.search(r"_sample_\d+", os.path.basename(s))]
+            if smp is not None and tagged:
+                hit = [s for s in tagged if f"_sample_{smp}" in os.path.basename(s)]
+                struct = hit[0] if hit else None
+            else:
+                struct = structs[0]  # 单样本目录（如 AF3 的 seed-<s>_sample-<n>/）
         out.append({"job": m.group("job"), "seed": seed, "sample": smp, "summary_path": f,
                     "structure": struct, "summary": summary,
                     **extract_metrics(summary, res.get("metric_keys"))})

@@ -6,8 +6,8 @@
 - 新场景接入 = 新增一个 `scenarios/<id>/` 目录，**核心代码不改**。
 - 运行依赖：Python ≥3.10 + `pyyaml`（配置）+ `numpy`（分位数）+ `biopython`（几何，按需导入）。
   schema 校验器零依赖；`selftest` 只用合成场景，不需要任何外部资产。
-- 核心自检：`python3 pdd.py selftest`（9 组：schema / 非法配置拒绝 / 无场景 token / 端到端 /
-  占位符 / 调度与缓存归属与候选×输入版本打标 / 双引擎登记 / AF3 MSA 封装 / 几何三态）。
+- 核心自检：`python3 pdd.py selftest`（10 组：schema / 非法配置拒绝 / 无场景 token / 端到端 / 占位符 /
+  调度与缓存归属与候选×输入版本打标 / 双引擎登记 / 评估清单（历史复用不漏算）/ AF3 MSA 封装 / 几何判定）。
   GitHub Actions 在 push/PR 时跑同一入口。
 
 ## 目录
@@ -27,7 +27,7 @@ core/
     ├── results.py             结果解析（输出布局正则 + 读数键名适配 + 样本口径）
     ├── calibration.py         S0.0 阈值推导 + 阈值表元数据核验（status / accepted）
     ├── labeling.py            按候选归并打标签（DROP / REVIEW / PASS / INCOMPLETE + S1 双门）
-    ├── geometry.py            几何硬门三态判定（PASS / FAIL / INCOMPLETE）
+    ├── geometry.py            几何硬门判定（PASS / FAIL / PENDING / INCOMPLETE）
     ├── pool.py                生成结果候选池（谱系去重、检查点并集）
     ├── report.py              markdown 报告
     ├── plugins.py             场景特定模块加载（metrics_module）
@@ -50,9 +50,9 @@ python3 $CORE/pdd.py cache         --scenario $S --protocol s05 --results '<glob
 python3 $CORE/pdd.py calibrate      --scenario $S --out <面板目录> [--engine primary] [--protocol s05]
                                     [--controls-root DIR] [--min-seeds N] [--update-gates]
 python3 $CORE/pdd.py label          --scenario $S --thresholds <阈值表.json> --results '<glob>' [--engine primary]
-                                    [--requests requests.jsonl ...] [--protocol s05] [--allow-unaccepted] [--csv out.csv]
+                                    [--requests evaluation.jsonl ...] [--protocol s05] [--allow-unaccepted] [--csv out.csv]
 python3 $CORE/pdd.py geometry       --scenario $S --root <引擎输出根> [--engine primary] [--assembly binary|ternary]
-                                    [--protocol s05] [--seeds 1,2,3] [--requests requests.jsonl ...]
+                                    [--protocol s05] [--seeds 1,2,3] [--requests evaluation.jsonl ...]
                                     [--role control|candidate] [--all-samples] [--out DIR]
 python3 $CORE/pdd.py pool           --scenario $S --gen-dir <生成输出> --out <池目录> [--protocol s1] [--engines primary,orthogonal]
 python3 $CORE/pdd.py selftest
@@ -84,6 +84,19 @@ python3 pdd.py cache --scenario ../scenarios/<id> --protocol s05 --engine primar
 python3 pdd.py schedule --scenario ../scenarios/<id> --protocol s05 \
   --candidates <候选文件> --out <下一轮目录> --cache <缓存目录>/cache.jsonl --set NAME=...
 ```
+
+**两份清单，各司其职**（每次 `schedule` 都产出）：
+
+| 文件 | 内容 | 用途 |
+|---|---|---|
+| `requests.jsonl` | **仅新提交作业**（带 `input`） | 运行端派单；`cache --requests` 登记 |
+| `evaluation.jsonl` | **已复用的历史作业 + 新提交作业**（`reused: true/false`，复用行带 `result_path` / `result_sha256`） | `label` / `geometry` 的完整预期结果集合 |
+
+打标/几何**必须传 `evaluation.jsonl`**：调度目标是 5 个 seed、复用 1 个、提交 4 个时，只拿提交清单打标会把
+复用的那个 seed 漏掉（4/4）。`label` / `geometry` 会按评估清单里复用行的 `result_path` **自动把历史结果纳入
+读取**——历史目录不在本轮 `--results` / `--root` 范围内也不漏算；内容与登记缓存时的 sha 不一致则拒绝
+（与 `load_cache` 同口径），文件已不在则该 seed 按缺结果处理。评估清单里的复用作业没有 `input`，`cache --requests`
+不接受它。全部命中缓存时 `requests.jsonl` 为空而 `evaluation.jsonl` 仍是完整的。
 
 **门值来源**：不给 `--thresholds` 时直接读场景 `gates.s05/s1` 里 `source=s00|manual` 的正式门；显式
 `--thresholds` 优先。两者都没有而场景又配了近门/晋级规则 → 报错，不静默不补。
@@ -173,17 +186,25 @@ python3 pdd.py schedule --scenario ../scenarios/<id> --protocol s05 \
   `engine_key` / `n_expected_seeds` / `n_missing_results` / `missing_seeds`。**给了 `--protocol` 只认该协议的
   清单作业**（同 seed 的其他协议记录不混入）；同样核对结果 seed 与清单 seed，放错目录不认领。
   **已排期但连 summary 都没有（或未被认领）的作业合成一条记录**（评估 → INCOMPLETE），不会从报告中消失。
+  评估清单里复用作业的历史结果自动并入读取（`--root` 范围外的目录也纳入；与 `--root` 重叠的同一文件只收一次）。
   样本级 PASS / FAIL / INCOMPLETE；候选级四态：有判据不满足的实证或穿插 → FAIL；排了多个 seed 但有作业缺
   结果文件 → **PENDING**；无失败实证但有样本缺必需读数或解析失败 → INCOMPLETE；否则 PASS。
   **通过率以全部样本为分母**（解析失败或缺结构的样本计入分母、不计为通过）。整批无记录时返回 1，并用空表
   覆盖旧的 `geometry_summary.csv` / `geometry_samples.csv` / 报告。
+- **结构按完整样本编号匹配**（`results.scan_records`）：Mol-1 / OpenDDE 把多个 sample 的 summary 与 CIF 放在
+  同一个 `predictions/` 目录，文件名带 `_sample_N`。目录里存在带样本编号的结构时，**只认与本样本编号一致的
+  CIF**；找不到就把 `structure` 留空——该样本进入 INCOMPLETE（`missing` 注明「缺本样本的结构文件」），
+  **不会把 sample 0 的 CIF 分配给 sample 1**。目录本身是单样本（AF3 的 `seed-<s>_sample-<n>/`，CIF 文件名
+  不带编号）时直接取。有 summary 但缺结构的记录一律保留，不静默跳过；`--all-samples` 的分析因此不会再被
+  「只有 sample 0 有 CIF」的情形污染。
 - 「已启用且对该角色适用」的判据缺读数才算 INCOMPLETE；显式关闭（null）、仅报告、参照类判据不在
   `applies_to` 内的指标不参与判定。
 
 ## 关键设计约定
 
 1. **统计单位 = seed**；`sample` 是伪重复。结果解析默认只取 `sample 0`（与「seeds × sample 1」
-   协议一致）；几何门用 `--all-samples` 收全部样本。
+   协议一致）；几何门用 `--all-samples` 收全部样本。结构文件按**完整样本编号**匹配，缺本样本 CIF 的样本
+   进入 INCOMPLETE，不拿别的样本的结构顶替。
 2. **顶层类型跟随引擎**：`engines.*.top_level`（list/dict）必须与该引擎历史可用输入一致——
    写错会在引擎的预处理阶段才报错，白等很久；`build-controls` 会做落盘校验。
 3. **MSA 封装跟随引擎**：Mol-1 / OpenDDE 写 `unpairedMsaPath`（路径）；AlphaFold3 v1 写

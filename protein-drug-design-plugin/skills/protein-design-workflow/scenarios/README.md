@@ -51,7 +51,8 @@ scenarios/<id>/
    python3 ../core/pdd.py calibrate     --scenario <新id> --out <面板目录> --set WORKSPACE_ROOT=...
    python3 ../core/pdd.py calibrate ... --update-gates   # 写回 source=s00 的门（内存）→ 同步到 scenario.yaml 才算接受
    python3 ../core/pdd.py label --scenario <新id> --thresholds <面板目录>/s00_thresholds.json \
-           --results '<结果 glob>' --requests <计划目录>/requests.jsonl --set WORKSPACE_ROOT=...
+           --results '<结果 glob>' --requests <计划目录>/evaluation.jsonl --set WORKSPACE_ROOT=...
+   # evaluation.jsonl = 已复用的历史作业 + 新提交作业（补种子轮用它打标，不会漏算复用的 seed）
    ```
    `calibrate` 产出的表带 `status`（ready/provisional）与 `accepted`：缺对照或分离度未通过 → provisional，
    调度与打标都会拒绝；ready 但未接受的表只能 `label --allow-unaccepted` 做探索性标注。
@@ -69,7 +70,7 @@ scenarios/<id>/
 | 提交前序列去重、完整输入缓存、近门/晋级补种子 | 首轮种子数、同协议近门带宽、晋级门与目标种子数 |
 | 阈值表元数据核验（场景/引擎/协议口径、ready/provisional、接受状态） | 正式门值本身（`gates.*`，source=s00/manual）与是否接受派生表 |
 | 作业名携带输入指纹短标识；一份结果只登记给一个输入指纹 | 候选 id 命名规则 |
-| 候选×输入版本归并（`label`/`geometry --requests`：按 base_fingerprint 分组，首轮+补跑合并，不同输入版本分别输出；清单即预期 seed 集合，部分完成 → PENDING） | 各判据对候选的解读；首轮单 seed 分诊的解读 |
+| 候选×输入版本归并（`label`/`geometry --requests`：按 base_fingerprint 分组，首轮+补跑合并，不同输入版本分别输出；清单即预期 seed 集合，部分完成 → PENDING）；评估清单 `evaluation.jsonl`（已复用 + 新提交）与历史复用结果自动纳入；结构按完整样本编号匹配 | 各判据对候选的解读；首轮单 seed 分诊的解读 |
 | 几何三态判定（PASS / FAIL / INCOMPLETE）；缺必需读数不静默放行 | 启用哪些判据、参照结构与 applies_to |
 | MSA 封装（Mol-1/OD 路径字段；AF3 v1 内联正文 / v2 路径）与按正文计算的缓存身份 | 引擎版本与 `msa_delivery` |
 | S0.0 阈值推导规则（分位带、同型铁律、分离度校验） | 对照序列与身份证据、背景层 glob、定锚区间覆盖 |

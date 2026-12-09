@@ -179,6 +179,10 @@ AF3 日常不再使用 (CC-BY-NC 合规考虑 + Mol-1 实测更强)。**唯一�
 **清单即预期结果集合**：已排期无结果 → INCOMPLETE；排了多个 seed 只回一部分 → **PENDING**（补跑未齐，
 不下结论；`PENDING`/`INCOMPLETE` 行的 `s1_in_pool`/`s1_axis2_highconf` 一律为空，不被当作晋级信号；
 首轮单 seed 分诊保留）；整批无结果 rc=1 且旧 CSV/旧几何报告被空表覆盖。
+**打标/几何传 `evaluation.jsonl`，不传 `requests.jsonl`**：`schedule` 产出两份清单——`requests.jsonl` 只有
+新提交作业（派单 + `cache` 登记用），`evaluation.jsonl` 含**已复用的历史作业 + 新提交作业**。补种子轮只拿
+提交清单打标会漏掉复用的 seed（目标 5 个、复用 1 个、提交 4 个 → 4/4）。复用作业的历史结果按
+`result_path` 自动纳入读取（历史目录不在 `--results`/`--root` 范围内也不漏算；内容与登记时不一致则拒绝）。
 **结果归属按引擎 / 协议 / 作业名 / seed 四重核对**：放错目录的结果（目录 seed ≠ 清单 seed）不认领、
 计入 `n_misplaced` 并注明；`geometry --protocol` 只认该协议的清单作业，同 seed 的其他协议记录不混入。
 **重叠 `--results` 按规范化路径去重**（同一文件只计一次，不同文件的独立重复测量保留）。
@@ -190,7 +194,9 @@ AF3 日常不再使用 (CC-BY-NC 合规考虑 + Mol-1 实测更强)。**唯一�
 `label --allow-unaccepted` 探索性标注）。几何判定 PASS / FAIL / **PENDING** / INCOMPLETE——已启用且适用的判据
 缺读数标 INCOMPLETE 并附原因；排了多个 seed 但补跑未齐（有作业缺结果文件）标 PENDING，不下结论；
 **通过率以全部样本为分母**（解析失败的样本计入、不计为通过）；显式关闭或对当前角色不适用的指标不参与判定。
-结果归属按引擎/协议/作业名/seed 四重核对，放错目录的结果不认领。
+结果归属按引擎/协议/作业名/seed 四重核对，放错目录的结果不认领。**结构按完整样本编号匹配**：Mol-1/OD 的
+多样本目录里只认与本样本编号一致的 CIF，缺本样本 CIF 的样本进入 INCOMPLETE，不拿 sample 0 的结构顶替
+sample 1（`--all-samples` 分析不受「只有 sample 0 有 CIF」污染）。
 ⑧ **MSA 封装跟随引擎**：Mol-1/OD 写 `unpairedMsaPath`；AF3 v1 的 `unpairedMsa` 必须是 A3M **正文**
 （写成路径会被当作一条序列），v2 可写 `unpairedMsaPath`（备用：绝对路径 + `pairedMsa: ""` 显式禁用）。
 缓存身份按 MSA **正文**哈希，内联与路径只是同一内容的两种封装；旧规则缓存行不再匹配。
@@ -222,8 +228,8 @@ GLP1R 因正式门值未接受暂不自动判定。调度不自动淘汰或改�
 
 **常用命令**（`CORE=core`）：
 `validate` → `build-controls` →（跑引擎）→ `calibrate` →（`--update-gates` 写回并同步 scenario.yaml = 接受）
-→ `schedule` →（跑引擎）→ `cache --requests` → `schedule --cache`（补种子）→ `label --requests`；
-生成侧 `pool` →（跑引擎）→ `geometry --requests`；`selftest` 做核心自检（9 组回归用例，含「核心源码无
+→ `schedule` →（跑引擎）→ `cache --requests requests.jsonl` → `schedule --cache`（补种子）→
+`label --requests evaluation.jsonl`；生成侧 `pool` →（跑引擎）→ `geometry --requests evaluation.jsonl`；`selftest` 做核心自检（10 组回归用例，含「核心源码无
 场景 token」的 lint；GitHub Actions 在 push/PR 跑同一入口）。运行依赖：Python ≥3.10 + pyyaml + numpy +
 biopython；真实场景还需各案例 `sequences/`、MSA 与参照结构等外部资产（公开仓库不含，见 scenarios/README）。
 

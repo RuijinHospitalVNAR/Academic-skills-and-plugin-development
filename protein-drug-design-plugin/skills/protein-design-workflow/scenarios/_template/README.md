@@ -15,7 +15,8 @@
 4. 需要时补 `sequences/`（FASTA）与 `metrics.py`（场景特定指标）。在 `scheduling.protocols` 配首轮种子数；
    只有同靶点同协议的 seed 噪声已测量时才设 `near_margin`，不得借用其他靶点数值。
 5. 写 `README.md`：使用说明、配置示例、每个数值的实证来源、局限。提交命令按
-   `schedule` →（运行引擎）→ `cache --requests ...` → `schedule --cache ... --thresholds ...` 衔接；
+   `schedule` →（运行引擎）→ `cache --requests requests.jsonl ...` → `schedule --cache ...`（补种子）→
+   `label / geometry --requests evaluation.jsonl`（含已复用 + 新提交作业，不漏算复用的 seed）衔接；
    核心只生成输入，不启动 GPU。相同序列不同 ID 在提交前合并，同序列不同 MSA/靶点/引擎版本不复用缓存。
 
 ## 常见报错与含义

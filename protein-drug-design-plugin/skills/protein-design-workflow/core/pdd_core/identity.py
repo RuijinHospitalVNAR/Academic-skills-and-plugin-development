@@ -142,6 +142,10 @@ def _input_records(scn: Scenario, engine_key: str, protocol: str,
                         continue
                     matched_rows += 1
                     path = req.get("input")
+                    if not path:
+                        raise ValueError(
+                            f"清单行 {req.get('job_name')!r} 没有 input（历史复用作业，来自 evaluation.jsonl）："
+                            "cache --requests 只接受提交清单 requests.jsonl；评估清单请传给 label / geometry")
                     if not os.path.isabs(path):
                         path = os.path.join(base, path)
                     jobs.extend(iter_input_jobs(path))
