@@ -48,9 +48,11 @@ python3 $CORE/pdd.py calibrate --scenario $S --out <面板目录> \
 python3 $CORE/pdd.py label --scenario $S --thresholds <面板目录>/s00_thresholds_GLP1R_mol1.json \
        --results '<结果 glob>' --allow-unaccepted
 
-# 候选级打标：首轮 + 补跑按候选归并（不给 --requests 则按作业名，兼容多 seed 单作业）
+# 候选级打标：首轮 + 补跑按候选×输入指纹归并（不给 --requests 则按作业名，兼容多 seed 单作业）
 python3 $CORE/pdd.py label --scenario $S --thresholds <已接受的阈值表> \
        --results '<首轮 glob>' '<补跑 glob>' --requests <首轮>/requests.jsonl --requests <补跑>/requests.jsonl
+# 清单即预期 seed 集合：排了多个 seed 只回一部分 → PENDING（补跑未齐，不下结论）
+# ⚠️ 全部命中缓存时 schedule 会写出空 requests.jsonl：显式传空清单只报「无计划作业」，不会退回按作业名扫描
 
 # 几何（口袋漂离判据；参照结构待确认链 id 后再启用；--requests 同样按候选归并）
 python3 $CORE/pdd.py geometry --scenario $S --root <引擎输出根> --engine primary --assembly binary

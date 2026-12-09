@@ -205,10 +205,12 @@ def register(scn: Scenario, out_dir: str, *, engine_key: str, protocol: str,
     for rec in scanned:
         if "iptm" not in rec:
             continue
+        # 路径先规范化：同一结果以相对/绝对两种形式出现时必须视为同一份文件
+        sp = os.path.abspath(os.path.expanduser(rec["summary_path"]))
         key = (rec["job"], int(rec["seed"]))
-        if key in by_key and by_key[key]["summary_path"] != rec["summary_path"]:
+        if key in by_key and by_key[key]["summary_path"] != sp:
             raise ValueError(f"同名同 seed 有多个结果，拒绝猜测: {key}")
-        by_key[key] = rec
+        by_key[key] = {**rec, "summary_path": sp}
     rows, missing = [], []
     seen = set()
     claimed: Dict[str, str] = {}
@@ -267,7 +269,8 @@ def load_cache(paths: List[str]) -> Dict[str, List[Dict[str, Any]]]:
                     finite(row["iptm"], "iptm")
                     if int(row.get("format_version", 1)) != FORMAT_VERSION:
                         continue  # 旧规则指纹：不可能匹配，跳过
-                    result = row["result_path"]
+                    # 路径先规范化：同一结果以相对/绝对两种形式登记时必须视为同一份文件
+                    result = os.path.abspath(os.path.expanduser(row["result_path"]))
                     prev = owner.get(result)
                     if prev is not None:
                         if prev != row["fingerprint"]:

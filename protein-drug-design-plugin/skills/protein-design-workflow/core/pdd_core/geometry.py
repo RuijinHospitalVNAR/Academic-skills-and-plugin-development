@@ -426,27 +426,48 @@ def collect_records(scn: Scenario, root: str, *, engine_key: str = "primary",
 
     给 requests（schedule 的 requests.jsonl）时按作业名映射回候选与输入指纹：首轮与补跑的不同作业名
     归并到同一候选同一输入版本；不在清单内的作业名跳过（含改过输入前的旧作业）。
-    给了清单但某作业没有结构文件 → 仍保留记录（structure=None，评估时报错 → INCOMPLETE），不静默丢弃。
+    **清单即预期集合**：已排期但连 summary 都没有的作业合成一条 `missing_result=True` 的记录
+    （structure/summary 为 None），评估时进入 INCOMPLETE，不会从报告中消失。
+    **显式传入空清单 ≠ 省略 --requests**：空清单返回 []，不退回按作业名扫描。
+    不给清单时保留旧口径：没有结构文件的记录跳过。
     """
     engine = scn.engine(engine_key)
+    use_manifest = bool(requests)
     job_map = {}
-    if requests:
+    if use_manifest:
         from .labeling import load_request_map
         job_map = load_request_map(requests)
     recs: List[Dict[str, Any]] = []
+    covered: set = set()
     for rec in R.scan_records(root, engine, allowed_seeds=allowed_seeds, sample=sample):
-        if job_map:
+        if use_manifest:
             meta = job_map.get(rec["job"])
             if meta is None or meta["engine_key"] != engine_key:
                 continue
-            cand, base_fp, proto, ekey = meta["id"], meta["base_fingerprint"], meta["protocol"], meta["engine_key"]
+            covered.add(rec["job"])
+            recs.append({"candidate": meta["id"], "base_fingerprint": meta["base_fingerprint"],
+                         "protocol": meta["protocol"], "engine_key": meta["engine_key"],
+                         "job": rec["job"], "seed": rec["seed"], "sample": rec.get("sample"),
+                         "structure": rec.get("structure"), "summary": rec.get("summary"),
+                         "missing_result": False})
         else:
             if not rec.get("structure"):
                 continue
-            cand, base_fp, proto, ekey = rec["job"], None, None, engine_key
-        recs.append({"candidate": cand, "base_fingerprint": base_fp, "protocol": proto, "engine_key": ekey,
-                     "job": rec["job"], "seed": rec["seed"], "sample": rec.get("sample"),
-                     "structure": rec.get("structure"), "summary": rec.get("summary")})
+            recs.append({"candidate": rec["job"], "base_fingerprint": None, "protocol": None,
+                         "engine_key": engine_key, "job": rec["job"], "seed": rec["seed"],
+                         "sample": rec.get("sample"), "structure": rec["structure"],
+                         "summary": rec.get("summary"), "missing_result": False})
+    if use_manifest:
+        allowed = set(int(s) for s in allowed_seeds) if allowed_seeds is not None else None
+        for job, meta in sorted(job_map.items()):
+            if meta["engine_key"] != engine_key or job in covered:
+                continue
+            if allowed is not None and meta.get("seed") is not None and int(meta["seed"]) not in allowed:
+                continue
+            recs.append({"candidate": meta["id"], "base_fingerprint": meta["base_fingerprint"],
+                         "protocol": meta["protocol"], "engine_key": meta["engine_key"],
+                         "job": job, "seed": meta.get("seed"), "sample": None,
+                         "structure": None, "summary": None, "missing_result": True})
     return recs
 
 
@@ -471,15 +492,21 @@ def evaluate_batch(scn: Scenario, records: List[Dict[str, Any]], *, assembly: st
     rows: List[Dict[str, Any]] = []
     for rec in records:
         r_role = role or ("control" if rec["candidate"] in control_names else "candidate")
-        try:
-            row = evaluate_structure(scn, rec["structure"], assembly=assembly,
-                                     summary=rec.get("summary"), ref_model=ref_model,
-                                     ref_contacts=ref_contacts,
-                                     custom_metrics=custom_metrics, role=r_role)
-        except Exception as e:  # noqa: BLE001
-            row = {"structure": rec.get("structure"), "err": str(e)[:160], "role": r_role,
+        if rec.get("missing_result"):
+            # 已排期但连 summary 都没有：不消失、不猜测 → INCOMPLETE，候选级按 PENDING 处理
+            row = {"structure": None, "err": "已排期但无结果文件", "role": r_role,
                    "geometry_status": "INCOMPLETE", "geometry_pass": 0,
-                   "geometry_fails": "", "geometry_missing": f"structure_error({str(e)[:60]})"}
+                   "geometry_fails": "", "geometry_missing": "no_result_file", "missing_result": 1}
+        else:
+            try:
+                row = evaluate_structure(scn, rec["structure"], assembly=assembly,
+                                         summary=rec.get("summary"), ref_model=ref_model,
+                                         ref_contacts=ref_contacts,
+                                         custom_metrics=custom_metrics, role=r_role)
+            except Exception as e:  # noqa: BLE001
+                row = {"structure": rec.get("structure"), "err": str(e)[:160], "role": r_role,
+                       "geometry_status": "INCOMPLETE", "geometry_pass": 0,
+                       "geometry_fails": "", "geometry_missing": f"structure_error({str(e)[:60]})"}
         row = {"candidate": rec["candidate"], "base_fingerprint": rec.get("base_fingerprint"),
                "protocol": rec.get("protocol"), "engine_key": rec.get("engine_key"),
                "job": rec.get("job"), "seed": rec["seed"], "sample": rec.get("sample"), **row}
@@ -494,11 +521,17 @@ def evaluate_batch(scn: Scenario, records: List[Dict[str, Any]], *, assembly: st
     summary_rows: List[Dict[str, Any]] = []
     for (cand, base_fp), rs in sorted(by_cand.items(), key=lambda kv: (kv[0][0], kv[0][1] or "")):
         ok = [r for r in rs if "err" not in r]
+        n_missing_jobs = sum(1 for r in rs if r.get("missing_result"))
+        expected_seeds = len({r["seed"] for r in rs if r.get("seed") is not None})
+        missing_seed_list = sorted({r["seed"] for r in rs if r.get("missing_result") and r.get("seed") is not None})
         srow: Dict[str, Any] = {"candidate": cand, "base_fingerprint": base_fp,
                                 "protocol": rs[0].get("protocol") if rs else None,
                                 "engine_key": rs[0].get("engine_key") if rs else None,
                                 "n": len(ok), "n_err": len(rs) - len(ok),
                                 "n_seeds": len({r["seed"] for r in ok}),
+                                "n_expected_seeds": expected_seeds or None,
+                                "n_missing_results": n_missing_jobs,
+                                "missing_seeds": ",".join(map(str, missing_seed_list)) or "-",
                                 "jobs": ";".join(sorted({r.get("job", "") for r in rs if r.get("job")})),
                                 "role": ok[0].get("role") if ok else (rs[0].get("role") if rs else None)}
         if ok:
@@ -522,6 +555,8 @@ def evaluate_batch(scn: Scenario, records: List[Dict[str, Any]], *, assembly: st
             srow["n_fail"] = n_fail
             if srow["interpenetration_n"] > 0 or (n_fail > 0 and srow["geometry_pass_frac"] < min_pass_frac):
                 status = "FAIL"  # 有判据不满足的实证，或穿插；通过率按全样本计不足
+            elif n_missing_jobs > 0 and expected_seeds > 1:
+                status = "PENDING"  # 排了多个 seed 但补跑没齐（缺结果文件）→ 待完成，不下结论
             elif n_inc > 0 or n_err > 0 or srow["geometry_pass_frac"] < min_pass_frac:
                 status = "INCOMPLETE"  # 无失败实证，但有样本缺必需读数/解析失败 → 不能宣称通过
             else:
@@ -535,23 +570,40 @@ def evaluate_batch(scn: Scenario, records: List[Dict[str, Any]], *, assembly: st
             srow["geometry_pass"] = int(status == "PASS")
         else:
             srow.update({"geometry_status": "INCOMPLETE", "geometry_pass": 0, "fails": "",
-                         "missing": "all_samples_errored", "geometry_pass_frac": 0.0,
-                         "n_incomplete": 0, "n_fail": 0})
+                         "missing": "all_samples_errored" + ("" if not n_missing_jobs
+                                                             else f"；{n_missing_jobs} 个作业无结果文件"),
+                         "geometry_pass_frac": 0.0, "n_incomplete": 0, "n_fail": 0})
         summary_rows.append(srow)
     return rows, summary_rows
 
 
-def write_csv(rows: List[Dict[str, Any]], path: str) -> None:
+SUMMARY_FIELDS = ["candidate", "base_fingerprint", "protocol", "engine_key", "n_seeds", "n_expected_seeds",
+                  "n", "n_err", "n_missing_results", "missing_seeds", "role", "jobs", "pair_binder_target",
+                  "iptm", "n_contacts_binder", "n_contacts_target", "buried_sasa", "epitope_jaccard",
+                  "epitope_core_coverage", "pocket_min_dist", "binder_rmsd_vs_ref", "contact_recall",
+                  "min_interchain", "interpenetration_n", "geometry_pass_frac", "n_incomplete", "n_fail",
+                  "geometry_status", "geometry_pass", "fails", "missing"]
+SAMPLE_FIELDS = ["candidate", "base_fingerprint", "protocol", "engine_key", "job", "seed", "sample", "structure",
+                 "role", "pair_binder_target", "iptm", "n_contacts_binder", "n_contacts_target", "buried_sasa",
+                 "epitope_jaccard", "pocket_min_dist", "pocket_centroid_dist", "binder_rmsd_vs_ref",
+                 "target_superpose_rmsd", "contact_reproduced", "contact_recall", "contact_jaccard",
+                 "min_interchain", "interpenetration", "n_cys", "n_bond", "n_free",
+                 "geometry_status", "geometry_pass", "geometry_fails", "geometry_missing", "missing_result", "err"]
+
+
+def write_csv(rows: List[Dict[str, Any]], path: str, fieldnames: Optional[List[str]] = None) -> None:
+    """rows 为空时仍写出表头（或空文件）覆盖旧产物——空跑不得把旧报告留成「本轮结果」。
+
+    fieldnames 给出基础列；行内多出的键（场景自定义指标等）按出现顺序追加。
+    """
     import csv
-    if not rows:
-        return
-    keys: List[str] = []
+    keys: List[str] = list(fieldnames) if fieldnames else []
     for r in rows:
         for k in r:
             if k not in keys:
                 keys.append(k)
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with open(path, "w", newline="", encoding="utf-8") as fh:
-        w = csv.DictWriter(fh, fieldnames=keys)
+        w = csv.DictWriter(fh, fieldnames=keys, extrasaction="ignore")
         w.writeheader()
         w.writerows(rows)

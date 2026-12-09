@@ -168,6 +168,7 @@ def cmd_calibrate(a) -> int:
 def cmd_label(a) -> int:
     scn = _load(a)
     thr = json.load(open(a.thresholds, encoding="utf-8"))
+    protocol = a.protocol or (thr.get("protocol") or {}).get("name")
     try:
         rows = labeling.label(scn, thr, a.results, engine_key=a.engine, csv_path=a.csv,
                               requests=a.requests, allow_unaccepted=a.allow_unaccepted, protocol=a.protocol)
@@ -180,11 +181,15 @@ def cmd_label(a) -> int:
     print(f"门值: 弃置 <{t['s05_discard']['value']}，复核 [{t['s05_discard']['value']}, {t['s05_review']['value']})，"
           f"PASS ≥{t['s05_review']['value']}")
     unit = "候选×输入版本（按 --requests 归并首轮+补跑）" if a.requests else "作业名（未给 --requests 的兼容口径）"
-    print(f"{s['n']} 个{unit}: DROP {s['DROP']} / REVIEW {s['REVIEW']} / PASS {s['PASS']} / INCOMPLETE {s['INCOMPLETE']}")
+    print(f"{s['n']} 个{unit}: DROP {s['DROP']} / REVIEW {s['REVIEW']} / PASS {s['PASS']} / "
+          f"PENDING {s['PENDING']} / INCOMPLETE {s['INCOMPLETE']}")
     if s["multi_version_candidates"]:
         shown = {c: [v[:8] for v in vs] for c, vs in list(s["multi_version_candidates"].items())[:6]}
         print(f"⚠️ {len(s['multi_version_candidates'])} 个候选存在多个输入版本，已按指纹**分别输出**，"
               f"请选定一版再下结论（不要合并）: {shown}")
+    if s["pending_jobs"]:
+        print(f"⚠️ 排期未完成的候选 {len(s['pending_jobs'])} 个（已排多个 seed 只返回一部分，不下结论）: "
+              f"{s['pending_jobs'][:8]}")
     if s["low_seed_jobs"]:
         print(f"⚠️ seed 数 <3 的候选 {len(s['low_seed_jobs'])} 个（标签不可靠）: {s['low_seed_jobs'][:8]}")
     if s["no_result_jobs"]:
@@ -194,6 +199,8 @@ def cmd_label(a) -> int:
     if a.csv:
         print("->", a.csv + ("" if rows else "（本轮无行，已写为仅表头；旧文件不会残留）"))
     if not rows:
+        if a.requests and not labeling.planned_jobs(a.requests, engine_key=a.engine, protocol=protocol):
+            print("⚠️ 请求清单中没有本引擎/协议的计划作业（空清单）——未扫描目录中的其他作业")
         print("⚠️ 本轮没有任何可打标的结果")
         return 1
     return 0
@@ -212,23 +219,31 @@ def cmd_geometry(a) -> int:
         seeds = scn.protocol_seeds(a.protocol)
     recs = geometry.collect_records(scn, a.root, engine_key=a.engine, allowed_seeds=seeds,
                                     sample=None if a.all_samples else 0, requests=a.requests)
+    out_dir = a.out or os.path.join(a.root, "geometry")
     if not recs:
-        print("未找到可用记录（检查 --root 与引擎 results 布局；给了 --requests 时还须作业名在清单内）")
+        # 空跑也要覆盖旧报告：旧的 geometry_summary.csv 不能被当成本轮产物
+        os.makedirs(out_dir, exist_ok=True)
+        geometry.write_csv([], os.path.join(out_dir, "geometry_samples.csv"), geometry.SAMPLE_FIELDS)
+        geometry.write_csv([], os.path.join(out_dir, "geometry_summary.csv"), geometry.SUMMARY_FIELDS)
+        report.geometry_report(scn, [], [], os.path.join(out_dir, "geometry_report.md"))
+        if a.requests and not labeling.planned_jobs(a.requests, engine_key=a.engine):
+            print("⚠️ 请求清单中没有本引擎的计划作业（空清单）——未扫描目录中的其他作业")
+        print(f"未找到可用记录（检查 --root 与引擎 results 布局；给了 --requests 时还须作业名在清单内）；"
+              f"已用空表覆盖 {out_dir} 下的旧报告")
         return 1
     custom = plugins.load_metrics(scn) if scn.get("plugins", "metrics_module") else None
     rows, srows = geometry.evaluate_batch(scn, recs, assembly=a.assembly, custom_metrics=custom,
                                           role=a.role)
-    out_dir = a.out or os.path.join(a.root, "geometry")
     os.makedirs(out_dir, exist_ok=True)
-    geometry.write_csv(rows, os.path.join(out_dir, "geometry_samples.csv"))
-    geometry.write_csv(srows, os.path.join(out_dir, "geometry_summary.csv"))
+    geometry.write_csv(rows, os.path.join(out_dir, "geometry_samples.csv"), geometry.SAMPLE_FIELDS)
+    geometry.write_csv(srows, os.path.join(out_dir, "geometry_summary.csv"), geometry.SUMMARY_FIELDS)
     report.geometry_report(scn, rows, srows, os.path.join(out_dir, "geometry_report.md"))
     print(f"{len(rows)} 个样本 / {len(srows)} 个候选×输入版本 -> {out_dir}")
     for r in srows:
         fp = (r.get("base_fingerprint") or "")[:8] or "-"
-        print(f"  {r['candidate']:<24} fp={fp} [{r.get('role')}] seeds={r.get('n_seeds')} n={r['n']:<3} "
-              f"err={r.get('n_err', 0)} pair={r.get('pair_binder_target')} "
-              f"contacts={r.get('n_contacts_binder')} "
+        print(f"  {r['candidate']:<24} fp={fp} [{r.get('role')}] seeds={r.get('n_seeds')}/{r.get('n_expected_seeds') or '-'} "
+              f"n={r['n']:<3} err={r.get('n_err', 0)} miss={r.get('n_missing_results', 0)} "
+              f"pair={r.get('pair_binder_target')} contacts={r.get('n_contacts_binder')} "
               f"jaccard={r.get('epitope_jaccard')} rmsd_ref={r.get('binder_rmsd_vs_ref')} "
               f"pass_frac={r.get('geometry_pass_frac')} status={r.get('geometry_status')} "
               f"{r.get('fails', '')} {r.get('missing', '')}")

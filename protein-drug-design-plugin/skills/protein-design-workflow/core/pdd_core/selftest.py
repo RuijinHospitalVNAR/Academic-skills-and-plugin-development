@@ -6,10 +6,12 @@
   3. 核心源码与 schema 中不含场景 token（靶点名/项目名/具体阈值数字）
   4. 用一份**合成场景**（虚构靶点与序列）跑通 validate → build-controls → calibrate → apply-gates → label
   5. 占位符解析：未提供时报错，提供后通过
-  6. 提交前去重、缓存复用、按需补种子、缓存归属、阈值元数据、候选×输入版本打标、缺结果状态
+  6. 提交前去重、缓存复用、按需补种子、缓存归属、阈值元数据、候选×输入版本打标、预期 seed 集合、
+     重复 seed 与调度同口径、空清单语义
   6b. 双引擎共用一份计划时分别登记缓存
   7. AF3 v1 MSA 内联 / v2 路径封装、落盘校验、按内容计算的指纹、按协议选择的对照 seeds
-  8. 几何三态判定：缺必需读数 / 样本解析失败 → INCOMPLETE；按候选×输入指纹分组
+  8. 几何判定：缺必需读数 / 样本解析失败 → INCOMPLETE；补跑未齐 → PENDING；按候选×输入指纹分组；
+     已排期无 summary 的作业合成记录不消失
 """
 from __future__ import annotations
 
@@ -348,6 +350,21 @@ def _test_scheduling() -> None:
             assert info_i["registered"] == 1 and "provenance" in info_i, info_i
             dup_caches.append(info_i["cache"])
         _expect_error(identity.load_cache, dup_caches, needle="来源冲突", what="跨缓存一果多指纹")
+        # 同一结果以相对路径与绝对路径分别登记 → 规范化后视为同一份文件，仍判来源冲突（不绕过检查）
+        assert os.path.isabs(cache_rows[0]["result_path"]), cache_rows[0]["result_path"]  # 登记时写绝对路径
+        rel_cache = os.path.join(tmp, "rel_cache.jsonl")
+        cwd = os.getcwd()
+        os.chdir(tmp)
+        try:
+            row_rel = dict(cache_rows[0])
+            row_rel["fingerprint"] = "f" * 64  # 另一个输入指纹
+            row_rel["result_path"] = os.path.relpath(cache_rows[0]["result_path"], tmp)
+            with open(rel_cache, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(row_rel) + "\n")
+            _expect_error(identity.load_cache, [cached["cache"], rel_cache],
+                          needle="来源冲突", what="相对/绝对路径一果多指纹")
+        finally:
+            os.chdir(cwd)
         # 缓存里的 iptm 必须是有限数值，null/NaN/字符串一律拒绝。
         for bad_val in (None, float("nan"), "0.5"):
             bad_cache = os.path.join(tmp, "bad_cache.jsonl")
@@ -452,6 +469,92 @@ def _test_scheduling() -> None:
                            "--requests", request_path, "--requests", second_req,
                            "--requests", changed_plan["requests"]])
         assert rc == 0 and "多个输入版本" in buf.getvalue(), buf.getvalue()[-600:]
+
+        # ---- P1 回归：重复 seed 不改变晋级判断（调度与打标共用「同 seed 先取中位，再对 seed 取中位」）----
+        sched_cfg = scn.data["scheduling"]["protocols"]["s05"]
+        sched_cfg["initial_seeds"] = 3
+        rep_csv = os.path.join(tmp, "rep.csv")
+        with open(rep_csv, "w", encoding="utf-8") as fh:
+            fh.write("id,sequence\nrep,M" + "A" * 108 + "GG\n")
+        rep_plan = scheduling.plan(scn, rep_csv, os.path.join(tmp, "rep_plan"), protocol="s05")
+        assert rep_plan["submissions"] == 3, rep_plan
+        with open(rep_plan["requests"], encoding="utf-8") as fh:
+            rep_by_seed = {r["seed"]: r for r in (json.loads(line) for line in fh if line.strip())}
+        rep_globs, rep_caches = [], []
+        for i in range(3):  # seed 1000 重复跑 3 次，读数都是 0.90
+            root = f"rep_run{i}"
+            _fake_result(tmp, rep_by_seed[1000]["job_name"], 1000, 0.90, root=root)
+            rep_globs.append(os.path.join(tmp, root, "**", "*summary_confidence_sample_0.json"))
+            info = identity.register(scn, os.path.join(tmp, f"rep_cache{i}"), engine_key="primary", protocol="s05",
+                                     results_glob=rep_globs[-1], requests=[rep_plan["requests"]])
+            rep_caches.append(info["cache"])
+        for s in (1001, 1002):  # 其余两个 seed 各 0.20
+            _fake_result(tmp, rep_by_seed[s]["job_name"], s, 0.20, root="rep_run9")
+        rep_globs.append(os.path.join(tmp, "rep_run9", "**", "*summary_confidence_sample_0.json"))
+        rep_caches.append(identity.register(scn, os.path.join(tmp, "rep_cache9"), engine_key="primary", protocol="s05",
+                                            results_glob=rep_globs[-1], requests=[rep_plan["requests"]])["cache"])
+        rep2 = scheduling.plan(scn, rep_csv, os.path.join(tmp, "rep_plan2"), protocol="s05", cache_paths=rep_caches)
+        with open(rep2["decisions"], encoding="utf-8") as fh:
+            rep_dec = next(r for r in csv.DictReader(fh) if r["id"] == "rep")
+        # 旧版把 5 次读数一起取中位 → 0.90 误判晋级；现在 seed 为单位 → 0.20，不晋级
+        assert float(rep_dec["cached_iptm_median"]) == 0.2 and rep_dec["decision"] == "reuse_complete", rep_dec
+        assert rep_dec["n_cached"] == "5" and rep_dec["n_seeds_cached"] == "3", rep_dec  # 重复次数另行记录
+        rep_rows = labeling.label(scn, thr, rep_globs, requests=[rep_plan["requests"]])
+        assert len(rep_rows) == 1 and rep_rows[0]["median_iptm"] == 0.2 and rep_rows[0]["s05"] == "DROP", rep_rows
+        assert rep_rows[0]["n_seeds"] == 3 and rep_rows[0]["n_readings"] == 5, rep_rows[0]  # 与调度同口径
+
+        # ---- P1 回归：排了 3 个 seed 只返回 2 个 → PENDING（待完成），不判 PASS；首轮单 seed 分诊保留 ----
+        part_csv = os.path.join(tmp, "part.csv")
+        with open(part_csv, "w", encoding="utf-8") as fh:
+            fh.write("id,sequence\npart,M" + "A" * 107 + "GGG\n")
+        part_plan = scheduling.plan(scn, part_csv, os.path.join(tmp, "part_plan"), protocol="s05")
+        assert part_plan["submissions"] == 3, part_plan
+        for s in (1000, 1001):
+            req = next(r for r in (json.loads(line) for line in open(part_plan["requests"], encoding="utf-8") if line.strip())
+                       if r["seed"] == s)
+            _fake_result(tmp, req["job_name"], s, 0.95, root="part_run")
+        part_rows = labeling.label(scn, thr, [os.path.join(tmp, "part_run", "**", "*.json")],
+                                   requests=[part_plan["requests"]])
+        assert len(part_rows) == 1, part_rows
+        part = part_rows[0]
+        assert part["n_expected_seeds"] == 3 and part["n_seeds"] == 2, part
+        assert part["s05"] == "PENDING" and part["status"] == "PENDING" and part["missing_seeds"] == "1002", part
+        assert "补跑未齐" in part["reason"], part
+        summ = labeling.summarize_labels(part_rows)
+        assert summ["PENDING"] == 1 and summ["PASS"] == 0 and summ["pending_jobs"] == ["part"], summ
+        # 补齐最后一个 seed → 恢复正常打标
+        req = next(r for r in (json.loads(line) for line in open(part_plan["requests"], encoding="utf-8") if line.strip())
+                   if r["seed"] == 1002)
+        _fake_result(tmp, req["job_name"], 1002, 0.95, root="part_run2")
+        part_rows = labeling.label(scn, thr, [os.path.join(tmp, "part_run", "**", "*.json"),
+                                              os.path.join(tmp, "part_run2", "**", "*.json")],
+                                   requests=[part_plan["requests"]])
+        assert part_rows[0]["s05"] == "PASS" and part_rows[0]["n_seeds"] == 3, part_rows
+        sched_cfg["initial_seeds"] = 1  # 恢复：首轮单 seed 分诊口径不受影响
+
+        # ---- P2 回归：显式空清单 ≠ 省略 --requests；空跑覆盖旧报告 ----
+        empty_manifest = os.path.join(tmp, "empty_requests.jsonl")
+        open(empty_manifest, "w").close()
+        assert labeling.label(scn, thr, globs, requests=[empty_manifest]) == []  # 不读目录里 near/far/high 的结果
+        assert len(labeling.label(scn, thr, globs)) == 7  # 省略清单 = 按作业名的兼容口径
+        assert geometry.collect_records(scn, os.path.join(tmp, "results"), requests=[empty_manifest]) == []
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            rc = cli.main(["label", "--scenario", scene, "--set", "SELFTEST_TMP=" + tmp,
+                           "--thresholds", thr_path, "--protocol", "s05", "--results", *globs,
+                           "--requests", empty_manifest, "--csv", stale_csv])
+        assert rc == 1 and "空清单" in buf.getvalue() and "没有任何可打标" in buf.getvalue(), buf.getvalue()
+        assert "stale" not in open(stale_csv, encoding="utf-8").read()
+        geom_out = os.path.join(tmp, "geom_out")
+        os.makedirs(geom_out)
+        stale_geom = os.path.join(geom_out, "geometry_summary.csv")
+        with open(stale_geom, "w", encoding="utf-8") as fh:
+            fh.write("stale\n1\n")
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            rc = cli.main(["geometry", "--scenario", scene, "--set", "SELFTEST_TMP=" + tmp,
+                           "--root", os.path.join(tmp, "results"), "--requests", empty_manifest, "--out", geom_out])
+        assert rc == 1 and "空清单" in buf.getvalue() and "旧报告" in buf.getvalue(), buf.getvalue()
+        assert "stale" not in open(stale_geom, encoding="utf-8").read()
+        assert os.path.isfile(os.path.join(geom_out, "geometry_report.md"))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -731,6 +834,64 @@ def _test_geometry_states() -> None:
                     err="boom", geometry_status="INCOMPLETE", geometry_pass=0) for i in (1, 2, 3)]
     srow = _aggregate_rows(scn2, mixed3)[0]
     assert srow["geometry_status"] == "INCOMPLETE" and srow["geometry_pass_frac"] == 0.25, srow
+    # 2 PASS + 1 已排期无结果（missing_result）→ PENDING（补跑未齐），不下结论；1 个 seed 全缺 → INCOMPLETE
+    pend = [dict(rows[0], candidate="c5", base_fingerprint="fpP", job="c5--a", seed=0, structure="p0.cif",
+                 geometry_status="PASS", geometry_pass=1),
+            dict(rows[1], candidate="c5", base_fingerprint="fpP", job="c5--b", seed=1, structure="p1.cif",
+                 geometry_status="PASS", geometry_pass=1),
+            {"candidate": "c5", "base_fingerprint": "fpP", "job": "c5--c", "seed": 2, "structure": None,
+             "role": "candidate", "err": "已排期但无结果文件", "geometry_status": "INCOMPLETE", "geometry_pass": 0,
+             "geometry_fails": "", "geometry_missing": "no_result_file", "missing_result": 1}]
+    srow = _aggregate_rows(scn2, pend)[0]
+    assert srow["geometry_status"] == "PENDING" and srow["geometry_pass"] == 0, srow
+    assert srow["n_missing_results"] == 1 and srow["n_expected_seeds"] == 3 and srow["missing_seeds"] == "2", srow
+    one_missing = [dict(rows[0], candidate="c6", base_fingerprint="fpQ", job="c6--a", seed=0, structure="q0.cif",
+                        geometry_status="PASS", geometry_pass=1),
+                   {"candidate": "c6", "base_fingerprint": "fpQ", "job": "c6--b", "seed": 1, "structure": None,
+                    "role": "candidate", "err": "已排期但无结果文件", "geometry_status": "INCOMPLETE",
+                    "geometry_pass": 0, "geometry_fails": "", "geometry_missing": "no_result_file",
+                    "missing_result": 1}]
+    srow = _aggregate_rows(scn2, one_missing)[0]
+    assert srow["geometry_status"] == "PENDING" and srow["n_missing_results"] == 1, srow
+    all_missing = [{"candidate": "c7", "base_fingerprint": "fpR", "job": "c7--a", "seed": 0, "structure": None,
+                    "role": "candidate", "err": "已排期但无结果文件", "geometry_status": "INCOMPLETE",
+                    "geometry_pass": 0, "geometry_fails": "", "geometry_missing": "no_result_file",
+                    "missing_result": 1}]
+    srow = _aggregate_rows(scn2, all_missing)[0]
+    assert srow["geometry_status"] == "INCOMPLETE" and srow["n_missing_results"] == 1, srow
+    # collect_records：清单里已排期但连 summary 都没有的作业 → 合成记录（不消失）；空清单不退回作业名扫描
+    tmp = tempfile.mkdtemp(prefix="pdd_geom_")
+    try:
+        scn3 = Scenario(path="x", dir="x", data=_synthetic_scenario_dict())
+        out = os.path.join(tmp, "out")
+        # jobA 有 summary 但无结构文件；jobB 已排期、什么都没有
+        d = os.path.join(out, "primary_out", "g0", "jobA", "seed_1000", "predictions")
+        os.makedirs(d)
+        with open(os.path.join(d, "jobA_summary_confidence_sample_0.json"), "w") as fh:
+            json.dump({"iptm": 0.9}, fh)
+        manifest = os.path.join(tmp, "requests.jsonl")
+        with open(manifest, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"job_name": "jobA", "id": "cA", "protocol": "s05", "engine_key": "primary",
+                                 "seed": 1000, "base_fingerprint": "fpA"}) + "\n")
+            fh.write(json.dumps({"job_name": "jobB", "id": "cB", "protocol": "s05", "engine_key": "primary",
+                                 "seed": 1000, "base_fingerprint": "fpB"}) + "\n")
+        recs = geometry.collect_records(scn3, out, requests=[manifest])
+        assert len(recs) == 2, recs
+        by_job = {r["job"]: r for r in recs}
+        assert by_job["jobA"]["missing_result"] is False and by_job["jobA"]["structure"] is None
+        assert by_job["jobB"]["missing_result"] is True and by_job["jobB"]["summary"] is None
+        assert geometry.collect_records(scn3, out) == []  # 不给清单的旧口径：无结构文件的记录跳过
+        empty = os.path.join(tmp, "empty.jsonl")
+        open(empty, "w").close()
+        assert geometry.collect_records(scn3, out, requests=[empty]) == []  # 显式空清单 ≠ 省略 --requests
+        rows_g, srows_g = geometry.evaluate_batch(scn3, recs)
+        assert len(rows_g) == 2 and all("err" in r for r in rows_g), rows_g
+        sA = next(s for s in srows_g if s["candidate"] == "cA")
+        sB = next(s for s in srows_g if s["candidate"] == "cB")
+        assert sA["geometry_status"] == "INCOMPLETE" and sA["n_missing_results"] == 0, sA  # 有 summary 缺结构
+        assert sB["geometry_status"] == "INCOMPLETE" and sB["n_missing_results"] == 1, sB  # 连 summary 都缺
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
     # 同一候选两个输入版本（不同 base_fingerprint）→ 两条汇总，不合并
     two_fp = [dict(rows[0], candidate="c4", base_fingerprint="fp1", job="c4--a", seed=0, structure="a.cif",
                    geometry_status="PASS", geometry_pass=1),
@@ -750,7 +911,7 @@ def _test_geometry_states() -> None:
 def _aggregate_rows(scn: Scenario, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """只跑 evaluate_batch 的聚合段（用已判定的样本行替代结构解析）。"""
     real = geometry.evaluate_structure
-    by_path = {r["structure"]: r for r in rows}
+    by_path = {r["structure"]: r for r in rows if r.get("structure")}
     def fake(scn_, path_, **kw):
         return dict(by_path[path_])
     try:
@@ -758,7 +919,8 @@ def _aggregate_rows(scn: Scenario, rows: List[Dict[str, Any]]) -> List[Dict[str,
         recs = [{"candidate": r["candidate"], "base_fingerprint": r.get("base_fingerprint"),
                  "protocol": r.get("protocol"), "engine_key": r.get("engine_key"),
                  "job": r["job"], "seed": r["seed"], "sample": 0,
-                 "structure": r["structure"], "summary": {}} for r in rows]
+                 "structure": r["structure"], "summary": {},
+                 "missing_result": bool(r.get("missing_result"))} for r in rows]
         _, srows = geometry.evaluate_batch(scn, recs)
     finally:
         geometry.evaluate_structure = real
@@ -879,10 +1041,12 @@ def run(verbose: bool = True) -> int:
         shutil.rmtree(tmp2, ignore_errors=True)
 
     # 6-8) 回归用例
-    for label_, fn in (("[6] 去重 / 缓存复用 / 补种子 / 缓存归属 / 阈值元数据 / 候选×输入版本打标", _test_scheduling),
+    for label_, fn in (("[6] 去重 / 缓存复用 / 补种子 / 缓存归属 / 阈值元数据 / 候选×输入版本打标 / "
+                       "预期 seed 集合（PENDING）/ 重复 seed 同口径 / 空清单", _test_scheduling),
                        ("[6b] 双引擎共用计划：按引擎筛选清单分别登记缓存", _test_dual_engine_cache),
                        ("[7] AF3 MSA 内联与路径 / 落盘校验 / 内容指纹 / 对照按协议取 seeds", _test_af3_msa),
-                       ("[8] 几何三态判定（缺读数/解析失败 → INCOMPLETE；按输入指纹分组）", _test_geometry_states)):
+                       ("[8] 几何四态判定（缺读数/解析失败 → INCOMPLETE；补跑未齐 → PENDING；按输入指纹分组）",
+                        _test_geometry_states)):
         try:
             fn()
             say(f"{label_}: 通过")

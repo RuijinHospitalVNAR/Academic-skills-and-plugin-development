@@ -94,14 +94,16 @@ def geometry_report(scn: Scenario, rows: List[Dict[str, Any]], summary_rows: Lis
          f"聚合 {(scn.get('geometry', 'aggregation') or {}).get('stat', 'median')}，"
          f"通过率下限 {(scn.get('geometry', 'aggregation') or {}).get('min_pass_frac', 0.5)}。", "",
          "pair 分数是**必要条件**；接触数 / 埋藏面积 / 表位一致性 / 漂移 / 穿插是**充分条件**。", "",
-         "状态三态: PASS（全部启用判据有读数且满足）/ FAIL（判据不满足或穿插）/ "
+         "状态四态: PASS（全部启用判据有读数且满足）/ FAIL（判据不满足或穿插）/ "
+         "PENDING（排了多个 seed 但补跑未齐，缺结果文件）/ "
          "INCOMPLETE（无 FAIL 但缺必需读数或样本解析失败，见 missing 列）。"
          "同一候选有多个输入版本时按 base_fingerprint 分别输出，不合并。", ""]
-    keys = ["candidate", "base_fingerprint", "n_seeds", "n", "n_err", "role", "pair_binder_target",
+    keys = ["candidate", "base_fingerprint", "n_seeds", "n_expected_seeds", "n", "n_err", "n_missing_results",
+            "role", "pair_binder_target",
             "n_contacts_binder", "n_contacts_target",
             "buried_sasa", "epitope_jaccard", "pocket_min_dist", "binder_rmsd_vs_ref", "contact_recall",
             "min_interchain", "interpenetration_n", "geometry_pass_frac", "n_incomplete", "n_fail",
-            "geometry_status", "geometry_pass", "fails", "missing"]
+            "geometry_status", "geometry_pass", "fails", "missing", "missing_seeds"]
     L += _table(keys, [[(str(r.get(k))[:12] if k == "base_fingerprint" and r.get(k) else r.get(k)) for k in keys]
                        for r in summary_rows])
     L += ["", "## 样本级明细", ""]

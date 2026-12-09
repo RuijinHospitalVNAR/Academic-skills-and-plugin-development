@@ -5,11 +5,11 @@ import csv
 import json
 import os
 import re
-import statistics
 from collections import defaultdict
 from typing import Any, Dict, List, Optional
 
 from . import engine_inputs as E
+from . import results as R
 from .calibration import GATE_KEYS, check_thresholds, scenario_thresholds  # noqa: F401  (GATE_KEYS 再导出)
 from .identity import fingerprints, job_fingerprint_tag, load_cache
 from .scenario import Scenario
@@ -147,9 +147,12 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
             ids = fingerprints(scn, job, key, protocol, pool[0])
             base = ids["base_fingerprint"]
             observed = by_base.get(base, {})
-            values = [_num(row["iptm"], f"缓存 iptm（{row['job_name']} seed {row['seed']}）")
-                      for seed, readings in observed.items() if seed in pool for row in readings]
-            median = statistics.median(values) if values else None
+            # 与打标共用「同 seed 先取中位，再对 seed 取中位」：重复运行次数不参与统计
+            per_seed = {seed: [_num(row["iptm"], f"缓存 iptm（{row['job_name']} seed {row['seed']}）")
+                               for row in readings]
+                        for seed, readings in observed.items() if seed in pool}
+            median = R.median_of_seed_medians(per_seed)
+            n_readings = sum(len(v) for v in per_seed.values())
             target = int(cfg["initial_seeds"])
             decision = "initial"
             near_value = gate_value(thresholds, cfg["near_gate"]) if thresholds and cfg["near_gate"] else None
@@ -189,7 +192,8 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
                 requests.append(row)
             decisions.append({"id": candidate["id"], "sequence": candidate["sequence"], "engine_key": key,
                               "protocol": protocol, "decision": decision, "base_fingerprint": base,
-                              "n_cached": len(values), "n_reused": sum(len(observed[s]) for s in reused),
+                              "n_cached": n_readings, "n_seeds_cached": len(per_seed),
+                              "n_reused": sum(len(observed[s]) for s in reused),
                               "n_submit": len(missing),
                               "target_seeds": target, "cached_iptm_median": round(median, 6) if median is not None else None,
                               "reused_seeds": json.dumps(reused), "extra_cached_seeds": json.dumps(extra_cache),
@@ -201,7 +205,7 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
                           "n_submit": 0, "target_seeds": 0, "note": "复用 representative 的全部同协议结果"})
     _write_csv(os.path.join(out_dir, "decisions.csv"), decisions,
                ["id", "sequence", "representative", "engine_key", "protocol", "decision",
-                "n_cached", "n_reused", "n_submit", "target_seeds", "cached_iptm_median",
+                "n_cached", "n_seeds_cached", "n_reused", "n_submit", "target_seeds", "cached_iptm_median",
                 "reused_seeds", "extra_cached_seeds", "submitted_seeds", "available_pool_seeds", "base_fingerprint", "note"])
     _write_csv(os.path.join(out_dir, "submissions.csv"), submissions,
                ["id", "engine_key", "protocol", "seed", "job_name", "input", "fingerprint", "base_fingerprint"])

@@ -161,6 +161,18 @@ def pair_value(rec: Dict[str, Any], a: int, b: int) -> Optional[float]:
         return None
 
 
+def median_of_seed_medians(per_seed_readings: Dict[int, List[float]]) -> Optional[float]:
+    """seed 为统计单位的读数聚合：同 seed 多次读数先取中位，再对 seed 取中位。
+
+    调度（晋级/近门判断）与打标**共用**本函数——否则同一输入「一个 seed 重复跑 3 次 0.90、
+    另两个 seed 各 0.20」会在调度端按全部读数取中位得 0.90（误晋级），在打标端按 seed 得 0.20。
+    重复运行次数由调用方另行记录（n_readings / n_cached），不参与统计。
+    """
+    import statistics
+    per = [statistics.median(v) for v in per_seed_readings.values() if v]
+    return statistics.median(per) if per else None
+
+
 def summarize_seeds(vals: List[float]) -> Dict[str, Optional[float]]:
     import statistics
     if not vals:
