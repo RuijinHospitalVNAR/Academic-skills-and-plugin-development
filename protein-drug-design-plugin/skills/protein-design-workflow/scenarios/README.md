@@ -36,7 +36,7 @@ scenarios/<id>/
 ## 接入新场景（五步）
 
 1. **复制模板**：`cp -r _template <新id>`，把 `scenario.yaml` 里的 `id` 改成目录名。
-2. **填必填段**：`scaffold` / `target` / `assemblies` / `engines` / `protocols` /
+2. **填必填段**：`scaffold` / `target` / `assemblies` / `engines` / `protocols`（`samples` 固定为 1） /
    `calibration` / `gates` / `docs`（schema 的 `required` 会逐项报错）。
 3. **校验**：
    ```bash

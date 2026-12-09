@@ -5,7 +5,7 @@
 
 - 新场景接入 = 新增一个 `scenarios/<id>/` 目录，**核心代码不改**。
 - 运行依赖：Python ≥3.10 + `pyyaml`（配置）+ `numpy`（分位数）+ `biopython`（几何，按需导入）。
-  schema 校验器零依赖；`selftest` 只用合成场景，不需要任何外部资产。
+  schema 校验器零依赖；`selftest` 只用合成场景 + 仓库自带的场景配置文件（不读序列/MSA/结构），不需要任何外部资产。
 - 核心自检：`python3 pdd.py selftest`（10 组：schema / 非法配置拒绝 / 无场景 token / 端到端 / 占位符 /
   调度与缓存归属与候选×输入版本打标 / 双引擎登记 / 评估清单（历史复用不漏算）/ AF3 MSA 封装 / 几何判定）。
   GitHub Actions 在 push/PR 时跑同一入口。
@@ -202,8 +202,11 @@ python3 pdd.py schedule --scenario ../scenarios/<id> --protocol s05 \
 
 ## 关键设计约定
 
-1. **统计单位 = seed**；`sample` 是伪重复。结果解析默认只取 `sample 0`（与「seeds × sample 1」
-   协议一致）；几何门用 `--all-samples` 收全部样本。结构文件按**完整样本编号**匹配，缺本样本 CIF 的样本
+1. **统计单位 = seed；协议固定 s×1**。sample 是伪重复（同 seed 的多个 sample 共享 featurization 与模型条件，
+   仅重掷扩散噪声，不独立；ICC 实证见 SKILL.md §7）。schema 把 `protocols.*.samples` 约束为 **maximum=1**，
+   写成 >1 直接校验失败——历史 5×5 那类批次不会再产生。结果解析默认只取 `sample 0`（引擎按
+   `ranking_score` 降序落盘，sample 0 即该 seed 的最优样本）。历史的多样本输出不重跑，按 seed 聚合即等价；
+   `geometry --all-samples` 只用于**同一 seed 内姿态是否一致**的诊断，样本计入通过率分母但不当作独立观测。结构文件按**完整样本编号**匹配，缺本样本 CIF 的样本
    进入 INCOMPLETE，不拿别的样本的结构顶替。
 2. **顶层类型跟随引擎**：`engines.*.top_level`（list/dict）必须与该引擎历史可用输入一致——
    写错会在引擎的预处理阶段才报错，白等很久；`build-controls` 会做落盘校验。

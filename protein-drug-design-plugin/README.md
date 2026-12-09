@@ -2,7 +2,7 @@
 
 [English](README_EN.md) | 简体中文
 
-蛋白质药物设计**全链路**技能插件（v0.9.9，**48 项技能**）：
+蛋白质药物设计**全链路**技能插件（v0.9.10，**48 项技能**）：
 
 - **计算主线**（5 项自研技能，实证固化）：**序列/结构鉴定 → AI 结构预测与批量分析 → 分子动力学验证 → 结合能与机制深化 → 亲和力成熟**
 - **管理与元技能**（5 项）：skill-manager、periodic-review、project-viz、cognitive-profile、research-dream
@@ -105,7 +105,7 @@ FASTA ──[seq-struct-analysis]──> 家族归属+结构锚点
 - **Python 依赖**：Python ≥3.10 + `pyyaml`（场景配置）+ `numpy`（分位数）+ `biopython`（几何门，按需导入）。
   schema 校验器零依赖；`pip install pyyaml numpy biopython` 即可。
 - **自检入口**：`python3 skills/protein-design-workflow/core/pdd.py selftest`——8 组回归用例只用合成场景，
-  **不需要任何外部资产**；GitHub Actions（`.github/workflows/core-selftest.yml`）在 push/PR 时跑同一入口
+  **不需要任何外部资产**（只用合成场景与仓库自带的 `scenario.yaml`，不读序列/MSA/结构）；GitHub Actions（`.github/workflows/core-selftest.yml`）在 push/PR 时跑同一入口
   （Python 3.10/3.12 矩阵），并检查公开仓库不含案例 `sequences/`、干净克隆对真实场景报缺资产、模板按设计在 id 处失败。
 - **真实场景的外部资产**：三个案例（`mc4r-vnar` / `glp1r-vhh` / `tnfr1-vhh`）的靶点/对照 `sequences/`、
   MSA、参照结构与引擎输出**不在公开仓库**（`.gitignore` 排除）。干净克隆 `validate` 会明确报缺哪些资产，
@@ -143,6 +143,7 @@ FASTA ──[seq-struct-analysis]──> 家族归属+结构锚点
 
 ## 版本
 
+- **v0.9.10**（2026-12-09）：**协议固定 s×1 硬约束**——① schema 把 `protocols.*.samples` 约束为 `maximum=1`：sample 是伪重复（同 seed 共享 featurization，仅重掷扩散噪声；ICC 实证见 SKILL.md §7），`samples > 1` 直接校验失败，历史 5×5 那类批次不会再产生；此前 schema 只要求 `minimum: 1`，没有拦住。② 核心读取固定取 sample 0（引擎按 `ranking_score` 降序落盘，sample 0 即该 seed 最优样本，真实 OD 三元 5/5 个 seed 验证一致）；`geometry --all-samples` 明确为「同 seed 内姿态一致性」诊断，不把 sample 当独立观测。③ MC4R 措辞更正：「25 样本」改为「5 seeds × 5 samples，有效 seed n=5」；`25/32` 是接触残基数（32 个实验接触残基复现 25 个），与样本数无关、保持不变；scenario 写明后续所有运行（含 OD 三元）一律 s×1，历史 5×5 批不重跑、按 seed 聚合即等价。④ 自检新增 [2b]：四个场景协议全部 s×1。
 - **v0.9.9**（2026-12-09）：五次复查修复——① **历史缓存复用后打标不再漏算已复用的 seed**：`schedule` 额外输出**完整评估清单** `evaluation.jsonl`（已复用的历史作业 + 新提交作业；复用行带登记时核验过的 `result_path` / `result_sha256`），现有提交清单 `requests.jsonl` 继续供运行端派单与 `cache` 登记。`label` / `geometry` 按评估清单自动把历史复用结果纳入读取（历史目录不在 `--results` / `--root` 范围内也不漏算；内容与登记时不一致则拒绝，文件已不在则按缺结果处理），并与扫描范围重叠的同一文件只收一次。此前补种子轮只拿提交清单打标，会把复用的 seed 漏掉（目标 5 个、复用 1 个、提交 4 个 → 4/4）。② **多样本几何不再读错结构**：Mol-1 / OpenDDE 把多个 sample 的 summary 与 CIF 放在同一目录，旧版在找不到本样本 CIF 时回退到目录里第一个 CIF，把 sample 0 的结构分配给 sample 1；现在按**完整样本编号**匹配，找不到就把结构留空，该样本进入 INCOMPLETE（计入通过率分母），`--all-samples` 分析不再被污染；AF3 的单样本目录（CIF 文件名不带编号）照常读取。有 summary 但缺结构的记录一律保留，不静默跳过。自检扩到 10 组。
 - **v0.9.8**（2026-12-09）：四次复查修复——① **结果归属四重核对**：`label`/`geometry` 按引擎、协议、作业名、**seed** 核对结果——目录里的 seed 必须等于清单中该作业的 seed；放错目录的结果（如把 seed 1001 的输出塞进 seed 1000 的作业目录）不认领，计入 `n_misplaced` 并注明「放错目录，已忽略」，该 seed 仍按缺结果处理，不再凑成 PASS。`geometry --protocol` 只认该协议的清单作业，同 seed 的其他协议记录不再混入。② **PENDING / INCOMPLETE 不给 S1 晋级信号**：两行的 `s1_in_pool` 与 `s1_axis2_highconf` 一律置空，`median_iptm` 保留供查看——下游只筛 s1 列不会提前推进未完成候选。③ **重叠 `--results` 去重**：多个 glob 命中同一结果文件时按规范化路径只计一次（旧版 0.20/0.90 两次读数加重叠路径会变成 0.90/PASS）；来自不同文件的独立重复测量照常保留。
 - **v0.9.7**（2026-12-09）：三次复查修复——① **缺跑结果不再漏判**：`label`/`geometry` 用请求清单核对预期 seed 集合，排了多个 seed 只返回一部分 → **PENDING**（补跑未齐，不下结论；`missing_seeds` 列出缺的 seed）；首轮单 seed 分诊保留。几何侧连 summary 都缺的作业合成记录进入 INCOMPLETE，不再从报告中消失；整批无记录时返回 1 并用空表覆盖旧几何报告。② **调度与打标共用「同 seed 先取中位，再对 seed 取中位」**：一个 seed 重复跑 3 次 0.90、另两个各 0.20 → 0.20（旧版 `schedule` 对 5 次读数取中位得 0.90 误判晋级）；重复次数只记录在 `n_cached`。③ **显式空清单 ≠ 省略 `--requests`**：全部命中缓存会生成空 `requests.jsonl`，旧版空清单退回按作业名扫描目录中的其他作业；现在只报告「无计划作业」。④ 缓存结果路径规范化（登记写绝对路径、加载先 abspath 再比对），同一结果以相对/绝对两种形式登记不再绕过跨缓存来源冲突检查。

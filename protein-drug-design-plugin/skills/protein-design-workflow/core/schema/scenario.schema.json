@@ -573,7 +573,7 @@
         "seeds_mode": {"type": "string", "enum": ["contiguous", "explicit", "any"], "default": "contiguous",
                        "description": "contiguous=seed_root 起连续 seeds 个；explicit=用 seed_list；any=随机 seed 协议，不按 seed 过滤（结果解析接受全部 seed）"},
         "seed_list": {"type": "array", "items": {"type": "integer"}, "description": "seeds_mode=explicit 时必填"},
-        "samples": {"type": "integer", "minimum": 1, "default": 1},
+        "samples": {"type": "integer", "minimum": 1, "maximum": 1, "default": 1, "description": "每个 seed 的扩散样本数。固定为 1：sample 是伪重复（同 seed 多 sample 共享噪声起点，不独立），统计单位 = seed；核心读取固定取 sample 0。多样本历史输出用 geometry --all-samples 仅作姿态一致性诊断。"},
         "assembly": {"type": "string", "description": "assemblies 下的键；缺省 binary"},
         "note": {"type": "string"}
       }

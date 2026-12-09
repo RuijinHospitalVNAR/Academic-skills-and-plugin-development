@@ -76,6 +76,8 @@ engines:
   # fuse: {...}               # 保险丝（写明 trigger）
 
 # ---------- 协议（统计单位 = seed；sample 是伪重复） ----------
+# samples 固定为 1（schema maximum=1，写 >1 校验失败）：同 seed 的多个 sample 不独立，
+# 只会稀释算力而不会增加统计功效。历史多样本批次不重跑，按 seed 聚合即等价。
 protocols:
   seed_root: 1000
   s05: {engine: primary, seeds: 5, samples: 1, assembly: binary}

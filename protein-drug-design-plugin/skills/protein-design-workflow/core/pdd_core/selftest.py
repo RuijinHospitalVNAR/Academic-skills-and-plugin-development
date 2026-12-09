@@ -1179,6 +1179,8 @@ def run(verbose: bool = True) -> int:
         "晋级门缺少目标种子数": lambda d: d.update({"scheduling": {"protocols": {"s05": {"promotion_gate": "s05_review"}}}}),
         "对照 seed 绑定未声明协议": lambda d: d["calibration"]["controls"][0].update({"seed_list_protocols": ["nope"]}),
         "AF3 非法 MSA 封装": lambda d: d["engines"]["primary"].update({"dialect": "alphafold3", "msa_delivery": "sideways"}),
+        # 协议固定 s×1：sample 是伪重复，samples > 1 必须在 schema 层被拒（历史 5×5 批次就是这样漏过去的）
+        "协议 samples 大于 1": lambda d: d["protocols"]["s05"].update({"samples": 5}),
     }
     import yaml
     bad_root = tempfile.mkdtemp(prefix="pdd_bad_")
@@ -1199,7 +1201,13 @@ def run(verbose: bool = True) -> int:
         else:
             fails.append(f"非法配置未被拒绝: {name}")
     shutil.rmtree(bad_root, ignore_errors=True)
-    say(f"[2] 非法配置拒绝: {rejected}/{len(bad_cases)} 被正确拒绝")
+    say(f"[2] 非法配置拒绝: {rejected}/{len(bad_cases)} 被正确拒绝（含协议 samples>1：固定 s×1）")
+    # 三个真实案例的协议必须全部是 s×1
+    for sid in ("mc4r-vnar", "glp1r-vhh", "tnfr1-vhh", "_template"):
+        ytxt = open(os.path.join(os.path.dirname(CORE_DIR), "..", "scenarios", sid, "scenario.yaml"), encoding="utf-8").read()
+        bad_samples = re.findall(r"samples:\s*([2-9]\d*)", ytxt)
+        assert not bad_samples, f"{sid} 存在 samples≠1 的协议: {bad_samples}"
+    say("[2b] 场景协议全部 s×1（mc4r-vnar / glp1r-vhh / tnfr1-vhh / _template）: 通过")
 
     # 3) 核心无场景 token
     tok_errs = check_no_scenario_tokens()

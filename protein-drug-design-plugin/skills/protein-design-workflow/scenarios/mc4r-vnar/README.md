@@ -10,7 +10,7 @@ S0 生成（boltzgen / AnewOmni / RFD4 beam search）
   → S0.0 靶点校准（Mol-1：3 对照 + 候选库背景 → 阈值表）
   → S0.5 Mol-1 5s×1 triage（弃置 / 复核 / PASS）
   → S0.8 RFD4 partial diffusion 精修（B2 定稿：S0.5 之后、S1 之前；试点不做）
-  → S1 Mol-1 + OD 各 100s×1 双轴
+  → S1 Mol-1 + OD 各 100s×1 双轴（全部协议 s×1：sample 是伪重复，统计单位 = seed）
   → S2 sanity → S3 三元（binder + 受体 + Gα/Gβ/Gγ）→ S4 能量与交接
 ```
 
@@ -63,7 +63,8 @@ python3 $CORE/pdd.py pool --scenario $S --gen-dir <生成 out_dir> --out <池目
 # 5) 几何硬门（二元或三元；对照验证用 --role control；四态 PASS/FAIL/PENDING/INCOMPLETE）
 python3 $CORE/pdd.py geometry --scenario $S --root <引擎输出根> \
        --engine orthogonal --assembly ternary --role control --all-samples --out <几何目录>
-# --all-samples：结构按完整样本编号匹配，只有 sample 0 有 CIF 时其余样本进入 INCOMPLETE，不拿 sample 0 的结构顶替
+# --all-samples 仅用于「同一 seed 内姿态是否一致」的诊断（历史的 5 seeds × 5 samples 批次）；不是把 sample 当独立样本。
+# 结构按完整样本编号匹配：缺本样本 CIF 的样本进入 INCOMPLETE，不拿 sample 0 的结构顶替
 # 已启用判据缺读数（如参照结构未给、SASA 不可用、pair 读数缺失）→ INCOMPLETE 并在 missing 列说明
 # 给了 --requests 时：已排期但连 summary 都缺的作业合成记录进入 INCOMPLETE，不会从报告里消失；
 # 排了多个 seed 但补跑没齐 → PENDING；整批无记录 → rc=1 并用空表覆盖旧报告
@@ -117,7 +118,7 @@ refinement: {enabled: true, position: after_s05, partial_t: [0.1, 0.2], children
 | 环节 | 状态 | 依据 / 缺口 |
 |---|---|---|
 | 二元（binder + 受体）校准 | **已完成** | S0.0：3 对照 + 背景 n=672 → 阈值表已写回 `gates.s05/s1`（source=s00）；分离度 +0.429 通过 |
-| 三元（+ Gs）几何诊断 | **已做，判不过** | OD 真 pN162 25 样本：受体叠合 RMSD 1.32 Å（受体可信），binder CA RMSD 中位 9.56 Å、链间最小重原子距中位 1.50 Å → 取向错误 + 碰撞；接触复现 25/32（recall 0.78）**通过**，不是判据 |
+| 三元（+ Gs）几何诊断 | **已做，判不过** | OD 真 pN162，5 seeds × 5 samples（有效 seed n=5）：受体叠合 RMSD 1.32 Å（受体可信），binder CA RMSD 中位 9.56 Å、链间最小重原子距中位 1.50 Å → 取向错误 + 碰撞；接触复现 25/32（recall 0.78）**通过**，不是判据 |
 | S3 pair 门 | **待校准** | Mol-1 标度的三元对照面板未重建，`gates.s3.pair_gate` 为空；历史 AF3 标度只作参考 |
 | 功能读数验证 | **待实验** | 计算只给组装难易度排序，不是激动检测器；激动/拮抗结论须由 Gs 偶联实验读数支持 |
 
@@ -128,7 +129,7 @@ refinement: {enabled: true, position: after_s05, partial_t: [0.1, 0.2], children
 | 对照 | 阳性 pN162 0.8967；阴性 CD3E 0.2085、ALCAM 0.1337；分离度 +0.429 通过 | Mol-1 5 seeds |
 | 轴二门 | 背景项 0.725；阳性项 0.797 **不可用**（阳性是 VHH 且结合模式不同 → 不同型） | §7.6 同型铁律 |
 | 引擎跨运行不可复现 | 同一序列+受体+MSA+seed 在不同 job 读数不同（例：seed 87231 → 0.3733 / 0.3940 / 0.3689）；运行间 SD 中位 0.0121 | 6e 与 step30_arms 对拍 |
-| OD 三元真 pN162（25 样本） | 受体叠合 RMSD 1.32 Å；**binder CA RMSD 中位 9.56 Å（6.8–10.9）**；接触复现 25/32（recall 0.78）；链间最小重原子距中位 1.50 Å（0.71–2.03） | 核心 `geometry` |
+| OD 三元真 pN162（5 seeds × 5 samples，有效 seed n=5） | 受体叠合 RMSD 1.32 Å；**binder CA RMSD 中位 9.56 Å（6.8–10.9）**；接触复现 25/32（recall 0.78，指 32 个实验接触残基中复现 25 个，与样本数无关）；链间最小重原子距中位 1.50 Å（0.71–2.03） | 核心 `geometry` |
 
 ### ⚠️ 一处历史口径更正
 
@@ -142,7 +143,7 @@ refinement: {enabled: true, position: after_s05, partial_t: [0.1, 0.2], children
 
 - 阳性对照与设计**不同骨架且不同结合模式** → 轴二门主用背景项。
 - 几何门的 `min_contacts` / `min_buried_sasa` / 表位一致性**尚未标定**；`interpenetration` 因 OD 三元
-  25/25 样本存在严重碰撞而暂置 null（只报告）。
+  5 seeds × 5 samples 全部 25 个样本均存在严重碰撞而暂置 null（只报告；sample 为伪重复，有效 seed n=5）。
 - S3 pair 门未产出（Mol-1 标度的三元对照面板未重建）。
 - 背景来自 beam_v3 候选；定稿流程（方案 A）的候选池分布接近但不相同，首批运行后应复核。
 - S0.5 首轮使用 1 seed，近门或晋级候选补至 5 seeds，以降低大规模初筛的初始算力。

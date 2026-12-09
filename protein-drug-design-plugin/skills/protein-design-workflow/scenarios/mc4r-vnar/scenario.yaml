@@ -125,6 +125,11 @@ protocols:
        note: Mol-1 + OD 各 100s×1}
   s3: {engine: primary, seeds: 50, samples: 1, assembly: ternary,
        note: 主读；Mol-1 三元主读能力待首批候选 + 实验回验}
+  # samples 固定为 1（schema maximum=1）：sample 是伪重复（同 seed 共享 featurization，仅重掷扩散噪声；
+  # ICC 实证见 ../SKILL.md §7 seeds×samples 配置依据），统计单位 = seed，核心读取固定取 sample 0。
+  # 历史 OD 真阳性对照是 ICC 实证前跑的 5 seeds × 5 samples——不重跑，按 seed 聚合即等价；
+  # 它的 25 个样本只用于逐样本姿态诊断（geometry --all-samples），不当作 25 个独立观测。
+  # 后续所有运行（含 OD 三元）一律 s×1；sample_0 即该 seed 的 ranking_score 最优样本。
   extra:
     s3_orthogonal: {engine: orthogonal, seeds: 20, samples: 1, assembly: ternary,
                     note: 初期与主读并行双读；必须配几何核验（门控过 ≠ 姿态对）}
@@ -243,7 +248,8 @@ geometry:
       因此 applies_to=[control]；设计候选的姿态判据用口袋距离，不与异骨架参照比 RMSD。
   aggregation: {stat: median, min_pass_frac: 0.5}
   notes: >
-    判据依据（2026-12-07 用通用核心在真实 OD 三元输出上实测，25 样本）：
+    判据依据（2026-12-07 用通用核心在真实 OD 三元输出上实测：**5 seeds × 5 samples，有效 seed n=5**；
+    sample 是伪重复，25 只作逐样本诊断，不当作 25 个独立观测。后续 OD 运行一律按 s×1，见 protocols）：
     ① max_pocket_min_dist 15 Å = binder 漂离口袋（0094/0000 型伪影）；
     ② max_binder_rmsd_vs_ref 4 Å：实验–实验对照（7PIU↔8QJ2 受体 CA RMSD 1.09 Å、94% < 2 Å）；
        OD 预测真 pN162 实测**中位 9.56 Å（6.8–10.9）→ 判不过**；受体自身叠合 RMSD 仅 1.32 Å（受体可信）；
@@ -253,7 +259,7 @@ geometry:
        ⚠️ 更正：此前记录的「实验 22 接触只复现 5–6」在当前口径下无法复现（任何截断下复现数都 ≥8），
        引用前必须重算；「门控过 ≠ 姿态对」的正确依据是 **binder 取向 RMSD 9.5 Å + 链间严重碰撞**，
        不是接触复现率；
-    ④ interpenetration_cutoff **暂置 null（只报告不判门）**：实测 OD 三元 25/25 样本的链间最小重原子距
+    ④ interpenetration_cutoff **暂置 null（只报告不判门）**：实测 OD 三元 5 seeds × 5 samples 共 25 个样本（有效 seed n=5）的链间最小重原子距
        中位 1.50 Å（范围 0.71–2.03；binder–受体 1.89、受体–Gα 1.98、受体–Gβ 1.99），
        真阳性对照也如此 → 该判据在当前三元协议下无区分力，须先解决三元预测的碰撞/取向问题再启用；
     ⑤ min_contacts / min_buried_sasa / 表位一致性**待标定**（无实验真值锚定设计骨架的接触数；
@@ -329,7 +335,7 @@ docs:
        source: handoff-RFD4-Proteina.md 6c/6e, date: '2026-12-06'}
     - {claim: 设计在步 30 定型，步 45/60 分叉产副本；方案 A 候选池每 rep ≈3 谱系,
        source: handoff-RFD4-Proteina.md 12-07 多样性量测, date: '2026-12-07'}
-    - {claim: OD 三元门控可靠但门控过 ≠ 姿态对：真 pN162 受体叠合后 binder CA RMSD 中位 9.56 Å（受体自身 1.32 Å）、接触复现 25/32（recall 0.78）、链间最小重原子距中位 1.50 Å（25/25 样本）,
+    - {claim: OD 三元门控可靠但门控过 ≠ 姿态对：真 pN162 受体叠合后 binder CA RMSD 中位 9.56 Å（受体自身 1.32 Å）、接触复现 25/32（recall 0.78）、链间最小重原子距中位 1.50 Å（5 seeds × 5 samples 全部 25 个样本均碰撞；sample 为伪重复，有效 seed n=5）,
        source: 通用核心 geometry 在 opendde_true_output 上的实测, date: '2026-12-07'}
     - {claim: S0.0 阈值表（弃置 0.501 / 复核 0.682 / 池下限 0.441 / 轴二 0.725；分离度 +0.429 通过）,
        source: 通用核心 calibrate（pool_seeds 口径）复算, date: '2026-12-07'}
