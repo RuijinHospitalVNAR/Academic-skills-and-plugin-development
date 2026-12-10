@@ -112,9 +112,12 @@ python3 pdd.py schedule --scenario ../scenarios/<id> --protocol s05 \
 `--need_atom_confidence true`）——本引擎的协议 seed 数达到阈值时：① `schedule` 在 `requests.jsonl` 每行标注
 `pae_required: true` + `pae_run_flag`，并在摘要里提示运行端；`build-controls` 对 ≥阈值的对照同样标注；②
 `cache --requests` 登记前核验每份结果都有**可用的** full_data PAE（`results.full_data_path` 定位不猜；内容核验
-`pae` / `token_pair_pae` 为非空、行列一致的数值方阵——`{}`、损坏 JSON、非方阵在登记时即拒绝，不再到打标才发现），
-缺 PAE **拒绝登记**并提示带开关重跑（已有结果无法事后补算）；`--inputs-glob` 模式（历史结果）只计数告警、不拒绝。
-核心不启动引擎，开关本身由运行端执行；筛选端的双保险是 label 的「缺 PAE 不静默放行」（见上文 ipSAE 一节）。
+`pae` / `token_pair_pae` 为非空、行列一致且**每个元素都是有限数值**的方阵——`{}`、损坏 JSON、非方阵、内部字符串 /
+NaN 在登记时即拒绝，不再到打标才发现），缺 PAE **拒绝登记**并提示带开关重跑（已有结果无法事后补算）；
+`--inputs-glob` 模式（历史结果）只计数告警、不拒绝。核心不启动引擎，开关本身由运行端执行；筛选端的双保险是
+label 的「缺 PAE 不静默放行」（见上文 ipSAE 一节）。**schedule 的提示**：复用 seed 全部来自旧格式缓存（登记时
+无 PAE）且该引擎 × 体系启用了 ipSAE 门时，plan 摘要输出 `ipsae_rerun_hint`（decisions.csv 的 `ipsae_rerun_seeds`
+列给出逐候选清单）——有原始 PAE 的重新 cache 登记，确实缺 PAE 的 seed 须带开关补跑。
 
 **门值来源**：不给 `--thresholds` 时直接读场景 `gates.s05/s1` 里 `source=s00|manual` 的正式门；显式
 `--thresholds` 优先。两者都没有而场景又配了近门/晋级规则 → 报错，不静默不补。
@@ -249,7 +252,11 @@ ipTM 是叠合后的界面位置置信度；ipSAE（Dunbrack Lab）直接用 PAE
   summary 的核验沿用原规则（sha 不符拒绝、缺失按缺结果）。**旧格式缓存**（v0.9.15 及更早，只登记 summary 哈希、
   没有原料字段）的复用作业**不参与 ipSAE**：磁盘上未经登记核验的 PAE 不可信——`label` 按缺原料记
   `no_registered_assets`（该轴 INCOMPLETE，ipTM 照常复用），`geometry` 同步剥离 full_data；重新 `cache` 登记
-  （原料进清单）后恢复参与。登记与解析都可能以相对路径形式出现，路径比较前统一规范化——同一文件不再因
+  （原料进清单）后恢复参与。**同名同 seed 的多批复跑登记全部保留**（v0.9.18）：清单同四元组的多行不再互相覆盖，
+  每批都是独立重复测量、按「同 seed 先取中位」合并——只保留一行会让取舍取决于清单传入顺序，标签可以因此翻转
+  （DROP ↔ PASS）。**复用文件按登记行认领**（v0.9.18）：路径索引（协议 × 作业 × seed × result_path）直接认领；
+  作业名 / seed 回退命中的复用行须核对本行的登记路径，合并多协议清单时各协议的读数各归各组——同名同 seed 的
+  其他协议批次不稀释本协议的中位数。登记与解析都可能以相对路径形式出现，路径比较前统一规范化——同一文件不再因
   写法不同被误报「与登记不一致」。
 - **缺 PAE 不静默放行**：第二轴启用后，一份可计算的 ipSAE 读数都没有（引擎没输出 full_data）→ `INCOMPLETE`；
   部分 seed 缺读数 → 用其余 seed 判定，`ipsae_missing_seeds` 与 `reason` 注明（可判 seed <3 同样标 `LOW_SEEDS`）。

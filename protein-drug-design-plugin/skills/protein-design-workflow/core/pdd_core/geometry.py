@@ -467,14 +467,24 @@ def collect_records(scn: Scenario, root: str, *, engine_key: str = "primary",
     engine = scn.engine(engine_key)
     use_manifest = bool(requests)
     job_map = {}
-    registered: set = set()
     if use_manifest:
-        from .labeling import (load_request_map, lookup_meta, registered_reused_paths, reused_result_inputs,
+        from .labeling import (load_request_map, lookup_meta, reused_result_inputs,
                                reused_assets, check_reused_assets)
         job_map = load_request_map(requests)
         extra_inputs = reused_result_inputs(requests, engine_key=engine_key)
-        registered = registered_reused_paths(requests, engine_key=engine_key)
         asset_map = reused_assets(requests, engine_key=engine_key)
+        # 复用文件按「已登记路径」建索引（v0.9.18）：同名同 seed 的复用作业可能有多批复跑登记，
+        # 也可能同作业名出现在其他协议的清单里——按登记行认领，不走协议无关的作业名回退
+        reuse_by_path: dict = {}
+        for meta in job_map.values():
+            for row in meta["rows"]:
+                if not row["reused"] or not row.get("result_path"):
+                    continue
+                p = os.path.abspath(os.path.expanduser(row["result_path"]))
+                prev = reuse_by_path.get(p)
+                if prev is not None and prev.get("fingerprint") != row.get("fingerprint"):
+                    raise ValueError(f"同一结果文件 {p} 被两个不同输入指纹的清单行登记，归属不明，拒绝评估")
+                reuse_by_path[p] = meta
     else:
         extra_inputs = []
     recs: List[Dict[str, Any]] = []
@@ -490,16 +500,27 @@ def collect_records(scn: Scenario, root: str, *, engine_key: str = "primary",
                 continue
             seen_paths.add(sp)
             if use_manifest:
-                meta = lookup_meta(job_map, engine_key=engine_key, protocol=protocol,
-                                   job=rec["job"], seed=int(rec["seed"]))
+                rp_meta = reuse_by_path.get(sp)
+                claimed_via_path = rp_meta is not None and (protocol is None or rp_meta["protocol"] == protocol)
+                if claimed_via_path:
+                    meta = rp_meta  # 复用文件按登记行认领（协议 × 作业 × seed × 已登记路径）
+                else:
+                    meta = lookup_meta(job_map, engine_key=engine_key, protocol=protocol,
+                                       job=rec["job"], seed=int(rec["seed"]))
                 if meta is None:
                     continue  # 不在清单内（含放错目录的结果）→ 不认领
-                if meta["reused"] and sp not in registered:
-                    continue  # 历史复用只认清单登记过的文件；未登记文件不顶替，该 seed 留待合成缺结果记录
                 if meta["reused"]:
+                    if not claimed_via_path:
+                        # 经作业名 / seed 回退命中：核对本行的登记路径——命中别的批次时文件不认领、
+                        # 不顶替，该 seed 留待合成缺结果记录
+                        rp = os.path.abspath(os.path.expanduser(meta["result_path"])) \
+                            if meta.get("result_path") else None
+                        if rp != sp:
+                            continue
                     check_reused_assets(rec, asset_map)
-                    if not meta.get("pae_path"):
-                        # 旧格式缓存只登记了 summary：未经核验的 PAE 不参与 min_ipsae / report（ipTM 复用不受影响）
+                    if sp not in asset_map:
+                        # 该文件登记时没有 ipSAE 原料（旧格式缓存 / 只带 summary 的复跑批次）：
+                        # 未经核验的 PAE 不参与 min_ipsae / report（ipTM 复用不受影响）
                         fd = None
                     else:
                         fd = rec.get("full_data")

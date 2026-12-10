@@ -126,6 +126,9 @@ def cmd_schedule(a) -> int:
             print(f"⚠️ PAE 政策：{info['pae_required_jobs']} 个作业已标注 pae_required=true"
                   f"（协议 seed 数 ≥ 引擎声明阈值）：运行必须带 {info.get('pae_run_flag')}；"
                   "缺 PAE 的结果在 cache --requests 登记时会被拒绝")
+        if info.get("ipsae_rerun_hint"):
+            print(f"⚠️ {info['ipsae_rerun_hint']}（明细见 decisions.csv 的 ipsae_rerun_seeds 列；"
+                  "这些 seed 已在 evaluation.jsonl 里复用，label 会按缺原料 INCOMPLETE 而非静默放行）")
         return 0
     except (ValueError, OSError) as e:
         raise SystemExit(str(e))

@@ -216,13 +216,16 @@ sample 1（`--all-samples` 分析不受「只有 sample 0 有 CIF」污染）。
 `pae_required_min_seeds`（Mol-1 场景统一为 5——**多 seed 协议（≥5 seeds）的运行都要带 PAE 计算**）与
 `pae_run_flag`（`--need_atom_confidence true`）：`schedule` 在请求清单逐行标注 `pae_required`、`build-controls`
 对 ≥阈值的对照标注，运行端按标注加开关；`cache --requests` 登记时核验 full_data，缺 PAE **拒绝登记**（历史结果走
-`--inputs-glob` 只计数告警；登记同时核验 PAE **内容**（`pae`/`token_pair_pae` 为非空方阵——`{}`/损坏 JSON/非方阵
-登记时即拒绝））。**ipSAE 线只属于场景 gates**，按「引擎 × 体系 × 口径」绑定（阈值表携带 ipSAE 线会被
+`--inputs-glob` 只计数告警；登记同时核验 PAE **内容**（`pae`/`token_pair_pae` 为每个元素都有限的非空方阵——
+`{}`/损坏 JSON/非方阵/内部字符串与 NaN 登记时即拒）；复用 seed 全部来自旧格式缓存时 schedule 输出
+`ipsae_rerun_hint`（哪些 seed 须重新登记 / 补跑）。**ipSAE 线只属于场景 gates**，按「引擎 × 体系 × 口径」绑定（阈值表携带 ipSAE 线会被
 `check_thresholds` 拒绝——裸线曾跨体系泄漏）；口径支持 max / asym / **min**（双向取小），`label` 并排输出
 median_ipsae_max / asym / min 与 ipsae_variant 列——门线只用其标定口径，**min 与 min−max 差值先作两方向分歧候选
 的人工复核列，待命中率数据再评估立门**。**历史复用连同原料核验**：ipSAE 门启用的引擎 × 体系，登记时记录 PAE 与
 结构的路径 + sha256，复用时逐文件核验（内容被改、改名 / 删除、解析与登记不一致 → 拒绝打标，防止 PASS ↔ DROP 被
-静默操纵；路径比较前统一规范化，相对 `--results` 不误报）。**旧格式缓存**（只登记 summary 哈希、无原料字段）的
+静默操纵；路径比较前统一规范化，相对 `--results` 不误报）。**同名同 seed 的多批复跑登记全部保留**（同 seed 取中位
+合并，标签不随清单传入顺序翻转）；**复用文件按登记行认领**（协议 × 作业 × seed × result_path），合并多协议清单时
+各协议读数各归各组、不互串。**旧格式缓存**（只登记 summary 哈希、无原料字段）的
 复用作业不参与 ipSAE——未经核验的磁盘 PAE 不可信，label 记 `no_registered_assets`（ipTM 照常复用）、geometry
 剥离 full_data，重新 cache 登记后恢复。其余硬约束：**跨引擎绝对值不可比，门线按引擎 × 体系各自标定**；补种子仍只看
 ipTM 轴。没定门线时可先开只报告模式（`geometry.ipsae.report`）看分布再定线——跑与定线解耦；结构级硬门用

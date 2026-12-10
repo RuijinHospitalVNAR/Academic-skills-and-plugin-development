@@ -194,10 +194,10 @@ def finite(value: Any, what: str) -> float:
 
 
 def _pae_matrix_ok(path: str) -> bool:
-    """full_data PAE 有效性：JSON 可解析，且 pae / token_pair_pae 是非空、行列一致的数值方阵。
+    """full_data PAE 有效性：JSON 可解析，且 pae / token_pair_pae 是非空、行列一致的**全元素有限数值**方阵。
 
-    登记时只查「文件存在」会把 `{}` / 截断 JSON 当成「带 PAE」放行（v0.9.17 修复），到打标才发现算不了。
-    方阵检查只看形状 + 每行首元素数值（O(n)），完整数值校验交给打标阶段的 ipsae 计算。
+    登记时只查「文件存在」会把 `{}` / 截断 JSON 当成「带 PAE」放行（v0.9.17 修复），到打标才发现算不了；
+    只查每行首元素则会漏掉矩阵内部的字符串 / NaN（v0.9.18 修复）——登记时逐元素核验。
     """
     try:
         with open(path, encoding="utf-8") as fh:
@@ -215,8 +215,11 @@ def _pae_matrix_ok(path: str) -> bool:
     for row in mat:
         if not isinstance(row, list) or len(row) != n:
             return False
-        if not row or isinstance(row[0], bool) or not isinstance(row[0], (int, float)):
-            return False
+        for v in row:
+            if isinstance(v, bool) or not isinstance(v, (int, float)):
+                return False
+            if v != v or v in (float("inf"), float("-inf")):
+                return False
     return True
 
 

@@ -67,6 +67,9 @@ def load_request_map(request_paths: List[str]) -> Dict[ManifestKey, Dict[str, An
       （如一份 modelSeeds 含 100 个 seed 的对照输入），其 fingerprint 逐 seed 不同。
     指纹冲突只在**同一四元组**对应不同 fingerprint 时才算——不能因为作业名下有多个 seed 就拒绝整份清单。
     seed 缺失的清单行以 None 占位（旧清单兼容）。
+    **同一四元组的多行不覆盖**（v0.9.18）：同名同 seed 的历史复跑可能登记了多批结果（不同目录的 cache），
+    每行完整保留在 `rows` 里（主字段取第一行）——只保留一行会让两批复跑的取舍取决于清单传入顺序，
+    标签可以因此翻转（DROP ↔ PASS）。
     """
     out: Dict[ManifestKey, Dict[str, Any]] = {}
     for req in _iter_requests(request_paths):
@@ -75,17 +78,21 @@ def load_request_map(request_paths: List[str]) -> Dict[ManifestKey, Dict[str, An
             raise ValueError(f"请求清单缺少 job_name: {req.get('id')!r}")
         seed = _req_seed(req)
         mk = (req.get("engine_key"), req.get("protocol"), name, seed)
+        row = {"id": req["id"], "protocol": req["protocol"], "engine_key": req["engine_key"],
+               "assembly": req.get("assembly"), "fingerprint": req.get("fingerprint"),
+               "base_fingerprint": req.get("base_fingerprint"), "seed": seed,
+               "reused": bool(req.get("reused")),
+               "result_path": req.get("result_path"), "result_sha256": req.get("result_sha256"),
+               "pae_path": req.get("pae_path"), "pae_sha256": req.get("pae_sha256"),
+               "structure_path": req.get("structure_path"), "structure_sha256": req.get("structure_sha256")}
         prev = out.get(mk)
-        if prev and prev.get("fingerprint") != req.get("fingerprint"):
+        if prev is None:
+            out[mk] = {**row, "rows": [row]}
+            continue
+        if prev.get("fingerprint") != row.get("fingerprint"):
             raise ValueError(f"请求清单中作业 {name!r}（seed {seed}）对应多个输入指纹，拒绝归并："
-                             f"{str(prev.get('fingerprint'))[:12]}… 与 {str(req.get('fingerprint'))[:12]}…")
-        out[mk] = {"id": req["id"], "protocol": req["protocol"], "engine_key": req["engine_key"],
-                   "assembly": req.get("assembly"), "fingerprint": req.get("fingerprint"),
-                   "base_fingerprint": req.get("base_fingerprint"), "seed": seed,
-                   "reused": bool(req.get("reused")),
-                   "result_path": req.get("result_path"), "result_sha256": req.get("result_sha256"),
-                   "pae_path": req.get("pae_path"), "pae_sha256": req.get("pae_sha256"),
-                   "structure_path": req.get("structure_path"), "structure_sha256": req.get("structure_sha256")}
+                             f"{str(prev.get('fingerprint'))[:12]}… 与 {str(row.get('fingerprint'))[:12]}…")
+        prev["rows"].append(row)
     return out
 
 
@@ -114,19 +121,22 @@ def reused_results(request_paths: List[str], *, engine_key: Optional[str] = None
     schedule 的 evaluation.jsonl 把已复用的历史作业也列进来，并带上登记缓存时核验过的 result_path /
     result_sha256。label / geometry **只从这些已登记的路径读取**历史复用结果。
     engine_key 给定时只取该引擎的复用作业（评估清单可能同时含双引擎作业）。
+    同一 (作业, seed) 的**多批复跑登记全部保留**（v0.9.18，按路径去重）——每批都是一次独立重复测量，
+    由「同 seed 先取中位」口径合并，取舍不得取决于清单传入顺序。
     """
     out: List[Tuple[str, Optional[str]]] = []
     seen: Set[str] = set()
     for meta in iter_manifest(request_paths):
-        if not meta["reused"] or not meta.get("result_path"):
-            continue
         if engine_key is not None and meta["engine_key"] != engine_key:
             continue
-        p = os.path.abspath(os.path.expanduser(meta["result_path"]))
-        if p in seen:
-            continue
-        seen.add(p)
-        out.append((p, meta.get("result_sha256")))
+        for row in meta["rows"]:
+            if not row["reused"] or not row.get("result_path"):
+                continue
+            p = os.path.abspath(os.path.expanduser(row["result_path"]))
+            if p in seen:
+                continue
+            seen.add(p)
+            out.append((p, row.get("result_sha256")))
     return out
 
 
@@ -167,26 +177,28 @@ def reused_assets(request_paths: Optional[List[str]], *,
     """
     out: Dict[str, Dict[str, str]] = {}
     for meta in iter_manifest(request_paths or []):
-        if not meta["reused"] or not meta.get("pae_path") or not meta.get("structure_path"):
-            continue
         if engine_key is not None and meta["engine_key"] != engine_key:
             continue
-        sp = os.path.abspath(os.path.expanduser(meta["result_path"]))
-        if not os.path.isfile(sp):
-            continue  # summary 缺失由 reused_result_inputs / 缺结果逻辑处理
-        assets: Dict[str, str] = {}
-        for path, sha, what in ((meta["pae_path"], meta.get("pae_sha256"), "PAE"),
-                                (meta["structure_path"], meta.get("structure_sha256"), "结构")):
-            path = os.path.abspath(os.path.expanduser(path))
-            if not os.path.isfile(path):
-                # 登记时原料存在、复用时消失 = 被移走 / 删除（删掉 PAE 即可把 DROP 洗成 ipTM-only 的 PASS）→ 拒绝
-                raise ValueError(f"历史复用作业登记的 {what} 文件缺失：{path}；该结果登记时带 ipSAE 原料，"
-                                 "复用时必须原样存在（恢复文件或重新 cache 登记后再打标）")
-            if sha and file_sha256(path) != sha:
-                raise ValueError(f"历史复用的 ipSAE 原料内容已改变（{what}）：{path}；登记后被改动会让 "
-                                 "PASS ↔ DROP 被静默操纵，拒绝打标——请重新 cache 登记或恢复文件")
-            assets[what] = path
-        out[sp] = {"pae": assets["PAE"], "structure": assets["结构"]}
+        for row in meta["rows"]:
+            if not row["reused"] or not row.get("result_path") \
+                    or not row.get("pae_path") or not row.get("structure_path"):
+                continue
+            sp = os.path.abspath(os.path.expanduser(row["result_path"]))
+            if not os.path.isfile(sp):
+                continue  # summary 缺失由 reused_result_inputs / 缺结果逻辑处理
+            assets: Dict[str, str] = {}
+            for path, sha, what in ((row["pae_path"], row.get("pae_sha256"), "PAE"),
+                                    (row["structure_path"], row.get("structure_sha256"), "结构")):
+                path = os.path.abspath(os.path.expanduser(path))
+                if not os.path.isfile(path):
+                    # 登记时原料存在、复用时消失 = 被移走 / 删除（删掉 PAE 即可把 DROP 洗成 ipTM-only 的 PASS）→ 拒绝
+                    raise ValueError(f"历史复用作业登记的 {what} 文件缺失：{path}；该结果登记时带 ipSAE 原料，"
+                                     "复用时必须原样存在（恢复文件或重新 cache 登记后再打标）")
+                if sha and file_sha256(path) != sha:
+                    raise ValueError(f"历史复用的 ipSAE 原料内容已改变（{what}）：{path}；登记后被改动会让 "
+                                     "PASS ↔ DROP 被静默操纵，拒绝打标——请重新 cache 登记或恢复文件")
+                assets[what] = path
+            out[sp] = {"pae": assets["PAE"], "structure": assets["结构"]}
     return out
 
 
@@ -362,10 +374,21 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
     # 显式传入清单文件（哪怕为空）= 清单模式；省略 = 按作业名的兼容口径
     use_manifest = bool(requests)
     job_map = load_request_map(requests) if use_manifest else {}
-    # 历史复用作业只接受清单里已登记（并核验过内容）的文件：扫描范围里的同名同 seed 未登记文件不认领、不顶替
-    registered = registered_reused_paths(requests, engine_key=engine_key) if use_manifest else set()
     # 历史复用结果登记过的 ipSAE 原料（PAE / 结构）：核验内容与解析一致性，防止 PASS ↔ DROP 被静默操纵
     asset_map = reused_assets(requests, engine_key=engine_key) if use_manifest else {}
+    # 复用文件按「已登记路径」建索引（v0.9.18 P1-b）：同名同 seed 的复用作业可能有多批复跑登记，
+    # 也可能同作业名出现在其他协议的清单里——协议无关的作业名匹配会把别批 / 别协议的文件错认领给本行
+    reuse_by_path: Dict[str, Dict[str, Any]] = {}
+    if use_manifest:
+        for meta in job_map.values():
+            for row in meta["rows"]:
+                if not row["reused"] or not row.get("result_path"):
+                    continue
+                p = os.path.abspath(os.path.expanduser(row["result_path"]))
+                prev = reuse_by_path.get(p)
+                if prev is not None and prev.get("fingerprint") != row.get("fingerprint"):
+                    raise ValueError(f"同一结果文件 {p} 被两个不同输入指纹的清单行登记，归属不明，拒绝打标")
+                reuse_by_path[p] = meta
 
     # key = (candidate, engine_key, protocol, assembly, base_fingerprint) → {seed: [readings]}
     groups: Dict[Tuple[str, str, str, str, Optional[str]], Dict[int, List[float]]] = {}
@@ -404,9 +427,15 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
             seen_paths.add(sp)
             job = rec["job"]
             if use_manifest:
-                # 结果归属按引擎 / 协议 / 作业名 / seed 四重核对
-                meta = lookup_meta(job_map, engine_key=engine_key, protocol=protocol, job=job,
-                                   seed=int(rec["seed"]))
+                # 复用文件按登记行认领（协议 × 作业 × seed × 已登记路径）：绕过协议无关的作业名回退；
+                # 非复用文件仍按 引擎 / 协议 / 作业名 / seed 四重核对
+                rp_meta = reuse_by_path.get(sp)
+                claimed_via_path = rp_meta is not None and (protocol is None or rp_meta["protocol"] == protocol)
+                if claimed_via_path:
+                    meta = rp_meta
+                else:
+                    meta = lookup_meta(job_map, engine_key=engine_key, protocol=protocol, job=job,
+                                       seed=int(rec["seed"]))
                 if meta is None:
                     misplaced_groups = [k for k in groups
                                         if k[1] == engine_key and k[2] == protocol
@@ -415,16 +444,23 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
                         # 作业名在清单里，但该 seed 不在（放错目录的结果）→ 不认领，记到该候选名下
                         misplaced[misplaced_groups[0]] = misplaced.get(misplaced_groups[0], 0) + 1
                     continue
-                key = (meta["id"], engine_key, protocol, meta["assembly"] or default_assembly,
-                       meta["base_fingerprint"])
-                # 历史复用作业：结果必须是清单登记过的那个文件；同名同 seed 的未登记文件不认领
-                if meta["reused"] and sp not in registered:
-                    unregistered[key] = unregistered.get(key, 0) + 1
-                    continue
+                # 组键用清单行自己的协议：合并多协议清单时各协议的读数各归各组，不串
+                key = (meta["id"], engine_key, meta["protocol"] or protocol,
+                       meta["assembly"] or default_assembly, meta["base_fingerprint"])
                 if meta["reused"]:
+                    if not claimed_via_path:
+                        # 经作业名 / seed 回退命中（而非按登记路径直接认领）：核对本行的登记路径——
+                        # 命中别的批次 / 别的登记行时，文件不认领（例如合并清单里同名同 seed 的
+                        # 其他协议批次，会被本协议的清单行回退命中，读数一旦混入即稀释中位数）
+                        rp = os.path.abspath(os.path.expanduser(meta["result_path"])) \
+                            if meta.get("result_path") else None
+                        if rp != sp:
+                            unregistered[key] = unregistered.get(key, 0) + 1
+                            continue
                     check_reused_assets(rec, asset_map)
-                    if not meta.get("pae_path"):
-                        # 旧格式缓存只登记了 summary：PAE/结构未经登记核验，不参与 ipSAE（ipTM 照常复用）
+                    if sp not in asset_map:
+                        # 该文件登记时没有 ipSAE 原料（旧格式缓存 / 只带 summary 的复跑批次）：
+                        # 未经核验的 PAE 不参与 ipSAE（ipTM 照常复用；同 seed 带原料的批次照常计算）
                         ipsae_skip.add((key, int(rec["seed"])))
                 scanned.setdefault(key, set()).add(int(rec["seed"]))
             else:

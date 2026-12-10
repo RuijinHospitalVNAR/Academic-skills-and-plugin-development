@@ -206,6 +206,13 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
             extra_cache = [s for s in observed if s in pool and s not in selected]
             if not missing:
                 decision = "reuse_complete" if not extra_cache else "reuse_extra_observations"
+            # ipSAE 门启用的引擎 × 体系：复用 seed 的读数行全部缺原料（旧格式缓存只登记了 summary）时，
+            # 打标会按缺原料 INCOMPLETE——排期即提示哪些 seed 需要补跑 / 重新登记（不改变提交判定）
+            from .labeling import ipsae_lines
+            ipsae_rerun = []
+            if any(v is not None for v in ipsae_lines(scn, {}, engine_key=key, assembly=asm_name)):
+                ipsae_rerun = [s for s in reused
+                               if observed.get(s) and not any(r.get("pae_path") for r in observed[s])]
             job_dir = os.path.join(out_dir, "jobs", key)
             for seed in missing:
                 # 作业名携带输入指纹短标识：候选 id 相同但输入改变时不会与旧结果同名。
@@ -235,6 +242,7 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
                               "target_seeds": target, "cached_iptm_median": round(median, 6) if median is not None else None,
                               "reused_seeds": json.dumps(reused), "extra_cached_seeds": json.dumps(extra_cache),
                               "submitted_seeds": json.dumps(missing),
+                              "ipsae_rerun_seeds": json.dumps(ipsae_rerun),
                               "available_pool_seeds": len(pool), "note": cfg["note"]})
     for alias in aliases:
         decisions.append({**alias, "engine_key": "", "protocol": protocol,
@@ -243,7 +251,8 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
     _write_csv(os.path.join(out_dir, "decisions.csv"), decisions,
                ["id", "sequence", "representative", "engine_key", "protocol", "decision",
                 "n_cached", "n_seeds_cached", "n_reused", "n_submit", "target_seeds", "cached_iptm_median",
-                "reused_seeds", "extra_cached_seeds", "submitted_seeds", "available_pool_seeds", "base_fingerprint", "note"])
+                "reused_seeds", "extra_cached_seeds", "submitted_seeds", "ipsae_rerun_seeds",
+                "available_pool_seeds", "base_fingerprint", "note"])
     _write_csv(os.path.join(out_dir, "submissions.csv"), submissions,
                ["id", "engine_key", "protocol", "seed", "job_name", "input", "fingerprint", "base_fingerprint"])
     request_path = os.path.join(out_dir, "requests.jsonl")
@@ -267,6 +276,18 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
             "pae_required_jobs": pae_required_n,
             "pae_run_flag": next((f for on, f in pae_policies.values() if on), None),
             "note": cfg["note"]}
+    # 旧格式缓存（只登记 summary）的复用 seed：启用 ipSAE 的引擎 × 体系下打标会按缺原料 INCOMPLETE
+    rerun_seeds = {}
+    for r in decisions:
+        seeds = json.loads(r.get("ipsae_rerun_seeds") or "[]")
+        if seeds:
+            rerun_seeds[f"{r['id']}/{r['engine_key']}"] = seeds
+    if rerun_seeds:
+        n_seeds = sum(len(v) for v in rerun_seeds.values())
+        info["ipsae_rerun_seeds"] = rerun_seeds
+        info["ipsae_rerun_hint"] = (f"{len(rerun_seeds)} 个候选的 {n_seeds} 个复用 seed 来自旧格式缓存"
+                                    "（登记时无 PAE/结构）：ipSAE 门已启用，打标将按缺原料 INCOMPLETE——"
+                                    "有原始 PAE 的请用原始输入重新 cache 登记，确实缺 PAE 的 seed 须带开关补跑")
     with open(os.path.join(out_dir, "plan.json"), "w", encoding="utf-8") as fh:
         json.dump(info, fh, indent=2, ensure_ascii=False)
     return info
