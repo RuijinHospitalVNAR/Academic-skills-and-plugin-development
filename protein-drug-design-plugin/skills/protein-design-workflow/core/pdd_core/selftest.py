@@ -21,7 +21,9 @@
   9. 接口置信度 ipSAE：官方 ipsae.py 进程内封装与官方 CLI 对拍、与独立闭式解对拍；
      label 第二轴（任一轴越线即降级、缺 PAE → INCOMPLETE、部分 seed 缺读数按其余 seed 判并注明、
      阈值表线优先于场景 gates、只报告不改标签）；geometry 判据（min_ipsae、variant 口径、只报告不判门）；
-     门线按「引擎 × 体系」解析，不跨引擎、不跨体系；调度只看 ipTM 轴
+     门线按「引擎 × 体系」解析，不跨引擎、不跨体系；调度只看 ipTM 轴；
+     PAE 政策（登记核验：缺失/损坏 JSON/非方阵拒绝，token_pair_pae 同样接受）；PAE 覆盖下限（null = 0.6）；
+     旧格式缓存（只登记 summary）不参与 ipSAE 打标、重新登记后恢复；相对路径复用原料不误报
 """
 from __future__ import annotations
 
@@ -1638,6 +1640,24 @@ def _test_ipsae() -> None:
                                  requests=[plan_p3["requests"]])
         assert reg3["registered"] == 1 and "pae_check" not in reg3, reg3
 
+        # h2) PAE 有效性核验（v0.9.17 P2）：`{}` / 损坏 JSON / 非方阵在登记时即拒绝（不再到打标才发现）；
+        #     token_pair_pae 键名同样被接受
+        p2 = pae_result(req_rows[2], with_pae=False, root="pae_out")
+        fd2 = os.path.join(os.path.dirname(p2), f"{req_rows[2]['job_name']}_full_data_sample_0.json")
+        for junk in ("{}", "{truncated", json.dumps({"pae": [[0.1, 0.2], [0.3]]})):
+            with open(fd2, "w", encoding="utf-8") as fh:
+                fh.write(junk)
+            _expect_error(identity.register, scn_p, os.path.join(tmp, "cache_h2"), engine_key="primary",
+                          protocol="s05", results_glob=reg_glob, requests=[plan_p["requests"]],
+                          needle="有效方阵", what=f"无效 PAE 登记（{junk[:10]}）")
+        good_fd = json.load(open(os.path.join(os.path.dirname(p0),
+                                              f"{req_rows[0]['job_name']}_full_data_sample_0.json")))
+        with open(fd2, "w", encoding="utf-8") as fh:
+            json.dump({"token_pair_pae": good_fd["token_pair_pae"]}, fh)
+        reg_h2 = identity.register(scn_p, os.path.join(tmp, "cache_h2"), engine_key="primary", protocol="s05",
+                                   results_glob=reg_glob, requests=[plan_p["requests"]])
+        assert reg_h2["registered"] == 2 and "通过" in reg_h2["pae_check"], reg_h2
+
         # i) PAE 覆盖下限（P2）：5 个 seed 只有 1 个带 PAE → INCOMPLETE + S1 信号为空（不是带着少数 seed 的 PASS）
         mk("cCOV", 0.3, seeds=(1000, 1001, 1002, 1003, 1004))
         for s in (1001, 1002, 1003, 1004):
@@ -1717,6 +1737,109 @@ def _test_ipsae() -> None:
         os.remove(pae0)
         _expect_error(labeling.label, scn, thr, [glob_k], requests=[ev_k],
                       needle="登记的 PAE 文件缺失", what="PAE 被删除")
+
+        # l) 旧格式缓存（v0.9.17 P1）：只登记 summary、未登记 ipSAE 原料的复用作业——磁盘上的 PAE 未经
+        #    登记核验，不参与 ipSAE 打标（ipTM 照常复用）；重新登记（原料进清单）后恢复参与
+        data_l = _synthetic_scenario_dict()
+        data_l["geometry"] = {"enabled": True, "contact_cutoff": 5.0,
+                              "ipsae": {"variant": "max", "min_seed_coverage": 0.6}}
+        data_l["gates"] = {"s05": {"discard": 0.5, "review": 0.8, "source": "manual",
+                                   "ipsae": {"primary": {"binary": {"discard": 0.2, "review": 0.25,
+                                                                    "variant": "max"}}}},
+                           "s1": {"source": "s00"}}
+        data_l["id"] = "ipsae-reuse"
+        scn_l = Scenario.load(_write_scene(tmp, data_l, name="ipsae-reuse"), overrides={"SELFTEST_TMP": tmp})
+        inp_l = os.path.join(tmp, "rk_inputs.json")
+        with open(inp_l, "w", encoding="utf-8") as fh:
+            json.dump({"name": "rk", "modelSeeds": [1000, 1001, 1002, 1003, 1004]}, fh)
+        for s in range(1000, 1005):
+            dd = os.path.join(tmp, "l_out", "primary_out", "g0", "rk", f"seed_{s}", "predictions")
+            os.makedirs(dd, exist_ok=True)
+            with open(os.path.join(dd, "rk_summary_confidence_sample_0.json"), "w") as fh:
+                json.dump({"iptm": 0.9}, fh)
+            _write_mmcif(os.path.join(dd, "rk_sample_0.cif"), chains)
+            _write_full_data(os.path.join(dd, "rk_full_data_sample_0.json"), chains, 4.0, 4.0)  # max ≈ 0.090
+        reg_l = identity.register(scn_l, os.path.join(tmp, "cache_l"), engine_key="primary", protocol="s05",
+                                  results_glob=os.path.join(tmp, "l_out", "**", "*summary_confidence_sample_0.json"),
+                                  inputs_glob=inp_l)
+        assert reg_l["registered"] == 5, reg_l
+        cache_l_rows = [json.loads(line) for line in open(reg_l["cache"], encoding="utf-8") if line.strip()]
+        assert all(r.get("pae_path") for r in cache_l_rows), cache_l_rows
+        bfp_l = {r["base_fingerprint"] for r in cache_l_rows}
+        assert len(bfp_l) == 1, bfp_l
+
+        def reuse_manifest(path: str, *, with_assets: bool) -> None:
+            with open(path, "w", encoding="utf-8") as fh:
+                for r in cache_l_rows:
+                    row = {"job_name": r["job_name"], "id": "rk", "protocol": "s05", "engine_key": "primary",
+                           "assembly": "binary", "seed": r["seed"], "base_fingerprint": r["base_fingerprint"],
+                           "fingerprint": r["fingerprint"], "reused": True,
+                           "result_path": r["result_path"], "result_sha256": r["result_sha256"]}
+                    if with_assets:
+                        row.update({"pae_path": r["pae_path"], "pae_sha256": r["pae_sha256"],
+                                    "structure_path": r["structure_path"], "structure_sha256": r["structure_sha256"]})
+                    fh.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
+
+        ev_old = os.path.join(tmp, "ev_l_old.jsonl")  # 旧格式：只有 summary 哈希（v0.9.15 及更早的缓存行）
+        reuse_manifest(ev_old, with_assets=False)
+        ev_new = os.path.join(tmp, "ev_l_new.jsonl")  # 重新登记后的清单：PAE + 结构一并核验
+        reuse_manifest(ev_new, with_assets=True)
+        thr_l = dict(thr, scenario="ipsae-reuse")
+        glob_l = os.path.join(tmp, "l_out", "**", "*summary_confidence_sample_0.json")
+        r_old = {r["candidate"]: r for r in labeling.label(scn_l, thr_l, [glob_l], requests=[ev_old])}
+        o_row = r_old["rk"]
+        # 磁盘 PAE 会让 ipSAE-max ≈ 0.090（DROP），但旧缓存没登记原料 → 不许用它打标：INCOMPLETE 而非 PASS/DROP
+        assert o_row["median_iptm"] == 0.9 and o_row["s05_iptm"] is None and o_row["s05"] == "INCOMPLETE", o_row
+        assert o_row["s1_in_pool"] is None and o_row["s1_axis2_highconf"] is None, o_row
+        assert "no_registered_assets" in o_row["reason"] and "重新 cache 登记" in o_row["reason"], o_row
+        assert o_row["ipsae_missing_seeds"] == "1000,1001,1002,1003,1004", o_row
+        r_new = {r["candidate"]: r for r in labeling.label(scn_l, thr_l, [glob_l], requests=[ev_new])}
+        n_row = r_new["rk"]
+        # 重新登记（原料进清单并核验）后参与：ipSAE-max ≈ 0.090 → ipTM PASS、ipSAE DROP、总标签 DROP
+        assert n_row["n_ipsae_seeds"] == 5 and n_row["s05_iptm"] == "PASS" \
+            and n_row["ipsae"] == "DROP" and n_row["s05"] == "DROP", n_row
+        assert abs(n_row["median_ipsae"] - _ipsae_expected(4.0)) < 1e-6, n_row
+        # geometry 侧同步排除：旧缓存记录的 full_data 被剥离（不参与 min_ipsae / report）
+        recs_old = geometry.collect_records(scn_l, os.path.join(tmp, "l_out"), engine_key="primary",
+                                            requests=[ev_old])
+        assert all(r["full_data"] is None for r in recs_old if not r["missing_result"]), recs_old
+        recs_new = geometry.collect_records(scn_l, os.path.join(tmp, "l_out"), engine_key="primary",
+                                            requests=[ev_new])
+        assert all(r["full_data"] for r in recs_new if not r["missing_result"]), recs_new
+
+        # m) 相对路径不误报（v0.9.17 P2）：登记的是绝对路径，相对 --results 解析出相对 full_data/结构——
+        #    比较前统一规范化，同一文件不再被误报「与登记不一致」
+        asset_m = labeling.reused_assets([ev_new])
+        c0 = cache_l_rows[0]
+        labeling.check_reused_assets({"summary_path": os.path.relpath(c0["result_path"]),
+                                      "full_data": os.path.relpath(c0["pae_path"]),
+                                      "structure": os.path.relpath(c0["structure_path"])}, asset_m)
+        cwd0 = os.getcwd()
+        os.chdir(tmp)
+        try:
+            r_rel = {r["candidate"]: r for r in labeling.label(
+                scn_l, thr_l, ["l_out/**/*summary_confidence_sample_0.json"], requests=[ev_new])}
+        finally:
+            os.chdir(cwd0)
+        assert r_rel["rk"]["s05"] == "DROP" and r_rel["rk"]["n_ipsae_seeds"] == 5, r_rel["rk"]
+
+        # n) min_seed_coverage: null（v0.9.17 P2）→ 按默认 0.6 解释，不再 float(None) 崩溃
+        data_nl = json.loads(json.dumps(data_l))
+        data_nl["geometry"]["ipsae"]["min_seed_coverage"] = None
+        data_nl["id"] = "ipsae-covnull"
+        scn_nl = Scenario.load(_write_scene(tmp, data_nl, name="ipsae-covnull"), overrides={"SELFTEST_TMP": tmp})
+        mk("cNUL60", 0.3, seeds=(1000, 1001, 1002, 1003, 1004))  # 3/5 可判 = 0.6 → 仍 PASS
+        for s in (1003, 1004):
+            os.remove(os.path.join(out, "primary_out", "shard_g0", "cNUL60", f"seed_{s}", "predictions",
+                                   "cNUL60_full_data_sample_0.json"))
+        mk("cNUL40", 0.3, seeds=(1000, 1001, 1002, 1003, 1004))  # 2/5 < 0.6 → INCOMPLETE 覆盖不足
+        for s in (1002, 1003, 1004):
+            os.remove(os.path.join(out, "primary_out", "shard_g0", "cNUL40", f"seed_{s}", "predictions",
+                                   "cNUL40_full_data_sample_0.json"))
+        r_nl = {r["candidate"]: r for r in labeling.label(scn_nl, dict(thr, scenario="ipsae-covnull"), [pat])}
+        assert r_nl["cNUL60"]["s05"] == "PASS" and r_nl["cNUL60"]["n_ipsae_seeds"] == 3, r_nl["cNUL60"]
+        assert r_nl["cNUL40"]["s05"] == "INCOMPLETE" and "覆盖不足" in r_nl["cNUL40"]["reason"] \
+            and "2/5" in r_nl["cNUL40"]["reason"], r_nl["cNUL40"]
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -1782,12 +1905,19 @@ def run(verbose: bool = True) -> int:
     shutil.rmtree(bad_root, ignore_errors=True)
     say(f"[2] 非法配置拒绝: {rejected}/{len(bad_cases)} 被正确拒绝（含协议 samples>1：固定 s×1；"
         f"含 ipSAE 线的引擎 / 体系 / 线序与「调度只看 ipTM 轴」）")
-    # 三个真实案例的协议必须全部是 s×1
+    # 三个真实案例的协议必须全部是 s×1；且每个 scenario.yaml 必须可解析
+    #（[2b] 曾只做正则、从不解析——模板的行内映射缩进错误漏到了 CI 才暴露）
+    import yaml as _yaml
     for sid in ("mc4r-vnar", "glp1r-vhh", "tnfr1-vhh", "_template"):
-        ytxt = open(os.path.join(os.path.dirname(CORE_DIR), "..", "scenarios", sid, "scenario.yaml"), encoding="utf-8").read()
+        spath = os.path.join(os.path.dirname(CORE_DIR), "..", "scenarios", sid, "scenario.yaml")
+        ytxt = open(spath, encoding="utf-8").read()
+        try:
+            _yaml.safe_load(ytxt)
+        except Exception as e:  # noqa: BLE001
+            raise AssertionError(f"{sid} scenario.yaml 无法解析（先修 YAML，再谈语义）: {e}")
         bad_samples = re.findall(r"samples:\s*([2-9]\d*)", ytxt)
         assert not bad_samples, f"{sid} 存在 samples≠1 的协议: {bad_samples}"
-    say("[2b] 场景协议全部 s×1（mc4r-vnar / glp1r-vhh / tnfr1-vhh / _template）: 通过")
+    say("[2b] 场景协议全部 s×1（mc4r-vnar / glp1r-vhh / tnfr1-vhh / _template）且 YAML 全部可解析: 通过")
 
     # 3) 核心无场景 token
     tok_errs = check_no_scenario_tokens()

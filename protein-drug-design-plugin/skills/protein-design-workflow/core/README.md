@@ -111,9 +111,10 @@ python3 pdd.py schedule --scenario ../scenarios/<id> --protocol s05 \
 **PAE 政策（ipSAE 的原料保障）**：引擎可声明 `pae_required_min_seeds`（如 Mol-1 的 5）与 `pae_run_flag`（如
 `--need_atom_confidence true`）——本引擎的协议 seed 数达到阈值时：① `schedule` 在 `requests.jsonl` 每行标注
 `pae_required: true` + `pae_run_flag`，并在摘要里提示运行端；`build-controls` 对 ≥阈值的对照同样标注；②
-`cache --requests` 登记前核验每份结果都有 full_data PAE（`results.full_data_path`，不猜），缺 PAE **拒绝登记**并
-提示带开关重跑（已有结果无法事后补算）；`--inputs-glob` 模式（历史结果）只计数告警、不拒绝。核心不启动引擎，
-开关本身由运行端执行；筛选端的双保险是 label 的「缺 PAE 不静默放行」（见上文 ipSAE 一节）。
+`cache --requests` 登记前核验每份结果都有**可用的** full_data PAE（`results.full_data_path` 定位不猜；内容核验
+`pae` / `token_pair_pae` 为非空、行列一致的数值方阵——`{}`、损坏 JSON、非方阵在登记时即拒绝，不再到打标才发现），
+缺 PAE **拒绝登记**并提示带开关重跑（已有结果无法事后补算）；`--inputs-glob` 模式（历史结果）只计数告警、不拒绝。
+核心不启动引擎，开关本身由运行端执行；筛选端的双保险是 label 的「缺 PAE 不静默放行」（见上文 ipSAE 一节）。
 
 **门值来源**：不给 `--thresholds` 时直接读场景 `gates.s05/s1` 里 `source=s00|manual` 的正式门；显式
 `--thresholds` 优先。两者都没有而场景又配了近门/晋级规则 → 报错，不静默不补。
@@ -238,13 +239,18 @@ ipTM 是叠合后的界面位置置信度；ipSAE（Dunbrack Lab）直接用 PAE
   `min` = 双向取小（把较弱方向的不确定性带进判定，用于复核两方向分歧大的候选——**建议先作复核列、不急于立门**）。
   明细列同时保留 ipsae_asym / ipsae_reverse / ipsae_max / ipsae_min；`label` 并排输出 `median_ipsae_max / asym / min`
   与 `ipsae_variant`（判读口径写在列名 / 列值里）。聚合与 ipTM 相同（同 seed 取中位，再对 seed 取中位）。
-- **PAE 覆盖下限** `geometry.ipsae.min_seed_coverage`（默认 0.6）：ipSAE 轴启用时，可判 seed 占比低于下限 →
-  **INCOMPLETE**（不给 S1 晋级信号）——防止「5 个 seed 只有 1 个带 PAE」的候选带着 ipTM 的 PASS 混过筛选；
-  覆盖足够但仍有 seed 缺读数时照常判定并在 reason / `ipsae_missing_seeds` 注明（可判 seed <3 同样标 `LOW_SEEDS`）。
-- **历史复用连同原料核验**（v0.9.16）：ipSAE 门已启用的引擎 × 体系，`cache` 登记（含 schedule→cache 流程）会同时
-  记录 PAE 与结构的路径 + sha256；复用时 `reused_assets` 逐文件核验——内容被改（sha 不符）、文件被改名 / 删除、
-  或解析结果与登记路径不一致，一律**拒绝打标**（这类改动可以静默操纵 PASS ↔ DROP）。
-  summary 的核验沿用原规则（sha 不符拒绝、缺失按缺结果）。
+- **PAE 覆盖下限** `geometry.ipsae.min_seed_coverage`（默认 0.6；**显式 `null` 同样按 0.6 解释**）：ipSAE 轴启用时，
+  可判 seed 占比低于下限 → **INCOMPLETE**（不给 S1 晋级信号）——防止「5 个 seed 只有 1 个带 PAE」的候选带着
+  ipTM 的 PASS 混过筛选；覆盖足够但仍有 seed 缺读数时照常判定并在 reason / `ipsae_missing_seeds` 注明
+  （可判 seed <3 同样标 `LOW_SEEDS`）。
+- **历史复用连同原料核验**（v0.9.16；v0.9.17 收紧）：ipSAE 门已启用的引擎 × 体系，`cache` 登记（含 schedule→cache
+  流程）会同时记录 PAE 与结构的路径 + sha256；复用时 `reused_assets` 逐文件核验——内容被改（sha 不符）、文件被
+  改名 / 删除、或解析结果与登记路径不一致，一律**拒绝打标**（这类改动可以静默操纵 PASS ↔ DROP）。
+  summary 的核验沿用原规则（sha 不符拒绝、缺失按缺结果）。**旧格式缓存**（v0.9.15 及更早，只登记 summary 哈希、
+  没有原料字段）的复用作业**不参与 ipSAE**：磁盘上未经登记核验的 PAE 不可信——`label` 按缺原料记
+  `no_registered_assets`（该轴 INCOMPLETE，ipTM 照常复用），`geometry` 同步剥离 full_data；重新 `cache` 登记
+  （原料进清单）后恢复参与。登记与解析都可能以相对路径形式出现，路径比较前统一规范化——同一文件不再因
+  写法不同被误报「与登记不一致」。
 - **缺 PAE 不静默放行**：第二轴启用后，一份可计算的 ipSAE 读数都没有（引擎没输出 full_data）→ `INCOMPLETE`；
   部分 seed 缺读数 → 用其余 seed 判定，`ipsae_missing_seeds` 与 `reason` 注明（可判 seed <3 同样标 `LOW_SEEDS`）。
   只报告模式下缺 PAE 是预期情形，仅留空、不告警。

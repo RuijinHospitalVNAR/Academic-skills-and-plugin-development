@@ -191,16 +191,22 @@ def reused_assets(request_paths: Optional[List[str]], *,
 
 
 def check_reused_assets(rec: Dict[str, Any], asset_map: Dict[str, Dict[str, str]]) -> None:
-    """扫描解析到的 full_data / 结构必须与登记过的路径一致；不一致 = 目录内容被改动，拒绝。"""
+    """扫描解析到的 full_data / 结构必须与登记过的路径一致；不一致 = 目录内容被改动，拒绝。
+
+    登记行与扫描解析都可能以相对路径形式出现（如相对 --results 的解析结果），比较前统一规范化，
+    否则同一文件会因写法不同被误报为「路径不一致」。
+    """
     a = asset_map.get(os.path.abspath(os.path.expanduser(rec["summary_path"])))
     if a is None:
         return
-    if rec.get("full_data") != a["pae"]:
+    fd = os.path.abspath(os.path.expanduser(rec["full_data"])) if rec.get("full_data") else None
+    st = os.path.abspath(os.path.expanduser(rec["structure"])) if rec.get("structure") else None
+    if fd != a["pae"]:
         raise ValueError(f"历史复用结果 {rec['summary_path']} 的 PAE 与登记不一致：登记 {a['pae']}，"
-                         f"现在解析到 {rec.get('full_data')}——目录内容已改变，拒绝打标")
-    if rec.get("structure") != a["structure"]:
+                         f"现在解析到 {fd}——目录内容已改变，拒绝打标")
+    if st != a["structure"]:
         raise ValueError(f"历史复用结果 {rec['summary_path']} 的结构与登记不一致：登记 {a['structure']}，"
-                         f"现在解析到 {rec.get('structure')}——目录内容已改变，拒绝打标")
+                         f"现在解析到 {st}——目录内容已改变，拒绝打标")
 
 
 def planned_jobs(request_paths: List[str], *, engine_key: str, protocol: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -348,7 +354,8 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
     if ipsae_variant not in ipsae.VARIANTS:
         raise ValueError(f"geometry.ipsae.variant 只能是 {ipsae.VARIANTS}，实际 {ipsae_variant!r}")
     report_ipsae = use_ipsae or bool(scn.get("geometry", "ipsae", "report"))
-    ipsae_min_coverage = float(scn.get("geometry", "ipsae", "min_seed_coverage", default=0.6))
+    cov_raw = scn.get("geometry", "ipsae", "min_seed_coverage", default=0.6)
+    ipsae_min_coverage = float(0.6 if cov_raw is None else cov_raw)  # 显式 null = 按默认覆盖下限
     floor_raw, axis2_raw = t.get("s1_pool_floor", {}).get("value"), t.get("s1_axis2_highconf", {}).get("value")
     floor = finite(floor_raw, "s1_pool_floor") if floor_raw is not None else None
     axis2 = finite(axis2_raw, "s1_axis2_highconf") if axis2_raw is not None else None
@@ -371,6 +378,8 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
     # ipSAE 轴：同 seed 多次读数先取中位再对 seed 取中位（与 ipTM 共用聚合口径）；bad 记每个 seed 的缺读数原因
     ipsae_groups: Dict[Tuple[str, str, str, str, Optional[str]], Dict[int, List[float]]] = {}
     ipsae_bad: Dict[Tuple[str, str, str, str, Optional[str]], Dict[int, str]] = {}
+    # 旧格式缓存（v0.9.17）：只登记了 summary、没有 ipSAE 原料的复用作业——未经核验的 PAE/结构不参与打标
+    ipsae_skip: Set[Tuple[Tuple[str, str, str, str, Optional[str]], int]] = set()
     roles: Dict[str, Tuple[str, str]] = {}
     if use_manifest:
         # 清单即预期结果集合：先把本引擎/协议的全部 (作业, seed) 登记为空组，没结果也要出行
@@ -414,17 +423,25 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
                     continue
                 if meta["reused"]:
                     check_reused_assets(rec, asset_map)
+                    if not meta.get("pae_path"):
+                        # 旧格式缓存只登记了 summary：PAE/结构未经登记核验，不参与 ipSAE（ipTM 照常复用）
+                        ipsae_skip.add((key, int(rec["seed"])))
                 scanned.setdefault(key, set()).add(int(rec["seed"]))
             else:
                 key = (job, engine_key, protocol, default_assembly, None)
             if report_ipsae:
-                if key[3] not in roles:
-                    roles[key[3]] = _chain_roles(scn, key[3])
-                vals, iwhy = _ipsae_reading(rec, *roles[key[3]], variant=ipsae_variant)
-                if vals is None:
-                    ipsae_bad.setdefault(key, {})[int(rec["seed"])] = iwhy or "unknown"
+                if (key, int(rec["seed"])) in ipsae_skip:
+                    ipsae_bad.setdefault(key, {})[int(rec["seed"])] = (
+                        "no_registered_assets（旧缓存只登记 summary，未经核验的 PAE/结构不参与 ipSAE；"
+                        "重新 cache 登记后即可参与）")
                 else:
-                    ipsae_groups.setdefault(key, {}).setdefault(int(rec["seed"]), []).append(vals)
+                    if key[3] not in roles:
+                        roles[key[3]] = _chain_roles(scn, key[3])
+                    vals, iwhy = _ipsae_reading(rec, *roles[key[3]], variant=ipsae_variant)
+                    if vals is None:
+                        ipsae_bad.setdefault(key, {})[int(rec["seed"])] = iwhy or "unknown"
+                    else:
+                        ipsae_groups.setdefault(key, {}).setdefault(int(rec["seed"]), []).append(vals)
             v = rec.get(metric)
             try:
                 fv = finite(v, metric)

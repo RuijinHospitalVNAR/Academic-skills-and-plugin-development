@@ -498,11 +498,18 @@ def collect_records(scn: Scenario, root: str, *, engine_key: str = "primary",
                     continue  # 历史复用只认清单登记过的文件；未登记文件不顶替，该 seed 留待合成缺结果记录
                 if meta["reused"]:
                     check_reused_assets(rec, asset_map)
+                    if not meta.get("pae_path"):
+                        # 旧格式缓存只登记了 summary：未经核验的 PAE 不参与 min_ipsae / report（ipTM 复用不受影响）
+                        fd = None
+                    else:
+                        fd = rec.get("full_data")
+                else:
+                    fd = rec.get("full_data")
                 covered.add((rec["job"], int(rec["seed"])))
                 recs.append({"candidate": meta["id"], "base_fingerprint": meta["base_fingerprint"],
                              "protocol": meta["protocol"], "engine_key": meta["engine_key"],
                              "job": rec["job"], "seed": rec["seed"], "sample": rec.get("sample"),
-                             "structure": rec.get("structure"), "full_data": rec.get("full_data"),
+                             "structure": rec.get("structure"), "full_data": fd,
                              "summary": rec.get("summary"),
                              "missing_result": False})
             else:

@@ -2,7 +2,7 @@
 
 [English](README_EN.md) | 简体中文
 
-蛋白质药物设计**全链路**技能插件（v0.9.16，**48 项技能**）：
+蛋白质药物设计**全链路**技能插件（v0.9.17，**48 项技能**）：
 
 - **计算主线**（5 项自研技能，实证固化）：**序列/结构鉴定 → AI 结构预测与批量分析 → 分子动力学验证 → 结合能与机制深化 → 亲和力成熟**
 - **管理与元技能**（5 项）：skill-manager、periodic-review、project-viz、cognitive-profile、research-dream
@@ -146,6 +146,7 @@ FASTA ──[seq-struct-analysis]──> 家族归属+结构锚点
 
 ## 版本
 
+- **v0.9.17**（2026-12-10）：**八次复查修复（批量使用前的两处 P1 + 两处 P2）**——① **新场景模板恢复可解析（P1）**：模板 `gates.s05` 示例把 `min_seed_coverage` 真实行缩进到行内映射之下导致 YAML ParserError（GitHub `core-selftest` 模板检查失败；行内映射之下不能再跟真实键）——gates 块整体注释化，`min_seed_coverage` 移入 `geometry.ipsae`；自检 [2b] 补 YAML 解析校验，堵住「只正则不解析」的盲区。② **旧格式缓存不再绕过 ipSAE 校验（P1）**：只登记 summary 哈希的旧缓存（v0.9.15 及更早）复用时，磁盘上未经核验的 PAE 不再参与打标——`label` 按缺原料记 `no_registered_assets`（该轴 INCOMPLETE，ipTM 照常复用），`geometry` 同步剥离 full_data，重新 `cache` 登记后恢复参与（复现：保持清单与 summary 不动、只改 PAE，PASS 会被操纵成 DROP）。③ **登记核验 PAE 内容（P2）**：`cache` 不再只查文件存在——`{}` / 损坏 JSON / 非方阵在登记时即拒绝（`pae` / `token_pair_pae` 须为非空、行列一致的数值方阵；此前 5 份 full_data 全改成 `{}` 仍登记 5/5）。④ **两处合法输入不再导致打标失败（P2）**：复用原料的登记与解析路径比较前统一规范化（相对 `--results` 指向同一已登记文件不再误报「与登记不一致」）；`min_seed_coverage: null` 按默认 0.6 解释（不再 `float(None)` 崩溃）。自检 [9] 新增 h2 / l / m / n 四组回归。ipSAE 方向维持评审结论：max 做 MC4R–OpenDDE 二元辅助筛选、min 做双向分歧复核，命中率比较待流式实验数据。
 - **v0.9.16**（2026-12-10）：**七次复查修复（ipSAE 专项）**——① **阈值表不再携带 ipSAE 线**：外部阈值表的裸 `s05_ipsae_*` 线曾跨体系 / 跨引擎泄漏（复现：MC4R 配置下，Mol-1 s3 表头 + OD 二元线 → Mol-1 三元被启用）；ipSAE 线只属于场景 `gates.s05.ipsae`（引擎 × 体系 × **口径**三重绑定，`check_thresholds` 对表内 ipSAE 键显式拒绝）。② **历史复用连同 ipSAE 原料核验**：ipSAE 门启用的引擎 × 体系，`cache` 登记时同时记录 PAE 与结构的路径 + sha256，复用时逐文件核验——改写 PAE（summary 与清单不动即可把 PASS 操纵成 DROP）、改名 / 删除原料文件、解析与登记不一致，一律拒绝打标。③ **PAE 覆盖下限** `geometry.ipsae.min_seed_coverage`（默认 0.6）：第二轴启用时，可判 seed 占比不足 → INCOMPLETE 且不给 S1 晋级信号（复现：5 seed 只有 1 个 PAE → PASS + LOW_SEEDS + s1_in_pool=True 同时出现）。④ **`min` 口径**：`geometry.ipsae.variant` 新增 min（双向取小）；`label` 并排输出 `ipsae_variant` 与 median_ipsae_max / asym / min（口径写进列名）——按评审建议，MC4R 维持 max 门线，min 与 min−max 差值先作两方向分歧候选的人工复核列，待命中率数据再评估立门；三元导出口径以列名为准。自检 [9] 全面扩充（口径绑定拒绝、表带线拒绝、覆盖下限、min 中位、原料登记 / 篡改 / 改名 / 删除）。
 - **v0.9.15**（2026-12-10）：**PAE 政策——Mol-1 ≥5 seeds 的运行必须带 PAE 计算**——引擎新增两个声明字段：`pae_required_min_seeds`（阈值）与 `pae_run_flag`（运行端开关原文）。达到阈值的协议：① `schedule` 在 `requests.jsonl` 每行标注 `pae_required: true` + `pae_run_flag` 并在摘要提示运行端；`build-controls` 对 ≥阈值的对照同样标注并打印提示；② `cache --requests` 登记前用 `full_data_path`（不猜）核验每份结果都带 full_data PAE，**缺 PAE 拒绝登记**并提示带开关重跑；历史结果走的 `--inputs-glob` 模式只计数告警、不拒绝。MC4R / GLP1R / TNFR1 三个场景的 Mol-1（primary）均已声明阈值 5。配套：筛选端原有的「缺 PAE 不静默放行」（第二轴启用后 INCOMPLETE）保持为第二道防线。自检 [9] 新增 PAE 政策用例（5-seed 协议标注 + 缺 PAE 拒绝 + 带 PAE 通过 + inputs_glob 计数 + 3-seed 协议不启用）。
 - **v0.9.14**（2026-12-10）：① **目录级 glob 旁混入非结果文件时不再扫空**（`results.scan_records`）：旧版只有 glob 一个文件都没命中才回退到 `**/summary_glob` 展开——作业目录旁落了一个汇总 CSV，`label` / `geometry` 就会扫出 0 条并把整批判成「无结果」；现在展开结果里有目录就展开子目录，非结果文件由布局正则过滤。② MC4R **三元 ipSAE 全量普查**（OD，只报告、不设门）记入场景说明：pN162 0.662、α-MSH 0.388、setmelanotide 0.351、SHU9119 0.021（同一批的 ipTM 却都在 0.93–0.95，无区分力）；RFD4 三元 c35 0.735 / c44 0.589 / c34 0.191；早期设计集 19 个三元作业（99 份）全部为 0（ipTM 0.59–0.67）。三元仍不设门（无同型阴性；读数是位置置信度，不是激动 / 拮抗）。自检 [8] 增加该 glob 用例。

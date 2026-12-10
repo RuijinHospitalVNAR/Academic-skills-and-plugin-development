@@ -193,6 +193,33 @@ def finite(value: Any, what: str) -> float:
     return v
 
 
+def _pae_matrix_ok(path: str) -> bool:
+    """full_data PAE 有效性：JSON 可解析，且 pae / token_pair_pae 是非空、行列一致的数值方阵。
+
+    登记时只查「文件存在」会把 `{}` / 截断 JSON 当成「带 PAE」放行（v0.9.17 修复），到打标才发现算不了。
+    方阵检查只看形状 + 每行首元素数值（O(n)），完整数值校验交给打标阶段的 ipsae 计算。
+    """
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    mat = data.get("pae")
+    if not isinstance(mat, list):
+        mat = data.get("token_pair_pae")
+    if not isinstance(mat, list) or not mat:
+        return False
+    n = len(mat)
+    for row in mat:
+        if not isinstance(row, list) or len(row) != n:
+            return False
+        if not row or isinstance(row[0], bool) or not isinstance(row[0], (int, float)):
+            return False
+    return True
+
+
 def register(scn: Scenario, out_dir: str, *, engine_key: str, protocol: str,
              results_glob: str, inputs_glob: Optional[str] = None,
              requests: Optional[List[str]] = None) -> Dict[str, Any]:
@@ -246,32 +273,38 @@ def register(scn: Scenario, out_dir: str, *, engine_key: str, protocol: str,
                              f"（{owner[:12]}… 与 {req['fingerprint'][:12]}…），拒绝登记")
         claimed[rec["summary_path"]] = req["fingerprint"]
         seen.add(pair)
+        # PAE 可用性核验（JSON 可解析 + 有效方阵）只在两处政策需要时执行：PAE 政策与 ipSAE 原料登记
         fd = rec.get("full_data") or R.full_data_path(rec["summary_path"], engine, rec.get("sample"))
+        if pae_required or ipsae_on:
+            fd_ok = fd is not None and _pae_matrix_ok(fd)
+        else:
+            fd_ok = fd is not None
         st = rec.get("structure")
-        if pae_required and fd is None:
+        if pae_required and not fd_ok:
             pae_missing.append(rec["summary_path"])
             if requests:
-                continue  # 提交清单模式：缺 PAE 不登记（随后整体拒绝并要求带开关重跑）；
+                continue  # 提交清单模式：缺 PAE / PAE 无效不登记（随后整体拒绝并要求带开关重跑）；
                           # inputs_glob 模式登记但计数告警（历史结果无法事后补算）
-        if ipsae_on and (fd is None or st is None):
-            # ipSAE 门已启用的引擎 × 体系：PAE 与结构缺一不可——该 seed 不进缓存（带原料重跑后再登记）
-            ipsae_missing.append(f"{key[0]} seed {key[1]}（{'缺 PAE' if fd is None else '缺结构文件'}）")
+        if ipsae_on and (not fd_ok or st is None):
+            # ipSAE 门已启用的引擎 × 体系：可用 PAE 与结构缺一不可——该 seed 不进缓存（带原料重跑后再登记）
+            ipsae_missing.append(f"{key[0]} seed {key[1]}（{'缺可用 PAE' if not fd_ok else '缺结构文件'}）")
             continue
         rows.append({**req, "iptm": finite(rec["iptm"], f"结果 iptm（{key}）"),
                      "result_path": rec["summary_path"],
                      "result_sha256": file_sha256(rec["summary_path"]),
                      **({"pae_path": fd, "pae_sha256": file_sha256(fd),
-                         "structure_path": st, "structure_sha256": file_sha256(st)} if fd and st else {})})
+                         "structure_path": st, "structure_sha256": file_sha256(st)} if fd_ok and st else {})})
     if ipsae_on and ipsae_missing:
         raise ValueError(f"ipSAE 原料不完整：引擎 {engine_key!r} 协议 {protocol!r} 的 ipSAE 门已启用，"
-                         f"以下 {len(ipsae_missing)} 份结果缺 PAE 或结构文件，拒绝登记（前 3 项: "
+                         f"以下 {len(ipsae_missing)} 份结果缺可用 PAE 或结构文件，拒绝登记（前 3 项: "
                          f"{ipsae_missing[:3]}）。ipSAE 复用必须连同 PAE 与结构一起登记核验，"
                          "否则改写 PAE 即可静默操纵复用读数（PASS ↔ DROP）")
     if pae_required and pae_missing and requests:
         raise ValueError(
             f"PAE 政策：引擎 {engine_key!r} 协议 {protocol!r} 共 {len(proto_seeds)} seeds"
             f"（≥ 引擎声明的 pae_required_min_seeds={pae_min}），运行必须带 {pae_flag}；"
-            f"以下 {len(pae_missing)} 份结果没有 full_data PAE，拒绝登记（前 3 份: {pae_missing[:3]}）。"
+            f"以下 {len(pae_missing)} 份结果没有可用的 full_data PAE（缺失、JSON 损坏或不是有效方阵），"
+            f"拒绝登记（前 3 份: {pae_missing[:3]}）。"
             "请带该开关重跑这些作业后再登记——已有结果无法事后补算 PAE")
     os.makedirs(out_dir, exist_ok=True)
     cache_path = os.path.join(out_dir, "cache.jsonl")
@@ -282,11 +315,12 @@ def register(scn: Scenario, out_dir: str, *, engine_key: str, protocol: str,
             "missing": missing, "cache": cache_path, "mode": "requests" if requests else "inputs_glob"}
     if pae_required:
         if not pae_missing:
-            info["pae_check"] = f"通过：协议 {protocol} 共 {len(proto_seeds)} seeds（≥ {pae_min}），登记的结果都带 full_data PAE"
+            info["pae_check"] = (f"通过：协议 {protocol} 共 {len(proto_seeds)} seeds（≥ {pae_min}），"
+                                 "登记的结果都带可用的 full_data PAE（JSON 可解析且为有效方阵）")
         else:
             info["pae_missing_n"] = len(pae_missing)
-            info["pae_check"] = (f"{len(pae_missing)} 份结果没有 full_data PAE（引擎声明 pae_required_min_seeds="
-                                 f"{pae_min}，运行须带 {pae_flag}）")
+            info["pae_check"] = (f"{len(pae_missing)} 份结果没有可用的 full_data PAE（缺失、JSON 损坏或不是"
+                                 f"有效方阵；引擎声明 pae_required_min_seeds={pae_min}，运行须带 {pae_flag}）")
             if not requests:
                 info["pae_missing_examples"] = pae_missing[:5]
                 info["pae_check"] += "；inputs_glob 模式不拒绝（历史结果），但它们无法参与 ipSAE 第二轴"
