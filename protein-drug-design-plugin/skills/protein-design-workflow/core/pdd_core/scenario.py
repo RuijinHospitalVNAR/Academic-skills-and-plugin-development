@@ -129,8 +129,10 @@ class Scenario:
             g = d.get("gates", {}).get(gname, {})
             if g.get("source") == "s00" and not cal["background"]["strata"]:
                 errs.append(f"gates.{gname}.source=s00 但 calibration.background.strata 为空")
-        # ipSAE 第二轴线（按引擎 × 体系）：引用的引擎 / 体系必须已声明；弃置线须小于复核线
+        # ipSAE 第二轴线（按引擎 × 体系 × 口径）：引用的引擎 / 体系必须已声明；弃置线须小于复核线；
+        # 线的口径必须与 geometry.ipsae.variant 一致（口径不同的线数值不可比，validate 直接拒绝）
         g05 = d.get("gates", {}).get("s05") or {}
+        eff_variant = ((d.get("geometry") or {}).get("ipsae") or {}).get("variant") or "max"
         engine_names = set(self.engines())
         for ekey, per_asm in (g05.get("ipsae") or {}).items():
             if ekey not in engine_names:
@@ -141,9 +143,17 @@ class Scenario:
                 dv, rv = (node or {}).get("discard"), (node or {}).get("review")
                 if dv is not None and rv is not None and not dv < rv:
                     errs.append(f"gates.s05.ipsae.{ekey}.{aname}: ipSAE 弃置线 {dv} 须小于复核线 {rv}")
+                lv = (node or {}).get("variant") or "max"
+                if (node or {}).get("discard") is not None and lv != eff_variant:
+                    errs.append(f"gates.s05.ipsae.{ekey}.{aname}: 线的口径是 {lv}，但场景 "
+                                f"geometry.ipsae.variant={eff_variant}——口径不一致的线不生效，请改写一致")
         dv, rv = g05.get("ipsae_discard"), g05.get("ipsae_review")
-        if dv is not None and rv is not None and not dv < rv:
-            errs.append(f"gates.s05: ipSAE 弃置线 {dv} 须小于复核线 {rv}")
+        if (dv is not None or rv is not None):
+            if dv is not None and rv is not None and not dv < rv:
+                errs.append(f"gates.s05: ipSAE 弃置线 {dv} 须小于复核线 {rv}")
+            if eff_variant != "max":
+                errs.append(f"gates.s05: 不分引擎 / 体系的 ipSAE 简写线按 max 口径标定，而场景 "
+                            f"geometry.ipsae.variant={eff_variant}——请改写为 gates.s05.ipsae 嵌套形式并标明口径")
         # 调度策略只选择子集，不改变原协议的种子身份；近门 / 晋级只能是 ipTM 轴的门（ipSAE 不驱动补种子）
         from .calibration import SCHEDULING_GATE_KEYS
         for pname, cfg in (d.get("scheduling", {}).get("protocols", {}) or {}).items():

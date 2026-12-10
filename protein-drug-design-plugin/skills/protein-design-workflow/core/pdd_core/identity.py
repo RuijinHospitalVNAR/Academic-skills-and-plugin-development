@@ -210,6 +210,12 @@ def register(scn: Scenario, out_dir: str, *, engine_key: str, protocol: str,
     pae_required = bool(pae_min) and len(proto_seeds) >= int(pae_min)
     pae_flag = engine.get("pae_run_flag") or "--need_atom_confidence true"
     pae_missing: List[str] = []
+    # ipSAE 门已启用的引擎 × 体系：登记时把 PAE 与结构一并登记（路径 + sha），复用时逐文件核验
+    from .labeling import ipsae_lines
+    ipsae_on = any(v is not None for v in ipsae_lines(
+        scn, {}, engine_key=engine_key,
+        assembly=scn.protocol(protocol).get("assembly", "binary")))
+    ipsae_missing: List[str] = []
     requests_in = _input_records(scn, engine_key, protocol, inputs_glob, requests)
     scanned = R.scan_records(results_glob, engine, sample=0)
     by_key: Dict[tuple, Dict[str, Any]] = {}
@@ -240,16 +246,27 @@ def register(scn: Scenario, out_dir: str, *, engine_key: str, protocol: str,
                              f"（{owner[:12]}… 与 {req['fingerprint'][:12]}…），拒绝登记")
         claimed[rec["summary_path"]] = req["fingerprint"]
         seen.add(pair)
-        if pae_required:
-            fd = R.full_data_path(rec["summary_path"], engine, rec.get("sample"))
-            if fd is None:
-                pae_missing.append(rec["summary_path"])
-                if requests:
-                    continue  # 提交清单模式：缺 PAE 不登记（随后整体拒绝并要求带开关重跑）；
-                              # inputs_glob 模式登记但计数告警（历史结果无法事后补算）
+        fd = rec.get("full_data") or R.full_data_path(rec["summary_path"], engine, rec.get("sample"))
+        st = rec.get("structure")
+        if pae_required and fd is None:
+            pae_missing.append(rec["summary_path"])
+            if requests:
+                continue  # 提交清单模式：缺 PAE 不登记（随后整体拒绝并要求带开关重跑）；
+                          # inputs_glob 模式登记但计数告警（历史结果无法事后补算）
+        if ipsae_on and (fd is None or st is None):
+            # ipSAE 门已启用的引擎 × 体系：PAE 与结构缺一不可——该 seed 不进缓存（带原料重跑后再登记）
+            ipsae_missing.append(f"{key[0]} seed {key[1]}（{'缺 PAE' if fd is None else '缺结构文件'}）")
+            continue
         rows.append({**req, "iptm": finite(rec["iptm"], f"结果 iptm（{key}）"),
                      "result_path": rec["summary_path"],
-                     "result_sha256": file_sha256(rec["summary_path"])})
+                     "result_sha256": file_sha256(rec["summary_path"]),
+                     **({"pae_path": fd, "pae_sha256": file_sha256(fd),
+                         "structure_path": st, "structure_sha256": file_sha256(st)} if fd and st else {})})
+    if ipsae_on and ipsae_missing:
+        raise ValueError(f"ipSAE 原料不完整：引擎 {engine_key!r} 协议 {protocol!r} 的 ipSAE 门已启用，"
+                         f"以下 {len(ipsae_missing)} 份结果缺 PAE 或结构文件，拒绝登记（前 3 项: "
+                         f"{ipsae_missing[:3]}）。ipSAE 复用必须连同 PAE 与结构一起登记核验，"
+                         "否则改写 PAE 即可静默操纵复用读数（PASS ↔ DROP）")
     if pae_required and pae_missing and requests:
         raise ValueError(
             f"PAE 政策：引擎 {engine_key!r} 协议 {protocol!r} 共 {len(proto_seeds)} seeds"

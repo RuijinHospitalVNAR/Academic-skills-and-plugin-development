@@ -319,6 +319,8 @@
                   "properties": {
                     "discard": {"type": ["number", "null"]},
                     "review": {"type": ["number", "null"]},
+                    "variant": {"type": "string", "enum": ["max", "asym", "min"], "default": "max",
+                                "description": "本线的标定口径；必须与 geometry.ipsae.variant 一致，否则该线不生效（数值不可比）"},
                     "source": {"type": "string", "enum": ["s00", "manual"], "default": "manual"},
                     "note": {"type": "string"}
                   }
@@ -392,8 +394,10 @@
           "properties": {
             "report": {"type": "boolean", "default": false,
                        "description": "true = 只要引擎输出了 full_data 就计算并报告 ipSAE（label 的 median_ipsae 列、geometry 明细列）；不判门，缺 full_data 的样本留空、不影响判定。每份含 PAE 的结果多耗约 0.2–0.3 s"},
-            "variant": {"type": "string", "enum": ["max", "asym"], "default": "max",
-                        "description": "判读口径：max = 双向取大；asym = binder→target 方向。两个方向与 d0chn 变体都保留在明细列"},
+            "variant": {"type": "string", "enum": ["max", "asym", "min"], "default": "max",
+                        "description": "判读口径：max = 双向取大；asym = binder→target 方向；min = 双向取小（把较弱方向的不确定性带进判定，用于复核两方向差异大的候选；Dunbrack 主表输出双向值）。两个方向、max 与 min 都保留在明细列；ipSAE 门线绑定其标定时的口径，与这里不一致的线不生效"},
+            "min_seed_coverage": {"type": ["number", "null"], "minimum": 0, "maximum": 1, "default": 0.6,
+                                  "description": "ipSAE 轴启用时的最低 PAE 覆盖：可判 seed 数 / 期望 seed 数 低于此值 → INCOMPLETE（不给 S1 晋级信号），防止「5 个 seed 只有 1 个带 PAE」的候选带着 ipTM 的 PASS 混过去；null/缺省 = 0.6"},
             "note": {"type": "string"}
           }
         },

@@ -83,7 +83,9 @@ def load_request_map(request_paths: List[str]) -> Dict[ManifestKey, Dict[str, An
                    "assembly": req.get("assembly"), "fingerprint": req.get("fingerprint"),
                    "base_fingerprint": req.get("base_fingerprint"), "seed": seed,
                    "reused": bool(req.get("reused")),
-                   "result_path": req.get("result_path"), "result_sha256": req.get("result_sha256")}
+                   "result_path": req.get("result_path"), "result_sha256": req.get("result_sha256"),
+                   "pae_path": req.get("pae_path"), "pae_sha256": req.get("pae_sha256"),
+                   "structure_path": req.get("structure_path"), "structure_sha256": req.get("structure_sha256")}
     return out
 
 
@@ -155,6 +157,52 @@ def registered_reused_paths(request_paths: Optional[List[str]], *,
     return {p for p, _ in reused_results(request_paths or [], engine_key=engine_key)}
 
 
+def reused_assets(request_paths: Optional[List[str]], *,
+                  engine_key: Optional[str] = None) -> Dict[str, Dict[str, str]]:
+    """历史复用结果登记过的 ipSAE 原料：{summary 绝对路径: {"pae": 路径, "structure": 路径}}。
+
+    v0.9.16：登记行可带 pae_path / pae_sha256 / structure_path / structure_sha256（cache 登记启用 ipSAE 的
+    引擎时写入）。本函数核验**内容**（sha 与登记时不一致 → 报错：登记后 PAE / 结构被改动，PASS ↔ DROP 可以
+    被这样操纵，必须拒绝）；文件缺失 → 不进映射（该 seed 的 ipSAE 按缺原料处理，ipTM 复用不受影响）。
+    """
+    out: Dict[str, Dict[str, str]] = {}
+    for meta in iter_manifest(request_paths or []):
+        if not meta["reused"] or not meta.get("pae_path") or not meta.get("structure_path"):
+            continue
+        if engine_key is not None and meta["engine_key"] != engine_key:
+            continue
+        sp = os.path.abspath(os.path.expanduser(meta["result_path"]))
+        if not os.path.isfile(sp):
+            continue  # summary 缺失由 reused_result_inputs / 缺结果逻辑处理
+        assets: Dict[str, str] = {}
+        for path, sha, what in ((meta["pae_path"], meta.get("pae_sha256"), "PAE"),
+                                (meta["structure_path"], meta.get("structure_sha256"), "结构")):
+            path = os.path.abspath(os.path.expanduser(path))
+            if not os.path.isfile(path):
+                # 登记时原料存在、复用时消失 = 被移走 / 删除（删掉 PAE 即可把 DROP 洗成 ipTM-only 的 PASS）→ 拒绝
+                raise ValueError(f"历史复用作业登记的 {what} 文件缺失：{path}；该结果登记时带 ipSAE 原料，"
+                                 "复用时必须原样存在（恢复文件或重新 cache 登记后再打标）")
+            if sha and file_sha256(path) != sha:
+                raise ValueError(f"历史复用的 ipSAE 原料内容已改变（{what}）：{path}；登记后被改动会让 "
+                                 "PASS ↔ DROP 被静默操纵，拒绝打标——请重新 cache 登记或恢复文件")
+            assets[what] = path
+        out[sp] = {"pae": assets["PAE"], "structure": assets["结构"]}
+    return out
+
+
+def check_reused_assets(rec: Dict[str, Any], asset_map: Dict[str, Dict[str, str]]) -> None:
+    """扫描解析到的 full_data / 结构必须与登记过的路径一致；不一致 = 目录内容被改动，拒绝。"""
+    a = asset_map.get(os.path.abspath(os.path.expanduser(rec["summary_path"])))
+    if a is None:
+        return
+    if rec.get("full_data") != a["pae"]:
+        raise ValueError(f"历史复用结果 {rec['summary_path']} 的 PAE 与登记不一致：登记 {a['pae']}，"
+                         f"现在解析到 {rec.get('full_data')}——目录内容已改变，拒绝打标")
+    if rec.get("structure") != a["structure"]:
+        raise ValueError(f"历史复用结果 {rec['summary_path']} 的结构与登记不一致：登记 {a['structure']}，"
+                         f"现在解析到 {rec.get('structure')}——目录内容已改变，拒绝打标")
+
+
 def planned_jobs(request_paths: List[str], *, engine_key: str, protocol: Optional[str] = None) -> List[Dict[str, Any]]:
     """清单中属于本引擎（和协议）的计划作业；用于区分「空清单」与「无匹配结果」。"""
     return [m for m in iter_manifest(request_paths)
@@ -185,35 +233,40 @@ def ipsae_lines(scn: Scenario, thresholds: Dict[str, Any], *, engine_key: Option
                 assembly: Optional[str] = None) -> Tuple[Optional[float], Optional[float]]:
     """ipSAE 轴的弃置线 / 复核线；两条都是 None = 该引擎 / 体系不启用 ipSAE 轴。
 
-    查找顺序:
-      1. 阈值表的 `s05_ipsae_discard` / `s05_ipsae_review`（表自身的 engine_key / protocol 已由 check_thresholds 核对）；
-      2. 场景 `gates.s05.ipsae[engine_key][assembly]`——**按引擎 × 体系分别标定**：同一引擎的二元 / 三元
-         复合物 PAE 分布不同，不同引擎之间更不可比；
-      3. 场景 `gates.s05.ipsae_discard` / `ipsae_review`——不分引擎 / 体系的简写，只适合单引擎单体系的场景。
-    calibrate 的分位规则只派生 ipTM 线——ipSAE 线来自对照 / WT / 背景基线，人工写进场景 gates。
+    **线只属于场景 gates，按「引擎 × 体系 × 计分口径」三重绑定**：
+      `gates.s05.ipsae[engine_key][assembly] = {discard, review, variant, source}`。
+    口径（variant）必须与场景 `geometry.ipsae.variant` 一致——0.150/0.453 是 max 口径标定的，换口径数值不可比。
+    **阈值表不再携带 ipSAE 线**（v0.9.16）：表的表头（引擎 / 协议）与线的适用范围本就无关，裸线曾把
+    OD 二元的线泄漏给 Mol-1 三元；ipSAE 线也不是 calibrate 派生的，表里带它没有任何合法用途。
+    不分引擎 / 体系的简写 `gates.s05.ipsae_discard / ipsae_review` 仍可用，但只适合单引擎单体系场景，
+    且口径固定按 max（场景 variant ≠ max 时必须在 validate 改写为嵌套形式）。
     """
     t = thresholds.get("thresholds") or {}
-    from_table: List[Optional[float]] = []
     for key in ("s05_ipsae_discard", "s05_ipsae_review"):
-        node = t.get(key)
-        v = node.get("value") if isinstance(node, dict) else node
-        from_table.append(finite(v, f"阈值 {key}") if v is not None else None)
-    if from_table[0] is not None or from_table[1] is not None:
-        return from_table[0], from_table[1]
+        if key in t:
+            raise ValueError(
+                f"阈值表含 {key}：ipSAE 线只属于场景 gates.s05.ipsae（按 引擎 × 体系 × 口径 标定），"
+                "阈值表不再携带——裸线会跨体系 / 跨引擎泄漏（如把 OD 二元的线套到 Mol-1 三元）。"
+                "请把线写进 scenario.yaml 后重新打标")
+    variant = scn.get("geometry", "ipsae", "variant", default="max") or "max"
     gate = scn.get("gates", "s05") or {}
-    candidates: List[Tuple[str, str, Dict[str, Any]]] = []
     if engine_key is not None and assembly is not None:
-        specific = ((gate.get("ipsae") or {}).get(engine_key) or {}).get(assembly)
-        if isinstance(specific, dict) and specific.get("source", "manual") in ("s00", "manual"):
-            candidates.append(("discard", "review", specific))
-    if gate.get("source") in ("s00", "manual"):
-        candidates.append(("ipsae_discard", "ipsae_review", gate))
-    for f_discard, f_review, node in candidates:
-        vals: List[Optional[float]] = []
-        for field, what in ((f_discard, "ipSAE 弃置线"), (f_review, "ipSAE 复核线")):
-            v = node.get(field)
-            vals.append(finite(v, f"gates.s05 {what}（{engine_key or '任意引擎'}/{assembly or '任意体系'}）")
-                        if v is not None else None)
+        spec = (gate.get("ipsae") or {}).get(engine_key, {}).get(assembly)
+        if isinstance(spec, dict) and spec.get("source", "manual") in ("s00", "manual"):
+            if (spec.get("variant") or "max") != variant:
+                return None, None  # 口径不同：该线对本场景不生效（validate 会先报配置不一致）
+            vals: List[Optional[float]] = []
+            for field, what in (("discard", "ipSAE 弃置线"), ("review", "ipSAE 复核线")):
+                v = spec.get(field)
+                vals.append(finite(v, f"gates.s05.ipsae.{engine_key}.{assembly} {what}")
+                            if v is not None else None)
+            if vals[0] is not None or vals[1] is not None:
+                return vals[0], vals[1]
+    if gate.get("source") in ("s00", "manual") and variant == "max":
+        vals = []
+        for field, what in (("ipsae_discard", "ipSAE 弃置线"), ("ipsae_review", "ipSAE 复核线")):
+            v = gate.get(field)
+            vals.append(finite(v, f"gates.s05 {what}") if v is not None else None)
         if vals[0] is not None or vals[1] is not None:
             return vals[0], vals[1]
     return None, None
@@ -229,8 +282,9 @@ def _chain_roles(scn: Scenario, assembly: str) -> Tuple[str, str]:
     return b, t
 
 
-def _ipsae_reading(rec: Dict[str, Any], binder: str, target: str, variant: str) -> Tuple[Optional[float], Optional[str]]:
-    """一条结果记录的 ipSAE 判读值；缺原料 / 计算失败 → (None, 原因)，不编数。"""
+def _ipsae_reading(rec: Dict[str, Any], binder: str, target: str,
+                   variant: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """一条结果记录的 ipSAE 读数（保留全部口径：max / asym / reverse / min）；缺原料 / 计算失败 → (None, 原因)。"""
     if not rec.get("full_data"):
         return None, "no_full_data(引擎未输出 PAE)"
     if not rec.get("structure"):
@@ -239,8 +293,27 @@ def _ipsae_reading(rec: Dict[str, Any], binder: str, target: str, variant: str) 
         vals = ipsae.compute(rec["full_data"], rec["structure"], binder, target)
     except Exception as e:  # noqa: BLE001
         return None, f"ipsae_error({str(e)[:60]})"
-    v = ipsae.select(vals, variant)
-    return v, (None if v is not None else f"ipsae_missing(官方主表无 {variant} 读数)")
+    if ipsae.select(vals, variant) is None:
+        return None, f"ipsae_missing(官方主表无 {variant} 读数)"
+    return vals, None
+
+
+def _ipsae_medians(groups: Dict[int, List[Dict[str, Any]]], variant: str) -> Optional[float]:
+    """ipSAE 聚合：同 seed 取中位，再对 seed 取中位；variant 决定判读列。"""
+    key = {"max": "ipsae_max", "asym": "ipsae_asym", "min": "ipsae_min"}[variant]
+    per_seed: Dict[int, List[float]] = {}
+    for seed, readings in groups.items():
+        vals = [r[key] for r in readings if r.get(key) is not None]
+        if vals:
+            per_seed[seed] = [statistics.median(vals)]
+    return R.median_of_seed_medians(per_seed) if per_seed else None
+
+
+def _ipsae_coverage_floor(min_coverage: float, expected_seeds: Set[int], n_iptm: int) -> int:
+    """ipSAE 可判 seed 数的下限（绝对个数）：期望 seed 集合存在时按覆盖率 × 期望数，否则按 ipTM seed 数。"""
+    base = len(expected_seeds) if expected_seeds else n_iptm
+    import math
+    return max(1, math.ceil(min_coverage * base))
 
 
 def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *,
@@ -272,7 +345,10 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
 
     use_ipsae = any(l is not None for a in list(scn.assemblies()) + [default_assembly] for l in _lines_for(a))
     ipsae_variant = scn.get("geometry", "ipsae", "variant", default="max") or "max"
+    if ipsae_variant not in ipsae.VARIANTS:
+        raise ValueError(f"geometry.ipsae.variant 只能是 {ipsae.VARIANTS}，实际 {ipsae_variant!r}")
     report_ipsae = use_ipsae or bool(scn.get("geometry", "ipsae", "report"))
+    ipsae_min_coverage = float(scn.get("geometry", "ipsae", "min_seed_coverage", default=0.6))
     floor_raw, axis2_raw = t.get("s1_pool_floor", {}).get("value"), t.get("s1_axis2_highconf", {}).get("value")
     floor = finite(floor_raw, "s1_pool_floor") if floor_raw is not None else None
     axis2 = finite(axis2_raw, "s1_axis2_highconf") if axis2_raw is not None else None
@@ -281,6 +357,8 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
     job_map = load_request_map(requests) if use_manifest else {}
     # 历史复用作业只接受清单里已登记（并核验过内容）的文件：扫描范围里的同名同 seed 未登记文件不认领、不顶替
     registered = registered_reused_paths(requests, engine_key=engine_key) if use_manifest else set()
+    # 历史复用结果登记过的 ipSAE 原料（PAE / 结构）：核验内容与解析一致性，防止 PASS ↔ DROP 被静默操纵
+    asset_map = reused_assets(requests, engine_key=engine_key) if use_manifest else {}
 
     # key = (candidate, engine_key, protocol, assembly, base_fingerprint) → {seed: [readings]}
     groups: Dict[Tuple[str, str, str, str, Optional[str]], Dict[int, List[float]]] = {}
@@ -294,8 +372,6 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
     ipsae_groups: Dict[Tuple[str, str, str, str, Optional[str]], Dict[int, List[float]]] = {}
     ipsae_bad: Dict[Tuple[str, str, str, str, Optional[str]], Dict[int, str]] = {}
     roles: Dict[str, Tuple[str, str]] = {}
-    if report_ipsae:
-        ipsae.select({"ipsae_max": None, "ipsae_asym": None}, ipsae_variant)  # 口径非法 → 立即报错
     if use_manifest:
         # 清单即预期结果集合：先把本引擎/协议的全部 (作业, seed) 登记为空组，没结果也要出行
         for (ekey_m, proto_m, job, seed), meta in sorted(job_map.items(), key=lambda kv: tuple(str(x) for x in kv[0])):
@@ -336,17 +412,19 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
                 if meta["reused"] and sp not in registered:
                     unregistered[key] = unregistered.get(key, 0) + 1
                     continue
+                if meta["reused"]:
+                    check_reused_assets(rec, asset_map)
                 scanned.setdefault(key, set()).add(int(rec["seed"]))
             else:
                 key = (job, engine_key, protocol, default_assembly, None)
             if report_ipsae:
                 if key[3] not in roles:
                     roles[key[3]] = _chain_roles(scn, key[3])
-                ival, iwhy = _ipsae_reading(rec, *roles[key[3]], variant=ipsae_variant)
-                if ival is None:
+                vals, iwhy = _ipsae_reading(rec, *roles[key[3]], variant=ipsae_variant)
+                if vals is None:
                     ipsae_bad.setdefault(key, {})[int(rec["seed"])] = iwhy or "unknown"
                 else:
-                    ipsae_groups.setdefault(key, {}).setdefault(int(rec["seed"]), []).append(ival)
+                    ipsae_groups.setdefault(key, {}).setdefault(int(rec["seed"]), []).append(vals)
             v = rec.get(metric)
             try:
                 fv = finite(v, metric)
@@ -375,14 +453,22 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
                  if n_unregistered else "")
         ip_readings = ipsae_groups.get(key, {})
         ip_bad = ipsae_bad.get(key, {})
-        n_ip_seeds = len({s for s, v in ip_readings.items() if _median(v) is not None})
-        med_ip = R.median_of_seed_medians(ip_readings) if n_ip_seeds else None
+        n_ip_seeds = len({s for s, v in ip_readings.items()
+                          if any(r.get({"max": "ipsae_max", "asym": "ipsae_asym", "min": "ipsae_min"}[ipsae_variant])
+                                 is not None for r in v)})
+        med_ip = _ipsae_medians(ip_readings, ipsae_variant) if n_ip_seeds else None
         med_ip_txt = round(med_ip, 6) if med_ip is not None else None
+        # 全部口径的中位（复核表用：max / asym / min 并排；口径名写进列名，min-max 差值在导出侧可算）
+        med_by_var = {v: _ipsae_medians(ip_readings, v) for v in ("max", "asym", "min")}
+        ip_cols = {"median_ipsae": med_ip_txt, "ipsae_variant": ipsae_variant,
+                   "median_ipsae_max": (round(med_by_var["max"], 6) if med_by_var["max"] is not None else None),
+                   "median_ipsae_asym": (round(med_by_var["asym"], 6) if med_by_var["asym"] is not None else None),
+                   "median_ipsae_min": (round(med_by_var["min"], 6) if med_by_var["min"] is not None else None),
+                   "n_ipsae_seeds": n_ip_seeds,
+                   "ipsae_missing_seeds": _seeds_text(ip_bad)}
         # 门线按本行所属体系解析：二元与三元复合物的 ipSAE 分布不同，不能互套
         i_d, i_r = _lines_for(asm)
         axis_on = i_d is not None or i_r is not None
-        ip_cols = {"median_ipsae": med_ip_txt, "n_ipsae_seeds": n_ip_seeds,
-                   "ipsae_missing_seeds": _seeds_text(ip_bad)}
         row: Dict[str, Any] = {"candidate": cand, "engine_key": ekey, "protocol": proto, "assembly": asm,
                                "base_fingerprint": base_fp, "n_seeds": len(vals),
                                "n_expected_seeds": len(expected_seeds) or None,
@@ -419,6 +505,14 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
                 row.update({**ip_cols, "median_iptm": round(med, 6), "s05_iptm": None, "ipsae": None,
                             **no_gates, "s05": INCOMPLETE, "status": INCOMPLETE,
                             "reason": f"ipSAE 轴已启用但没有任何可计算的读数（{why}），不下结论" + notes})
+            elif axis_on and n_ip_seeds < _ipsae_coverage_floor(ipsae_min_coverage, expected_seeds, len(vals)):
+                # PAE 覆盖下限（v0.9.16）：可判 ipSAE 的 seed 占比不足 → INCOMPLETE（不是带着少数 seed 的 PASS；
+                # S1 晋级列同样为空，只读晋级列的下游不会漏掉覆盖不足信号）
+                row.update({**ip_cols, "median_iptm": round(med, 6), "s05_iptm": None, "ipsae": None,
+                            **no_gates, "s05": INCOMPLETE, "status": INCOMPLETE,
+                            "reason": f"ipSAE 覆盖不足：可判 seed {n_ip_seeds}"
+                                      f"/{len(expected_seeds) or len(vals)}（下限 {ipsae_min_coverage:.0%}），"
+                                      "不下结论；缺 PAE 的 seed 须带开关重跑" + notes})
             else:
                 iptm_state = "DROP" if med < d_line else ("REVIEW" if med < r_line else "PASS")
                 ip_state = None
@@ -454,7 +548,8 @@ def _write_csv(path: str, rows: List[Dict[str, Any]]) -> None:
     """即使本轮无行也写表头：旧 CSV 会被覆盖，不会被当成本轮产物。"""
     fields = ["candidate", "base_fingerprint", "engine_key", "protocol", "assembly", "n_seeds",
               "n_expected_seeds", "n_readings", "n_bad_readings", "n_misplaced", "n_unregistered", "missing_seeds",
-              "median_iptm", "median_ipsae", "s05_iptm", "ipsae", "n_ipsae_seeds", "ipsae_missing_seeds",
+              "median_iptm", "median_ipsae", "ipsae_variant", "median_ipsae_max", "median_ipsae_asym",
+              "median_ipsae_min", "s05_iptm", "ipsae", "n_ipsae_seeds", "ipsae_missing_seeds",
               "s05", "s1_in_pool", "s1_axis2_highconf", "status", "reason", "jobs"]
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with open(path, "w", newline="", encoding="utf-8") as fh:

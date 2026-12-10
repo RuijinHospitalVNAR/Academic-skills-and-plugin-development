@@ -73,8 +73,12 @@ python3 $CORE/pdd.py label --scenario $S --thresholds <面板目录>/s00_thresho
 # 3b) ipSAE 第二轴：OpenDDE 二元结果（--engine orthogonal 时自动启用 gates.s05.ipsae.orthogonal.binary 的线）
 python3 $CORE/pdd.py label --scenario $S --engine orthogonal --protocol s1 --thresholds <OD 的阈值表> \
        --results '<OD 二元结果 glob>' --csv labels_od.csv
-# 输出多出 median_ipsae / s05_iptm / ipsae / n_ipsae_seeds / ipsae_missing_seeds；s05 = ipTM 轴与 ipSAE 轴中较差者
-# 启用后没有任何可算读数的 OD 结果判 INCOMPLETE（不静默放行）；部分 seed 缺读数 → 用其余 seed 判并在 reason 注明
+# 输出多出 median_ipsae / ipsae_variant / median_ipsae_max / median_ipsae_asym / median_ipsae_min /
+#    n_ipsae_seeds / ipsae_missing_seeds；s05 = ipTM 轴与 ipSAE 轴中较差者
+# ⚠️ 复核两方向分歧大的候选：看 median_ipsae_min 与 min−max 差值（min 低 = binder 与受体对界面的自信程度不对称）；
+#    min 先作复核列、不立门——待流式验证命中率数据（同名额下 max vs min 各自捞到 / 漏掉哪些阳性）再评估
+# 启用后没有任何可算读数的 OD 结果判 INCOMPLETE（不静默放行）；可判 seed 占比 < min_seed_coverage（默认 0.6）
+#    → 同样 INCOMPLETE 且不给 S1 晋级信号；阈值表不再携带 ipSAE 线（裸线曾跨体系泄漏），线只属于场景 gates
 # ⚠️ 阈值表要属于 OD：Mol-1 的表会被 check_thresholds 按表的 engine_key 拒绝（跨引擎门值不可比）
 # 2026-12-10 真实 S1 OD 100s 结果（18 候选 × 100 seeds）在本线下的分布：PASS 2（c0062 0.658、c0077 0.518）/ REVIEW 1（c0027）/ DROP 15
 #

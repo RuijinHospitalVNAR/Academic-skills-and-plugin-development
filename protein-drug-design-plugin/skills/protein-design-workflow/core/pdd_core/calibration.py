@@ -31,18 +31,8 @@ GATE_KEYS = {
 }
 # 调度（近门 / 晋级补种子）只看 ipTM 轴的键：ipSAE 是打标侧的第二轴，门线口径不同，不得拿去比 ipTM 中位数
 SCHEDULING_GATE_KEYS = ("s05_discard", "s05_review", "s1_pool_floor", "s1_axis2_highconf")
-IPSAE_KEYS = ("s05_ipsae_discard", "s05_ipsae_review")
-
-
-def scenario_ipsae_values(scn: Any) -> set:
-    """场景 gates 里出现过的全部 ipSAE 线（不分引擎的简写 + 按「引擎 × 体系」的嵌套形式）。"""
-    gate = scn.get("gates", "s05") or {}
-    vals = {gate.get("ipsae_discard"), gate.get("ipsae_review")}
-    for per_asm in (gate.get("ipsae") or {}).values():
-        for node in (per_asm or {}).values():
-            if isinstance(node, dict):
-                vals |= {node.get("discard"), node.get("review")}
-    return {float(v) for v in vals if isinstance(v, (int, float)) and not isinstance(v, bool)}
+# v0.9.16 起阈值表不再携带 ipSAE 线（只属于场景 gates，按 引擎 × 体系 × 口径 绑定）
+TABLE_FORBIDDEN_KEYS = ("s05_ipsae_discard", "s05_ipsae_review")
 
 DEFAULT_RULES: Dict[str, Any] = {
     "s05_discard": {"quantiles": [50, 60]},
@@ -343,6 +333,11 @@ def threshold_status(scn: Scenario, protocol: str, engine_keys: List[str],
     if status != "ready":
         hard.append(f"阈值表状态为 {status!r}（{thresholds.get('provisional_causes') or '缺对照/分离度未通过'}），"
                     "不得用于补种子或打标；先补齐对照并重跑 calibrate")
+    # v0.9.16：ipSAE 线不再属于阈值表（裸线曾跨体系 / 跨引擎泄漏）——只允许写在场景 gates.s05.ipsae
+    for key in TABLE_FORBIDDEN_KEYS:
+        if key in (thresholds.get("thresholds") or {}):
+            hard.append(f"阈值表含 {key}：ipSAE 线只属于场景 gates.s05.ipsae（按 引擎 × 体系 × 口径 标定），"
+                        "阈值表不再携带；请把线写进 scenario.yaml 后重新打标")
     values: Dict[str, float] = {}
     for key in GATE_KEYS:
         node = (thresholds.get("thresholds") or {}).get(key)
@@ -357,8 +352,6 @@ def threshold_status(scn: Scenario, protocol: str, engine_keys: List[str],
     if thresholds.get("accepted") is not True:
         mismatch = []
         for key, v in values.items():
-            if key in IPSAE_KEYS and v in scenario_ipsae_values(scn):
-                continue  # ipSAE 线可写成「引擎 × 体系」的嵌套形式：与场景里任一条一致即视为与正式门一致
             stage, field = GATE_KEYS[key]
             gate = (scn.get("gates", stage) or {})
             gate_v = gate.get(field)

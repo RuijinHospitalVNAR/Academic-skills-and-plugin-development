@@ -178,7 +178,10 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
                         "seed": seed, "job_name": row["job_name"], "fingerprint": row["fingerprint"],
                         "base_fingerprint": row["base_fingerprint"], "reused": True,
                         "result_path": row["result_path"], "result_sha256": row["result_sha256"],
-                        "cached_iptm": row["iptm"]})
+                        "cached_iptm": row["iptm"],
+                        **({"pae_path": row["pae_path"], "pae_sha256": row["pae_sha256"],
+                            "structure_path": row["structure_path"], "structure_sha256": row["structure_sha256"]}
+                           if row.get("pae_path") and row.get("structure_path") else {})})
                     n_reused_rows += 1
             median = R.median_of_seed_medians(per_seed)
             n_readings = sum(len(v) for v in per_seed.values())

@@ -469,10 +469,12 @@ def collect_records(scn: Scenario, root: str, *, engine_key: str = "primary",
     job_map = {}
     registered: set = set()
     if use_manifest:
-        from .labeling import load_request_map, lookup_meta, registered_reused_paths, reused_result_inputs
+        from .labeling import (load_request_map, lookup_meta, registered_reused_paths, reused_result_inputs,
+                               reused_assets, check_reused_assets)
         job_map = load_request_map(requests)
         extra_inputs = reused_result_inputs(requests, engine_key=engine_key)
         registered = registered_reused_paths(requests, engine_key=engine_key)
+        asset_map = reused_assets(requests, engine_key=engine_key)
     else:
         extra_inputs = []
     recs: List[Dict[str, Any]] = []
@@ -494,6 +496,8 @@ def collect_records(scn: Scenario, root: str, *, engine_key: str = "primary",
                     continue  # 不在清单内（含放错目录的结果）→ 不认领
                 if meta["reused"] and sp not in registered:
                     continue  # 历史复用只认清单登记过的文件；未登记文件不顶替，该 seed 留待合成缺结果记录
+                if meta["reused"]:
+                    check_reused_assets(rec, asset_map)
                 covered.add((rec["job"], int(rec["seed"])))
                 recs.append({"candidate": meta["id"], "base_fingerprint": meta["base_fingerprint"],
                              "protocol": meta["protocol"], "engine_key": meta["engine_key"],
@@ -596,7 +600,8 @@ def evaluate_batch(scn: Scenario, records: List[Dict[str, Any]], *, assembly: st
                                 "jobs": ";".join(sorted({r.get("job", "") for r in rs if r.get("job")})),
                                 "role": ok[0].get("role") if ok else (rs[0].get("role") if rs else None)}
         if ok:
-            for key in ("pair_binder_target", "iptm", "ipsae", "ipsae_asym", "ipsae_max", "ipsae_d0chn_max",
+            for key in ("pair_binder_target", "iptm", "ipsae", "ipsae_asym", "ipsae_max", "ipsae_min",
+                        "ipsae_d0chn_max",
                         "n_contacts_binder", "n_contacts_target",
                         "buried_sasa", "epitope_jaccard", "epitope_core_coverage", "pocket_min_dist",
                         "pocket_centroid_dist", "binder_rmsd_vs_ref", "target_superpose_rmsd",
@@ -660,13 +665,14 @@ def evaluate_batch(scn: Scenario, records: List[Dict[str, Any]], *, assembly: st
 
 SUMMARY_FIELDS = ["candidate", "base_fingerprint", "protocol", "engine_key", "n_seeds", "n_expected_seeds",
                   "n", "n_err", "n_missing_results", "missing_seeds", "role", "jobs", "pair_binder_target",
-                  "iptm", "ipsae", "ipsae_max", "ipsae_missing",
+                  "iptm", "ipsae", "ipsae_max", "ipsae_min", "ipsae_missing",
                   "n_contacts_binder", "n_contacts_target", "buried_sasa", "epitope_jaccard",
                   "epitope_core_coverage", "pocket_min_dist", "binder_rmsd_vs_ref", "contact_recall",
                   "min_interchain", "interpenetration_n", "geometry_pass_frac", "n_incomplete", "n_fail",
                   "geometry_status", "geometry_pass", "fails", "missing"]
 SAMPLE_FIELDS = ["candidate", "base_fingerprint", "protocol", "engine_key", "job", "seed", "sample", "structure",
-                 "role", "pair_binder_target", "iptm", "ipsae", "ipsae_asym", "ipsae_max", "ipsae_d0chn_max",
+                 "role", "pair_binder_target", "iptm", "ipsae", "ipsae_asym", "ipsae_max", "ipsae_min",
+                 "ipsae_reverse", "ipsae_d0chn_max",
                  "ipsae_missing", "n_contacts_binder", "n_contacts_target", "buried_sasa",
                  "epitope_jaccard", "pocket_min_dist", "pocket_centroid_dist", "binder_rmsd_vs_ref",
                  "target_superpose_rmsd", "contact_reproduced", "contact_recall", "contact_jaccard",

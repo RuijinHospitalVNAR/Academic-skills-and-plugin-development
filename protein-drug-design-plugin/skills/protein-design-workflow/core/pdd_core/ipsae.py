@@ -27,7 +27,7 @@ from typing import Any, Dict, Optional, Tuple
 VENDOR = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "vendor", "ipsae.py"))
 PAE_CUTOFF = 10.0
 DIST_CUTOFF = 10.0
-VARIANTS = ("max", "asym")
+VARIANTS = ("max", "asym", "min")
 
 _COLS = ("ipsae", "ipsae_d0chn", "ipsae_d0dom", "iptm_af", "iptm_d0chn", "pdockq", "pdockq2", "lis",
          "n0res", "n0chn", "n0dom", "d0res", "d0chn", "d0dom", "nres1", "nres2", "dist1", "dist2")
@@ -93,7 +93,7 @@ def compute(full_data: str, structure: str, binder: str, target: str) -> Dict[st
     """一份 (full_data PAE JSON, 结构文件) → (binder, target) 链对的 ipSAE 读数。
 
     缺 PAE / 链对不在主表 / 官方脚本报错 → 抛 ValueError（调用方记为缺读数，不编数）。
-    返回: ipsae_asym（binder→target）、ipsae_reverse（target→binder）、ipsae_max（双向取大）、
+    返回: ipsae_asym（binder→target）、ipsae_reverse（target→binder）、ipsae_max（双向取大）、ipsae_min（双向取小）、
           ipsae_d0chn_max、ipsae_n0res（取到 max 值的残基对应的界面配对残基数）、ipsae_nres_binder。
     """
     with open(full_data, encoding="utf-8") as fh:
@@ -124,16 +124,18 @@ def compute(full_data: str, structure: str, binder: str, target: str) -> Dict[st
         seen = sorted({k[0] for k in rows} | {k[1] for k in rows})
         raise ValueError(f"官方 ipsae.py 主表没有 ({binder}, {target}) 链对；结构里的链: {seen}")
     r6 = lambda v: None if v is None else round(float(v), 6)  # noqa: E731
+    ip_min = None if (fwd is None or rev is None) else min(fwd["ipsae"], rev["ipsae"])
     return {"ipsae_asym": r6(fwd["ipsae"] if fwd else None),
             "ipsae_reverse": r6(rev["ipsae"] if rev else None),
             "ipsae_max": r6(mx["ipsae"] if mx else None),
+            "ipsae_min": r6(ip_min),
             "ipsae_d0chn_max": r6(mx["ipsae_d0chn"] if mx else None),
             "ipsae_n0res": mx["n0res"] if mx else None,
             "ipsae_nres_binder": fwd["nres1"] if fwd else None}
 
 
 def select(vals: Dict[str, Any], variant: str = "max") -> Optional[float]:
-    """按场景口径取判读值：max = 双向取大；asym = binder→target 方向。"""
+    """按场景口径取判读值：max = 双向取大；asym = binder→target 方向；min = 双向取小（两方向都有才算）。"""
     if variant not in VARIANTS:
         raise ValueError(f"ipsae.variant 只能是 {VARIANTS}，实际 {variant!r}")
-    return vals["ipsae_max"] if variant == "max" else vals["ipsae_asym"]
+    return vals["ipsae_max"] if variant == "max" else vals["ipsae_min"] if variant == "min" else vals["ipsae_asym"]

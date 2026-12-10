@@ -2,7 +2,7 @@
 
 [English](README_EN.md) | 简体中文
 
-蛋白质药物设计**全链路**技能插件（v0.9.15，**48 项技能**）：
+蛋白质药物设计**全链路**技能插件（v0.9.16，**48 项技能**）：
 
 - **计算主线**（5 项自研技能，实证固化）：**序列/结构鉴定 → AI 结构预测与批量分析 → 分子动力学验证 → 结合能与机制深化 → 亲和力成熟**
 - **管理与元技能**（5 项）：skill-manager、periodic-review、project-viz、cognitive-profile、research-dream
@@ -146,6 +146,7 @@ FASTA ──[seq-struct-analysis]──> 家族归属+结构锚点
 
 ## 版本
 
+- **v0.9.16**（2026-12-10）：**七次复查修复（ipSAE 专项）**——① **阈值表不再携带 ipSAE 线**：外部阈值表的裸 `s05_ipsae_*` 线曾跨体系 / 跨引擎泄漏（复现：MC4R 配置下，Mol-1 s3 表头 + OD 二元线 → Mol-1 三元被启用）；ipSAE 线只属于场景 `gates.s05.ipsae`（引擎 × 体系 × **口径**三重绑定，`check_thresholds` 对表内 ipSAE 键显式拒绝）。② **历史复用连同 ipSAE 原料核验**：ipSAE 门启用的引擎 × 体系，`cache` 登记时同时记录 PAE 与结构的路径 + sha256，复用时逐文件核验——改写 PAE（summary 与清单不动即可把 PASS 操纵成 DROP）、改名 / 删除原料文件、解析与登记不一致，一律拒绝打标。③ **PAE 覆盖下限** `geometry.ipsae.min_seed_coverage`（默认 0.6）：第二轴启用时，可判 seed 占比不足 → INCOMPLETE 且不给 S1 晋级信号（复现：5 seed 只有 1 个 PAE → PASS + LOW_SEEDS + s1_in_pool=True 同时出现）。④ **`min` 口径**：`geometry.ipsae.variant` 新增 min（双向取小）；`label` 并排输出 `ipsae_variant` 与 median_ipsae_max / asym / min（口径写进列名）——按评审建议，MC4R 维持 max 门线，min 与 min−max 差值先作两方向分歧候选的人工复核列，待命中率数据再评估立门；三元导出口径以列名为准。自检 [9] 全面扩充（口径绑定拒绝、表带线拒绝、覆盖下限、min 中位、原料登记 / 篡改 / 改名 / 删除）。
 - **v0.9.15**（2026-12-10）：**PAE 政策——Mol-1 ≥5 seeds 的运行必须带 PAE 计算**——引擎新增两个声明字段：`pae_required_min_seeds`（阈值）与 `pae_run_flag`（运行端开关原文）。达到阈值的协议：① `schedule` 在 `requests.jsonl` 每行标注 `pae_required: true` + `pae_run_flag` 并在摘要提示运行端；`build-controls` 对 ≥阈值的对照同样标注并打印提示；② `cache --requests` 登记前用 `full_data_path`（不猜）核验每份结果都带 full_data PAE，**缺 PAE 拒绝登记**并提示带开关重跑；历史结果走的 `--inputs-glob` 模式只计数告警、不拒绝。MC4R / GLP1R / TNFR1 三个场景的 Mol-1（primary）均已声明阈值 5。配套：筛选端原有的「缺 PAE 不静默放行」（第二轴启用后 INCOMPLETE）保持为第二道防线。自检 [9] 新增 PAE 政策用例（5-seed 协议标注 + 缺 PAE 拒绝 + 带 PAE 通过 + inputs_glob 计数 + 3-seed 协议不启用）。
 - **v0.9.14**（2026-12-10）：① **目录级 glob 旁混入非结果文件时不再扫空**（`results.scan_records`）：旧版只有 glob 一个文件都没命中才回退到 `**/summary_glob` 展开——作业目录旁落了一个汇总 CSV，`label` / `geometry` 就会扫出 0 条并把整批判成「无结果」；现在展开结果里有目录就展开子目录，非结果文件由布局正则过滤。② MC4R **三元 ipSAE 全量普查**（OD，只报告、不设门）记入场景说明：pN162 0.662、α-MSH 0.388、setmelanotide 0.351、SHU9119 0.021（同一批的 ipTM 却都在 0.93–0.95，无区分力）；RFD4 三元 c35 0.735 / c44 0.589 / c34 0.191；早期设计集 19 个三元作业（99 份）全部为 0（ipTM 0.59–0.67）。三元仍不设门（无同型阴性；读数是位置置信度，不是激动 / 拮抗）。自检 [8] 增加该 glob 用例。
 - **v0.9.13**（2026-12-10）：**ipSAE 第二轴正式接入 MC4R（按「引擎 × 体系」标定）**——① 核心的 ipSAE 门线改为按 `gates.s05.ipsae.<engine_key>.<assembly>` 分别配置：同一引擎的二元 / 三元复合物、不同引擎之间 PAE 分布都不同，一条线只对标定时的那个组合生效；`label` 按行所属体系解析，没给线的组合只报告不判门。不分引擎的简写 `ipsae_discard / ipsae_review` 保留，优先级：阈值表 → 引擎 × 体系 → 简写。② **堵住 v0.9.12 的一个隐患**：调度（近门 / 晋级补种子）复用了含 ipSAE 键的门名表，配置里把 `near_gate` 写成 `s05_ipsae_discard` 会被放行、然后拿 ipSAE 线去比 ipTM 中位数；现在 `validate` 与运行期都拒绝（`SCHEDULING_GATE_KEYS`），调度表也不再带 ipSAE 线。③ 语义校验：ipSAE 线引用的引擎 / 体系必须已声明、弃置线须小于复核线。④ **MC4R 启用 OpenDDE × 二元**：门线 0.150 / 0.453 由真实数据按 S0.0 同一分位规则派生（背景 = 带 PAE 的 OD 二元设计池 64 个：RFD4 复核池 46 + S1 正交 100s 池 18，设计级取 seed 中位；阳性 pN162 0.544、三个阴性 ≤ 0.039，分离度通过）；在真实 S1 OD 100s 结果（18 候选 × 100 seeds）上 PASS 2 / REVIEW 1 / DROP 15，与独立脚本逐值一致。**Mol-1 与三元只报告**：核查发现 MC4R 的 Mol-1 历史批次（背景 6100 份 + 对照 15 份）全部没有 full_data PAE，启用须以 `--need_atom_confidence true` 补跑对照与背景后定线（步骤写入场景 README）；三元因 pN162 表位不同、无同型阴性而不设门。⑤ 自检：[2] 扩到 19 项（ipSAE 线的引擎 / 体系 / 线序 + 调度隔离）；[9] 增加按引擎 × 体系的解析与不串用断言。MC4R 流程图同步。

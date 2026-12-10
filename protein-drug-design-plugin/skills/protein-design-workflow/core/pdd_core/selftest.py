@@ -153,7 +153,7 @@ def _fake_results(tmp: str) -> None:
 def _expect_error(fn, *args, needle: str = "", what: str = "", **kw) -> None:
     try:
         fn(*args, **kw)
-    except ValueError as e:
+    except (ValueError, ScenarioError) as e:
         if needle and needle not in str(e):
             raise AssertionError(f"{what}: 报错信息应含 {needle!r}，实际: {e}")
         return
@@ -1460,10 +1460,35 @@ def _test_ipsae() -> None:
             header = fh.readline().split(",")
         for col in ("median_ipsae", "s05_iptm", "ipsae", "n_ipsae_seeds", "ipsae_missing_seeds"):
             assert col in header, header
-        # 阈值表里的 ipSAE 线优先于场景 gates
-        thr2 = dict(thr, thresholds={**thr["thresholds"], "s05_ipsae_review": {"value": 0.95}})
-        r2 = {r["candidate"]: r for r in labeling.label(scn, thr2, [pat])}
-        assert r2["cOK"]["ipsae"] == "REVIEW" and r2["cOK"]["s05"] == "REVIEW", r2["cOK"]
+        # 阈值表携带 ipSAE 线 → 一律拒绝（v0.9.16：裸线曾把 OD 二元的线泄漏给 Mol-1 三元；
+        # ipSAE 线只属于场景 gates.s05.ipsae，按 引擎 × 体系 × 口径 绑定）
+        thr_tbl = dict(thr, thresholds={**thr["thresholds"], "s05_ipsae_review": {"value": 0.95}})
+        _expect_error(labeling.label, scn, thr_tbl, [pat], needle="阈值表不再携带", what="表带 ipSAE 线")
+        # 场景 gates 的线改高 → 生效（线的唯一来源是场景）
+        data_hi = json.loads(json.dumps(data))
+        data_hi["gates"]["s05"]["ipsae_review"] = 0.95
+        data_hi["id"] = "ipsae-demo-hi"
+        scn_hi = Scenario.load(_write_scene(tmp, data_hi, name="ipsae-demo-hi"), overrides={"SELFTEST_TMP": tmp})
+        r_hi = {r["candidate"]: r for r in labeling.label(scn_hi, dict(thr, scenario=scn_hi.data["id"]), [pat])}
+        assert r_hi["cOK"]["ipsae"] == "REVIEW" and r_hi["cOK"]["s05"] == "REVIEW", r_hi["cOK"]
+        # 线与口径绑定：同一套线在 asym 场景下不生效（数值不可比）；validate 对口径不一致直接拒绝
+        data_as = json.loads(json.dumps(data))
+        data_as["geometry"]["ipsae"]["variant"] = "asym"
+        data_as["id"] = "ipsae-demo-asym"
+        _expect_error(Scenario.load, _write_scene(tmp, data_as, name="ipsae-demo-asym"),
+                      overrides={"SELFTEST_TMP": tmp},
+                      needle="简写线按 max 口径", what="简写线(max) + 场景 variant=asym")
+        data_n = json.loads(json.dumps(data))
+        data_n["gates"]["s05"] = {"discard": 0.5, "review": 0.8, "source": "manual",
+                                  "ipsae": {"primary": {"binary": {"discard": 0.2, "review": 0.25, "variant": "asym"}}}}
+        data_n["geometry"]["ipsae"]["variant"] = "asym"
+        data_n["id"] = "ipsae-demo-nested"
+        scn_n = Scenario.load(_write_scene(tmp, data_n, name="ipsae-demo-nested"), overrides={"SELFTEST_TMP": tmp})
+        assert labeling.ipsae_lines(scn_n, {}, engine_key="primary", assembly="binary") == (0.2, 0.25)
+        data_mm = json.loads(json.dumps(data_n))
+        data_mm["geometry"]["ipsae"]["variant"] = "max"  # 线是 asym、场景改回 max → validate 拒绝
+        _expect_error(Scenario.load, _write_scene(tmp, data_mm, name="ipsae-demo-mm"),
+                      overrides={"SELFTEST_TMP": tmp}, needle="口径不一致", what="嵌套线口径与场景不一致")
         # 按「引擎 × 体系」分别标定：线不跨引擎、不跨体系（二元的线不套三元）；只给某个体系设线时，
         # 其他体系的行不启用该轴，但同一引擎仍计算并报告读数
         d2 = _synthetic_scenario_dict()
@@ -1519,6 +1544,7 @@ def _test_ipsae() -> None:
         # 口径非法 → 立即报错
         scn.data["geometry"]["ipsae"]["variant"] = "bogus"
         _expect_error(labeling.label, scn, thr, [pat], needle="variant", what="非法 ipSAE 口径")
+        scn.data["geometry"]["ipsae"]["variant"] = "max"  # 恢复，供后续用例使用
 
         # g) geometry：min_ipsae 判门（缺 PAE → INCOMPLETE，不静默放行）；variant 决定口径；只报告不判门
         def geo_scene(criteria: Dict[str, Any], ipsae_cfg: Dict[str, Any], name: str) -> Scenario:
@@ -1611,6 +1637,86 @@ def _test_ipsae() -> None:
                                  results_glob=os.path.join(tmp, "pae_out3", "**", "*summary_confidence_sample_0.json"),
                                  requests=[plan_p3["requests"]])
         assert reg3["registered"] == 1 and "pae_check" not in reg3, reg3
+
+        # i) PAE 覆盖下限（P2）：5 个 seed 只有 1 个带 PAE → INCOMPLETE + S1 信号为空（不是带着少数 seed 的 PASS）
+        mk("cCOV", 0.3, seeds=(1000, 1001, 1002, 1003, 1004))
+        for s in (1001, 1002, 1003, 1004):
+            os.remove(os.path.join(out, "primary_out", "shard_g0", "cCOV", f"seed_{s}", "predictions",
+                                   "cCOV_full_data_sample_0.json"))
+        cov_rows = {r["candidate"]: r for r in labeling.label(scn, thr, [pat])}
+        cr = cov_rows["cCOV"]
+        assert cr["n_seeds"] == 5 and cr["n_ipsae_seeds"] == 1, cr
+        assert cr["s05"] == "INCOMPLETE" and cr["s05_iptm"] is None, cr
+        assert cr["s1_in_pool"] is None and cr["s1_axis2_highconf"] is None, cr
+        assert "覆盖不足" in cr["reason"] and "1/5" in cr["reason"], cr
+        # 对照：4/5 覆盖（cPART）≥ 默认下限 0.6 → 仍 PASS（既有行为不变）
+        assert cov_rows["cPART"]["s05"] == "PASS", cov_rows["cPART"]
+
+        # j) min 口径与口径列：cDIR 两方向 0.090 / 0.946 → max=0.946、asym=0.090、min=0.090，中位全部并排输出
+        rows_f = {r["candidate"]: r for r in labeling.label(scn, thr, [pat])}
+        drc = rows_f["cDIR"]
+        assert abs(drc["median_ipsae_max"] - _ipsae_expected(0.3)) < 1e-6, drc
+        assert abs(drc["median_ipsae_asym"] - _ipsae_expected(4.0)) < 1e-6, drc
+        assert abs(drc["median_ipsae_min"] - _ipsae_expected(4.0)) < 1e-6, drc
+        assert drc["ipsae_variant"] == "max" and abs(drc["median_ipsae"] - _ipsae_expected(0.3)) < 1e-6, drc
+        assert "ipsae_min" in geometry.SAMPLE_FIELDS and "ipsae_min" in geometry.SUMMARY_FIELDS
+        with open(csv_path, encoding="utf-8") as fh:
+            hdr = fh.readline().split(",")
+        for col in ("ipsae_variant", "median_ipsae_max", "median_ipsae_asym", "median_ipsae_min"):
+            assert col in hdr, hdr
+
+        # k) ipSAE 原料随缓存登记与复用校验（P1-b）：登记行带 pae/structure 路径+sha；复用时核验内容与解析一致
+        cand_k = os.path.join(tmp, "cand_k.csv")
+        with open(cand_k, "w", encoding="utf-8") as fh:
+            fh.write("id,sequence\nrj,M" + "A" * 106 + "GGG\n")
+        plan_k = SCH.plan(scn, cand_k, os.path.join(tmp, "plan_k"), protocol="s05")
+        req_k = [json.loads(line) for line in open(plan_k["requests"], encoding="utf-8") if line.strip()]
+        assert plan_k["pae_required_jobs"] == 0  # 本引擎没声明 PAE 政策，但 ipSAE 门启用 → 原料仍强制登记
+        for req in req_k:
+            dd = os.path.join(tmp, "k_out", "primary_out", "g0", req["job_name"], f"seed_{req['seed']}", "predictions")
+            os.makedirs(dd, exist_ok=True)
+            with open(os.path.join(dd, f"{req['job_name']}_summary_confidence_sample_0.json"), "w") as fh:
+                json.dump({"iptm": 0.9}, fh)
+            _write_mmcif(os.path.join(dd, f"{req['job_name']}_sample_0.cif"), chains)
+            _write_full_data(os.path.join(dd, f"{req['job_name']}_full_data_sample_0.json"), chains, 0.3, 4.0)
+        reg_k = identity.register(scn, os.path.join(tmp, "cache_k"), engine_key="primary", protocol="s05",
+                                  results_glob=os.path.join(tmp, "k_out", "**", "*summary_confidence_sample_0.json"),
+                                  requests=[plan_k["requests"]])
+        assert reg_k["registered"] == 5, reg_k
+        crow = next(json.loads(line) for line in open(reg_k["cache"], encoding="utf-8") if line.strip())
+        assert crow.get("pae_path") and crow.get("pae_sha256") and crow.get("structure_path"), crow
+        # evaluation 清单（reused 行带原料字段，schedule 同样透传）
+        ev_k = os.path.join(tmp, "ev_k.jsonl")
+        crow_all = [json.loads(line) for line in open(reg_k["cache"], encoding="utf-8") if line.strip()]
+        by_key = {(c["job_name"], c["seed"]): c for c in crow_all}
+        with open(ev_k, "w", encoding="utf-8") as fh:
+            for req in req_k:
+                c = by_key[(req["job_name"], req["seed"])]
+                fh.write(json.dumps({**req, "reused": True, "result_path": c["result_path"],
+                                     "result_sha256": c["result_sha256"],
+                                     "pae_path": c["pae_path"], "pae_sha256": c["pae_sha256"],
+                                     "structure_path": c["structure_path"], "structure_sha256": c["structure_sha256"]},
+                                    ensure_ascii=False, sort_keys=True) + "\n")
+        glob_k = os.path.join(tmp, "k_out", "**", "*summary_confidence_sample_0.json")
+        rows_k = {r["candidate"]: r for r in labeling.label(scn, thr, [glob_k], requests=[ev_k])}
+        assert rows_k["rj"]["n_ipsae_seeds"] == 5 and rows_k["rj"]["s05"] == "PASS", rows_k["rj"]
+        # 篡改 PAE 内容（summary 与清单都不动）→ 拒绝打标
+        pae0 = crow_all[0]["pae_path"]
+        keep = json.load(open(pae0))
+        tampered = json.loads(json.dumps(keep))
+        tampered["token_pair_pae"][0][1] = 31.0
+        json.dump(tampered, open(pae0, "w"))
+        _expect_error(labeling.reused_assets, [ev_k], needle="内容已改变", what="篡改 PAE")
+        json.dump(keep, open(pae0, "w"))
+        # 改名 / 删除已登记的 PAE → 都按「登记的原料文件缺失」拒绝
+        #（否则删掉或挪走 PAE 即可把 DROP 洗成 ipTM-only 的 PASS；恢复文件或重新登记后才能打标）
+        os.rename(pae0, pae0 + ".bak")
+        _expect_error(labeling.label, scn, thr, [glob_k], requests=[ev_k],
+                      needle="登记的 PAE 文件缺失", what="PAE 被改名")
+        os.rename(pae0 + ".bak", pae0)
+        os.remove(pae0)
+        _expect_error(labeling.label, scn, thr, [glob_k], requests=[ev_k],
+                      needle="登记的 PAE 文件缺失", what="PAE 被删除")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

@@ -231,11 +231,20 @@ ipTM 是叠合后的界面位置置信度；ipSAE（Dunbrack Lab）直接用 PAE
 | 用法 | 配置 | 行为 |
 |---|---|---|
 | 只报告 | `geometry.ipsae.report: true` | `label` 输出 `median_ipsae`，`geometry` 明细输出 `ipsae` 等列；**不改变任何标签 / 判定**，缺 PAE 的样本留空 |
-| S0.5 第二轴 | `gates.s05.ipsae.<engine_key>.<assembly>`（按**引擎 × 体系**分别标定；不分引擎的简写 `ipsae_discard` / `ipsae_review` 只适合单引擎单体系场景；阈值表同名键 `s05_ipsae_*` 优先） | `label` 取 ipTM 轴与 ipSAE 轴中**较差**的标签（任一轴越线即降级）；`s05_iptm` / `ipsae` 两列保留各轴判定。门线按行所属的引擎与体系解析——二元的线不套三元，一个引擎的线不套另一个引擎；某组合没给线 = 该组合不启用 |
+| S0.5 第二轴 | `gates.s05.ipsae.<engine_key>.<assembly>`（按**引擎 × 体系 × 口径**绑定，`variant` 须与 `geometry.ipsae.variant` 一致；不分引擎的简写只适合单引擎单体系场景且按 max 口径）。**阈值表不再携带 ipSAE 线**——裸线曾跨体系 / 跨引擎泄漏（`check_thresholds` 显式拒绝），ipSAE 线只属于场景 gates | `label` 取 ipTM 轴与 ipSAE 轴中**较差**的标签（任一轴越线即降级）；`s05_iptm` / `ipsae` 两列保留各轴判定。门线按行所属的引擎与体系解析——二元的线不套三元，一个引擎的线不套另一个引擎；某组合没给线 = 该组合不启用 |
 | 结构级判据 | `geometry.criteria.min_ipsae: <下限>` | 每个样本低于下限 → FAIL；缺 PAE → INCOMPLETE |
 
-- **口径** `geometry.ipsae.variant`：`max` = 双向取大（官方主表 max 行）；`asym` = binder→target 方向（asym 行）。
-  两个方向与 `ipsae_d0chn_max` 都保留在明细列。聚合与 ipTM 相同（同 seed 取中位，再对 seed 取中位）。
+- **口径** `geometry.ipsae.variant`：`max` = 双向取大（官方主表 max 行）；`asym` = binder→target 方向（asym 行）；
+  `min` = 双向取小（把较弱方向的不确定性带进判定，用于复核两方向分歧大的候选——**建议先作复核列、不急于立门**）。
+  明细列同时保留 ipsae_asym / ipsae_reverse / ipsae_max / ipsae_min；`label` 并排输出 `median_ipsae_max / asym / min`
+  与 `ipsae_variant`（判读口径写在列名 / 列值里）。聚合与 ipTM 相同（同 seed 取中位，再对 seed 取中位）。
+- **PAE 覆盖下限** `geometry.ipsae.min_seed_coverage`（默认 0.6）：ipSAE 轴启用时，可判 seed 占比低于下限 →
+  **INCOMPLETE**（不给 S1 晋级信号）——防止「5 个 seed 只有 1 个带 PAE」的候选带着 ipTM 的 PASS 混过筛选；
+  覆盖足够但仍有 seed 缺读数时照常判定并在 reason / `ipsae_missing_seeds` 注明（可判 seed <3 同样标 `LOW_SEEDS`）。
+- **历史复用连同原料核验**（v0.9.16）：ipSAE 门已启用的引擎 × 体系，`cache` 登记（含 schedule→cache 流程）会同时
+  记录 PAE 与结构的路径 + sha256；复用时 `reused_assets` 逐文件核验——内容被改（sha 不符）、文件被改名 / 删除、
+  或解析结果与登记路径不一致，一律**拒绝打标**（这类改动可以静默操纵 PASS ↔ DROP）。
+  summary 的核验沿用原规则（sha 不符拒绝、缺失按缺结果）。
 - **缺 PAE 不静默放行**：第二轴启用后，一份可计算的 ipSAE 读数都没有（引擎没输出 full_data）→ `INCOMPLETE`；
   部分 seed 缺读数 → 用其余 seed 判定，`ipsae_missing_seeds` 与 `reason` 注明（可判 seed <3 同样标 `LOW_SEEDS`）。
   只报告模式下缺 PAE 是预期情形，仅留空、不告警。

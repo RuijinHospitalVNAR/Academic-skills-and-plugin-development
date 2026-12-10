@@ -130,7 +130,9 @@ gates:
     # 可选第二轴（不填 = 不启用）：ipSAE 弃置线 / 复核线，按引擎（和体系）各自标定后人工给定（source=manual）
     # 单引擎单体系可用简写：{discard: 0.5, review: 0.8, ipsae_discard: 0.3, ipsae_review: 0.5, source: manual}
     # 多引擎或含三元体系时按「引擎 × 体系」分开写（二元的线不套三元、一个引擎的线不套另一个引擎）：
-    #   ipsae: {primary: {binary: {discard: 0.3, review: 0.5}}, orthogonal: {ternary: {discard: 0.4, review: 0.6}}}
+    #   ipsae: {primary: {binary: {discard: 0.3, review: 0.5, variant: max}},   # 口径须与 geometry.ipsae.variant 一致
+    #           orthogonal: {ternary: {discard: 0.4, review: 0.6, variant: max}}}
+    min_seed_coverage: 0.6   # ipSAE 可判 seed 占比低于此值 → INCOMPLETE（不给 S1 晋级信号）
   s1: {pool_floor: null, axis2_highconf: null, axis2_frac_min: 0.5, source: s00}
   s3: {pair_gate: null, source: manual, note: 由三元对照面板给出}
   s4: {energy_flag_reu: 20.0}
@@ -151,7 +153,7 @@ geometry:
   # ipSAE 口径与报告开关（label 第二轴 + geometry 判据共用）：
   ipsae:
     report: false    # true = 只要引擎输出了 full_data 就计算并报告（不判门；每份约 +0.3 s）
-    variant: max     # max = 双向取大；asym = binder→target 方向
+    variant: max     # max = 双向取大；asym = binder→target 方向；min = 双向取小（复核两方向分歧大的候选）
   #   note: 门线放 gates.s05.ipsae_discard / ipsae_review（source=manual），按引擎各自标定
   # reference:
   #   structure: <WORKSPACE_ROOT>/path/to/experiment.pdb

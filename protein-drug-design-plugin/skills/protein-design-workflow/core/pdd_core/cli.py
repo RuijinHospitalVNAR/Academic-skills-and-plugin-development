@@ -202,8 +202,11 @@ def cmd_label(a) -> int:
     if ip_lines:
         parts = [f"{asm}: 弃置 <{d if d is not None else '未设'}，复核 [{d if d is not None else '未设'}, "
                  f"{r if r is not None else '未设'})" for asm, (d, r) in ip_lines.items()]
+        cov = scn.get("geometry", "ipsae", "min_seed_coverage")
+        cov_txt = f"；PAE 覆盖下限 {float(cov):.0%}" if cov is not None else "；PAE 覆盖下限 60%（默认）"
         print(f"ipSAE 第二轴（官方 ipsae.py，口径 {scn.get('geometry', 'ipsae', 'variant', default='max')}；"
-              f"引擎 {a.engine}）: " + " | ".join(parts) + "；任一轴越线即降级，两轴判定见 s05_iptm / ipsae 列")
+              f"引擎 {a.engine}{cov_txt}）: " + " | ".join(parts)
+              + "；任一轴越线即降级，两轴判定见 s05_iptm / ipsae 列，复核用 median_ipsae_max/asym/min")
     elif scn.get("geometry", "ipsae", "report"):
         print(f"ipSAE 只报告模式（引擎 {a.engine} 未设 ipSAE 门线）：median_ipsae 列仅供参考，不改变标签")
     unit = "候选×输入版本（按 --requests 归并首轮+补跑）" if a.requests else "作业名（未给 --requests 的兼容口径）"

@@ -211,11 +211,17 @@ sample 1（`--all-samples` 分析不受「只有 sample 0 有 CIF」污染）。
 做 d0 归一，对「结合区域是否被模型自信摆放」更敏感——适合在 ipTM 近饱和的池子里拉开区分度、并抓 binder 飘离的
 解体型。核心用**官方 ipsae.py 的原样副本**计算（不重写公式，`vendor/ipsae.py`），聚合口径与 ipTM 相同。
 **任一轴越线即降级**（取两轴中较差的标签，`s05_iptm` / `ipsae` 两列各留判定）；**缺 PAE 不静默放行**（第二轴启用后
-一份读数都没有 → INCOMPLETE；部分 seed 缺读数 → 用其余 seed 判并注明）。**PAE 政策**：引擎声明
+一份读数都没有 → INCOMPLETE；可判 seed 占比低于 `geometry.ipsae.min_seed_coverage`（默认 0.6）→ 同样 INCOMPLETE、
+不给 S1 晋级信号，不用少数 seed 凑判定）。**PAE 政策**：引擎声明
 `pae_required_min_seeds`（Mol-1 场景统一为 5——**多 seed 协议（≥5 seeds）的运行都要带 PAE 计算**）与
 `pae_run_flag`（`--need_atom_confidence true`）：`schedule` 在请求清单逐行标注 `pae_required`、`build-controls`
 对 ≥阈值的对照标注，运行端按标注加开关；`cache --requests` 登记时核验 full_data，缺 PAE **拒绝登记**（历史结果走
-`--inputs-glob` 只计数告警）。另两条硬约束：**跨引擎绝对值不可比，门线按引擎 × 体系各自标定**；补种子仍只看
+`--inputs-glob` 只计数告警）。**ipSAE 线只属于场景 gates**，按「引擎 × 体系 × 口径」绑定（阈值表携带 ipSAE 线会被
+`check_thresholds` 拒绝——裸线曾跨体系泄漏）；口径支持 max / asym / **min**（双向取小），`label` 并排输出
+median_ipsae_max / asym / min 与 ipsae_variant 列——门线只用其标定口径，**min 与 min−max 差值先作两方向分歧候选
+的人工复核列，待命中率数据再评估立门**。**历史复用连同原料核验**：ipSAE 门启用的引擎 × 体系，登记时记录 PAE 与
+结构的路径 + sha256，复用时逐文件核验（内容被改、改名 / 删除、解析与登记不一致 → 拒绝打标，防止 PASS ↔ DROP 被
+静默操纵）。其余硬约束：**跨引擎绝对值不可比，门线按引擎 × 体系各自标定**；补种子仍只看
 ipTM 轴。没定门线时可先开只报告模式（`geometry.ipsae.report`）看分布再定线——跑与定线解耦；结构级硬门用
 `geometry.criteria.min_ipsae`。带样本编号的记录只认自己的 full_data，不拿同目录别的样本的 PAE 顶替。
 **门线按「引擎 × 体系」分别标定**（`gates.s05.ipsae.<engine_key>.<assembly>`）：同一引擎的二元 / 三元复合物、不同引擎
