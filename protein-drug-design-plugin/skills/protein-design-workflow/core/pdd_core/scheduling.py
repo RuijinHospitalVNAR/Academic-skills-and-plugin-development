@@ -6,7 +6,7 @@ import json
 import os
 import re
 from collections import defaultdict
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from . import engine_inputs as E
 from . import results as R
@@ -145,6 +145,17 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
     #              （只拿 requests 打标会把复用的 seed 漏掉：目标 5 个 seed、复用 1 个、提交 4 个 → 4/4）
     decisions, submissions, requests, evaluation = [], [], [], []
     n_reused_rows = 0
+    # PAE 政策：引擎声明 pae_required_min_seeds 且协议 seed 数达到阈值 → 该协议全部作业必须带 PAE 计算
+    #（ipSAE 第二轴的原料；缺 PAE 的结果在 cache --requests 登记时会被拒绝）
+    def _pae_policy(key: str) -> Tuple[bool, str]:
+        eng = scn.engine(key)
+        pae_min = eng.get("pae_required_min_seeds")
+        if not pae_min or len(pool) < int(pae_min):
+            return False, ""
+        return True, eng.get("pae_run_flag") or "--need_atom_confidence true"
+
+    pae_policies = {key: _pae_policy(key) for key in engines}
+    pae_required_n = 0
     for candidate in unique:
         for key in engines:
             engine = scn.engine(key)
@@ -206,6 +217,10 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
                 row = {"id": candidate["id"], "sequence": candidate["sequence"],
                        "engine_key": key, "protocol": protocol, "assembly": asm_name,
                        "seed": seed, "job_name": name, "input": os.path.abspath(input_path), **ids}
+                if pae_policies[key][0]:
+                    row["pae_required"] = True
+                    row["pae_run_flag"] = pae_policies[key][1]
+                    pae_required_n += 1
                 submissions.append(row)
                 requests.append(row)
                 evaluation.append({**row, "reused": False})
@@ -246,6 +261,8 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
             "adaptive_enabled": bool(thresholds and (cfg["near_margin"] is not None or cfg["promotion_gate"])),
             "threshold_source": threshold_source,
             "threshold_status": (thresholds or {}).get("status"),
+            "pae_required_jobs": pae_required_n,
+            "pae_run_flag": next((f for on, f in pae_policies.values() if on), None),
             "note": cfg["note"]}
     with open(os.path.join(out_dir, "plan.json"), "w", encoding="utf-8") as fh:
         json.dump(info, fh, indent=2, ensure_ascii=False)

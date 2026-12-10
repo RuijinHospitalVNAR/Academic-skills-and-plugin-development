@@ -595,6 +595,14 @@
           }
         },
         "trigger": {"type": "string", "description": "fuse 引擎的触发条件"},
+        "pae_required_min_seeds": {
+          "type": ["integer", "null"], "minimum": 1, "default": null,
+          "description": "PAE 政策：本引擎的协议 seed 数 ≥ 此值时，该协议的全部运行必须带 full_data PAE 计算（供 ipSAE 第二轴）。落实方式：schedule 在请求清单标注 pae_required + pae_run_flag；cache --requests 登记时核验，缺 PAE 拒绝登记。null = 不要求"
+        },
+        "pae_run_flag": {
+          "type": ["string", "null"],
+          "description": "运行端启用 PAE 的开关原文（如 Mol-1 的 --need_atom_confidence true）；仅注记给运行端，核心不启动引擎"
+        },
         "note": {"type": "string"}
       }
     },

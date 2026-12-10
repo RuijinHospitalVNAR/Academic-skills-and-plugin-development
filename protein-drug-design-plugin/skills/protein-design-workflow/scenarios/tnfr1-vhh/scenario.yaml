@@ -101,6 +101,9 @@ engines:
     version: 1
     msa_mode: unpaired
     results: {layout: mol1, metric_keys: {pae: token_pair_pae}}
+    pae_required_min_seeds: 5    # PAE 政策：s05/s1/s1_deep/c0_baseline 等 ≥5 seeds 的 Mol-1 运行必须带 PAE；
+                                 # schedule 标注 pae_required，cache --requests 登记时核验、缺 PAE 拒绝
+    pae_run_flag: "--need_atom_confidence true"
     note: >
       C0/C0.5/C1 主引擎。⚠️ Mol-1 summary json 只有链级聚合、**无全 PAE** →
       C 阶段必须加 `--need_atom_confidence true`（dumper 另存 `*_full_data_sample_N.json`

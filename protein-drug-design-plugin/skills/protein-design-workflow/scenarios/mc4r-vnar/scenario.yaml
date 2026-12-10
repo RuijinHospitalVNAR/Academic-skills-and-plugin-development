@@ -98,9 +98,13 @@ engines:
     results:
       layout: mol1
       metric_keys: {pae: token_pair_pae}
+    pae_required_min_seeds: 5    # PAE 政策：本场景全部 Mol-1 协议（s05/s1/s3/s35）seed 数 ≥5 → 运行必须带 PAE；
+                                 # schedule 在请求清单标注 pae_required，cache --requests 登记时核验、缺 PAE 拒绝
+    pae_run_flag: "--need_atom_confidence true"
     note: 2026-11-05 起主引擎；Apache-2.0 可商用；本体系实测 ~45s/seed（不比 AF3 快）
-      ⚠️ Mol-1 默认不落盘 full_data PAE → ipSAE 不可算；需要 ipSAE 时运行须加 `--need_atom_confidence true`
-      （+39% 耗时）。历史批次（背景 4 层 + 对照）全部没有 PAE，见 gates.s05.ipsae 的说明。
+      ⚠️ Mol-1 默认不落盘 full_data PAE → ipSAE 不可算。PAE 政策（上方 pae_required_min_seeds=5）已把
+      `--need_atom_confidence true` 变成多 seed 协议的硬要求（+39% 耗时）：调度标注 + 登记核验双保险。
+      历史批次（背景 4 层 + 对照）全部没有 PAE——在政策生效前的旧结果，无法事后补算，见 gates.s05.ipsae 的说明。
   orthogonal:
     name: OpenDDE
     dialect: opendde

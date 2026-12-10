@@ -177,10 +177,14 @@ def build_controls(scn: Scenario, out_dir: str, *, engine_key: str = "primary",
         path = os.path.join(sub, f"{c['name']}.json")
         if not dry_run:
             dump_job(job, engine, path)
+        pae_min = engine.get("pae_required_min_seeds")
+        pae_on = bool(pae_min) and len(c_seeds) >= int(pae_min)
         manifest["jobs"].append({
             "name": c["name"], "role": c["role"], "path": path, "seeds": c_seeds,
             "seed_source": picked["source"], "n_seeds_declared": n_seeds,
             "assembly": asm_name,
+            "pae_required": pae_on,
+            "pae_run_flag": engine.get("pae_run_flag") if pae_on else None,
             "scaffold": c.get("scaffold"), "same_binding_mode": c.get("same_binding_mode"),
             "label": c.get("label"), "evidence": c.get("evidence"),
             "chains": job["_meta"]["chains"],

@@ -108,6 +108,13 @@ python3 pdd.py schedule --scenario ../scenarios/<id> --protocol s05 \
 `_sample_<N>.cif` 提取整个编号转整数比较，sample 1 不会拿到 sample 10 的结构；summary 不带编号而目录里
 只有带编号的 CIF 时不猜（结构置空，该样本 INCOMPLETE）。
 
+**PAE 政策（ipSAE 的原料保障）**：引擎可声明 `pae_required_min_seeds`（如 Mol-1 的 5）与 `pae_run_flag`（如
+`--need_atom_confidence true`）——本引擎的协议 seed 数达到阈值时：① `schedule` 在 `requests.jsonl` 每行标注
+`pae_required: true` + `pae_run_flag`，并在摘要里提示运行端；`build-controls` 对 ≥阈值的对照同样标注；②
+`cache --requests` 登记前核验每份结果都有 full_data PAE（`results.full_data_path`，不猜），缺 PAE **拒绝登记**并
+提示带开关重跑（已有结果无法事后补算）；`--inputs-glob` 模式（历史结果）只计数告警、不拒绝。核心不启动引擎，
+开关本身由运行端执行；筛选端的双保险是 label 的「缺 PAE 不静默放行」（见上文 ipSAE 一节）。
+
 **门值来源**：不给 `--thresholds` 时直接读场景 `gates.s05/s1` 里 `source=s00|manual` 的正式门；显式
 `--thresholds` 优先。两者都没有而场景又配了近门/晋级规则 → 报错，不静默不补。
 

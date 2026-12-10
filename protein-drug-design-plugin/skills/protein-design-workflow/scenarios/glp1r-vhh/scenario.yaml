@@ -97,10 +97,16 @@ engines:
     version: 1
     msa_mode: unpaired
     results: {layout: mol1, metric_keys: {pae: token_pair_pae}}
+    pae_required_min_seeds: 5    # PAE 政策：s05（5 seeds）等 ≥5 seeds 的 Mol-1 运行必须带 PAE（ipSAE 原料）；
+                                 # schedule 标注 pae_required，cache --requests 登记时核验、缺 PAE 拒绝
+    pae_run_flag: "--need_atom_confidence true"
     note: >
       本项目主力（100 seeds × 1 sample）。实测 132s/seed（688 token，14.3GB/卡）。
       ⚠️ 历史输入 json 无 `dialect` 字段（引擎默认）；核心写 `dialect: mol` + `version: 1`，
       首跑前建议用 1 个 job 冒烟确认引擎接受。
+      PAE 政策：历史批次多数没有 full_data → 那些结果无法参与 ipSAE；政策生效后的 ≥5 seeds 运行必须带
+      `--need_atom_confidence true`。s1 为随机 seed 协议（scheduling.enabled=false，核心不排期）：
+      场景分片脚本运行时也必须带同一开关（用户规则：Mol-1 ≥5 seeds 都要 PAE）。
   orthogonal:
     name: AlphaFold3
     dialect: alphafold3

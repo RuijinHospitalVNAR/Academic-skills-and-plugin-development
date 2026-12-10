@@ -78,9 +78,13 @@ python3 $CORE/pdd.py label --scenario $S --engine orthogonal --protocol s1 --thr
 # ⚠️ 阈值表要属于 OD：Mol-1 的表会被 check_thresholds 按表的 engine_key 拒绝（跨引擎门值不可比）
 # 2026-12-10 真实 S1 OD 100s 结果（18 候选 × 100 seeds）在本线下的分布：PASS 2（c0062 0.658、c0077 0.518）/ REVIEW 1（c0027）/ DROP 15
 #
-# 在 Mol-1 上启用 ipSAE（目前未做，需要 GPU 补跑）：
+# 在 Mol-1 上启用 ipSAE：**PAE 政策已生效**（scenario 的 engines.primary.pae_required_min_seeds=5）——
+#   本场景全部 Mol-1 协议（s05/s1/s3/s35，seed 数均 ≥5）的运行必须带 --need_atom_confidence true：
+#   schedule 会在 requests.jsonl 逐行标注 pae_required 并提示；cache --requests 登记时核验 full_data，
+#   缺 PAE 直接拒绝登记（历史结果走 --inputs-glob 只计数告警，无法事后补算）。
+#   剩余步骤（需要 GPU 补跑一次）：
 #   ① 对照重跑：python3 $CORE/pdd.py build-controls --scenario $S --out <面板目录> --engine primary --protocol s05
-#      → 跑引擎时必须加 --need_atom_confidence true（+39% 耗时），否则仍没有 full_data PAE
+#      （会打印 [PAE 必须须开启] 提示）→ 跑引擎时带 --need_atom_confidence true
 #   ② 再跑一个背景层（任一 calibration.background.strata 的 inputs_glob，同样带该开关）
 #   ③ 只报告读数：python3 $CORE/pdd.py label --scenario $S --engine primary --protocol s05 \
 #         --thresholds <面板目录>/s00_thresholds_MC4R_mol1.json --results '<对照 glob>' '<背景 glob>' --csv ipsae_panel.csv

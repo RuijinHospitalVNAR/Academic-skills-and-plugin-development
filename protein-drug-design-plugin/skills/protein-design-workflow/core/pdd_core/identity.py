@@ -203,6 +203,13 @@ def register(scn: Scenario, out_dir: str, *, engine_key: str, protocol: str,
     if bool(inputs_glob) == bool(requests):
         raise ValueError("cache 必须且只能提供 --inputs-glob 或 --requests 之一")
     engine = scn.engine(engine_key)
+    # PAE 政策：引擎声明 pae_required_min_seeds 且协议 seed 数达到阈值 → 登记前核验每份结果都带 full_data PAE
+    #（ipSAE 第二轴的原料）。缺 PAE 的结果不登记——带着开关重跑后才收。
+    pae_min = engine.get("pae_required_min_seeds")
+    proto_seeds = scn.protocol_seeds(protocol) or []
+    pae_required = bool(pae_min) and len(proto_seeds) >= int(pae_min)
+    pae_flag = engine.get("pae_run_flag") or "--need_atom_confidence true"
+    pae_missing: List[str] = []
     requests_in = _input_records(scn, engine_key, protocol, inputs_glob, requests)
     scanned = R.scan_records(results_glob, engine, sample=0)
     by_key: Dict[tuple, Dict[str, Any]] = {}
@@ -233,9 +240,22 @@ def register(scn: Scenario, out_dir: str, *, engine_key: str, protocol: str,
                              f"（{owner[:12]}… 与 {req['fingerprint'][:12]}…），拒绝登记")
         claimed[rec["summary_path"]] = req["fingerprint"]
         seen.add(pair)
+        if pae_required:
+            fd = R.full_data_path(rec["summary_path"], engine, rec.get("sample"))
+            if fd is None:
+                pae_missing.append(rec["summary_path"])
+                if requests:
+                    continue  # 提交清单模式：缺 PAE 不登记（随后整体拒绝并要求带开关重跑）；
+                              # inputs_glob 模式登记但计数告警（历史结果无法事后补算）
         rows.append({**req, "iptm": finite(rec["iptm"], f"结果 iptm（{key}）"),
                      "result_path": rec["summary_path"],
                      "result_sha256": file_sha256(rec["summary_path"])})
+    if pae_required and pae_missing and requests:
+        raise ValueError(
+            f"PAE 政策：引擎 {engine_key!r} 协议 {protocol!r} 共 {len(proto_seeds)} seeds"
+            f"（≥ 引擎声明的 pae_required_min_seeds={pae_min}），运行必须带 {pae_flag}；"
+            f"以下 {len(pae_missing)} 份结果没有 full_data PAE，拒绝登记（前 3 份: {pae_missing[:3]}）。"
+            "请带该开关重跑这些作业后再登记——已有结果无法事后补算 PAE")
     os.makedirs(out_dir, exist_ok=True)
     cache_path = os.path.join(out_dir, "cache.jsonl")
     with open(cache_path, "w", encoding="utf-8") as fh:
@@ -243,6 +263,16 @@ def register(scn: Scenario, out_dir: str, *, engine_key: str, protocol: str,
             fh.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
     info = {"inputs": len(requests_in), "results": len(scanned), "registered": len(rows),
             "missing": missing, "cache": cache_path, "mode": "requests" if requests else "inputs_glob"}
+    if pae_required:
+        if not pae_missing:
+            info["pae_check"] = f"通过：协议 {protocol} 共 {len(proto_seeds)} seeds（≥ {pae_min}），登记的结果都带 full_data PAE"
+        else:
+            info["pae_missing_n"] = len(pae_missing)
+            info["pae_check"] = (f"{len(pae_missing)} 份结果没有 full_data PAE（引擎声明 pae_required_min_seeds="
+                                 f"{pae_min}，运行须带 {pae_flag}）")
+            if not requests:
+                info["pae_missing_examples"] = pae_missing[:5]
+                info["pae_check"] += "；inputs_glob 模式不拒绝（历史结果），但它们无法参与 ipSAE 第二轴"
     if not requests:
         info["provenance"] = ("inputs_glob 模式只按 job 名 + seed 配对，不核验计划指纹：调用方必须保证"
                               "输入 JSON 就是当时实际运行的那份；同一结果不得再登记给其他输入（load_cache 会拒绝）")

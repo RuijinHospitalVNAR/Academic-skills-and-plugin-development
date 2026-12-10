@@ -86,9 +86,13 @@ def cmd_build_controls(a) -> int:
     for j in man["jobs"]:
         print(f"{'[dry-run] ' if a.dry_run else ''}{j['name']:<20} {j['role']:<9} seeds {len(j['seeds'])}"
               f" [{j.get('seed_source')}] {j['seeds'][:3]}{'…' if len(j['seeds']) > 3 else ''}"
-              f"  链 " + " + ".join(f"{c['id']}({c['length']}aa)" for c in j["chains"]))
+              f"  链 " + " + ".join(f"{c['id']}({c['length']}aa)" for c in j["chains"])
+              + ("  [PAE 必须开启]" if j.get("pae_required") else ""))
     if man["engine"].get("msa_delivery"):
         print(f"MSA 封装: {man['engine']['msa_delivery']}（{'正文内联到 unpairedMsa' if man['engine']['msa_delivery'] == 'inline' else '文件路径 unpairedMsaPath'}）")
+    if any(j.get("pae_required") for j in man["jobs"]):
+        print(f"⚠️ PAE 政策：以上对照运行必须带 {man['jobs'][0].get('pae_run_flag') or '--need_atom_confidence true'}"
+              "（full_data PAE 是 ipSAE 第二轴的原料；缺 PAE 的对照无法标定 / 参与 ipSAE）")
     if a.dry_run:
         return 0
     errs = engine_inputs.verify_written(scn, a.out, a.engine)
@@ -118,6 +122,10 @@ def cmd_schedule(a) -> int:
         if info.get("evaluation_reused_jobs"):
             print("  ⚠️ 本轮复用了历史缓存：打标/几何请传 --requests evaluation.jsonl（不要只传 requests.jsonl，"
                   "否则会漏算已复用的 seed）；历史结果文件会自动纳入读取")
+        if info.get("pae_required_jobs"):
+            print(f"⚠️ PAE 政策：{info['pae_required_jobs']} 个作业已标注 pae_required=true"
+                  f"（协议 seed 数 ≥ 引擎声明阈值）：运行必须带 {info.get('pae_run_flag')}；"
+                  "缺 PAE 的结果在 cache --requests 登记时会被拒绝")
         return 0
     except (ValueError, OSError) as e:
         raise SystemExit(str(e))
@@ -129,6 +137,8 @@ def cmd_cache(a) -> int:
         info = identity.register(scn, a.out, engine_key=a.engine, protocol=a.protocol,
                                  results_glob=a.results, inputs_glob=a.inputs_glob, requests=a.requests)
         print(json.dumps(info, ensure_ascii=False, indent=1))
+        if info.get("pae_check"):
+            print(("✅ " if "通过" in info["pae_check"] else "⚠️ ") + "PAE 政策: " + info["pae_check"])
         return 0 if info["registered"] else 2
     except (ValueError, OSError) as e:
         raise SystemExit(str(e))

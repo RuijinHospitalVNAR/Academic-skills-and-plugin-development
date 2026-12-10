@@ -1548,6 +1548,69 @@ def _test_ipsae() -> None:
         assert rep["cNOPAE"]["geometry_status"] == "PASS" and rep["cNOPAE"].get("ipsae") is None \
             and "no_full_data" in rep["cNOPAE"]["ipsae_missing"], rep["cNOPAE"]
         assert "ipsae" in geometry.SUMMARY_FIELDS and "ipsae_max" in geometry.SAMPLE_FIELDS
+
+        # h) PAE 政策：引擎声明 pae_required_min_seeds 且协议 seed 数达到阈值 → 请求清单标注 pae_required，
+        #    cache --requests 登记时核验（缺 PAE 拒绝）；未达阈值不启用；inputs_glob 模式只计数不拒绝
+        from . import engine_inputs as EI
+        from . import identity
+        from . import scheduling as SCH
+        data_p = _synthetic_scenario_dict()
+        data_p["id"] = "pae-policy"
+        data_p["engines"]["primary"]["pae_required_min_seeds"] = 5
+        data_p["engines"]["primary"]["pae_run_flag"] = "--need_atom_confidence true"
+        data_p["gates"] = {"s05": {"discard": 0.5, "review": 0.8, "source": "s00"}, "s1": {"source": "s00"}}
+        data_p["scheduling"] = {"protocols": {"s05": {"initial_seeds": 5}}}
+        scn_p = Scenario.load(_write_scene(tmp, data_p, name="pae-policy"), overrides={"SELFTEST_TMP": tmp})
+        cand_p = os.path.join(tmp, "cand_pae.csv")
+        with open(cand_p, "w", encoding="utf-8") as fh:
+            fh.write("id,sequence\npx,M" + "A" * 109 + "\n")
+        plan_p = SCH.plan(scn_p, cand_p, os.path.join(tmp, "plan_p"), protocol="s05")
+        assert plan_p["pae_required_jobs"] == 5 and plan_p["pae_run_flag"] == "--need_atom_confidence true", plan_p
+        with open(plan_p["requests"], encoding="utf-8") as fh:
+            req_rows = [json.loads(line) for line in fh if line.strip()]
+        assert len(req_rows) == 5 and all(r["pae_required"] and r["pae_run_flag"] for r in req_rows), req_rows
+
+        def pae_result(row: Dict[str, Any], with_pae: bool, root: str) -> str:
+            dd = os.path.join(tmp, root, "primary_out", "g0", row["job_name"], f"seed_{row['seed']}", "predictions")
+            os.makedirs(dd, exist_ok=True)
+            with open(os.path.join(dd, f"{row['job_name']}_summary_confidence_sample_0.json"), "w") as fh:
+                json.dump({"iptm": 0.9}, fh)
+            _write_mmcif(os.path.join(dd, f"{row['job_name']}_sample_0.cif"), chains)
+            if with_pae:
+                _write_full_data(os.path.join(dd, f"{row['job_name']}_full_data_sample_0.json"), chains, 0.3, 4.0)
+            return os.path.join(dd, f"{row['job_name']}_summary_confidence_sample_0.json")
+
+        p0 = pae_result(req_rows[0], with_pae=False, root="pae_out")
+        reg_glob = os.path.join(tmp, "pae_out", "**", "*summary_confidence_sample_0.json")
+        _expect_error(identity.register, scn_p, os.path.join(tmp, "cache_no"), engine_key="primary",
+                      protocol="s05", results_glob=reg_glob, requests=[plan_p["requests"]],
+                      needle="PAE 政策", what="缺 PAE 登记")
+        _write_full_data(os.path.join(os.path.dirname(p0), f"{req_rows[0]['job_name']}_full_data_sample_0.json"),
+                         chains, 0.3, 4.0)
+        reg = identity.register(scn_p, os.path.join(tmp, "cache_ok"), engine_key="primary", protocol="s05",
+                                results_glob=reg_glob, requests=[plan_p["requests"]])
+        assert reg["registered"] == 1 and "通过" in reg["pae_check"], reg
+        # inputs_glob 模式：缺 PAE 只计数、不拒绝（历史结果无法事后补算）
+        p1 = pae_result(req_rows[1], with_pae=False, root="pae_out2")
+        reg2 = identity.register(scn_p, os.path.join(tmp, "cache_legacy"), engine_key="primary", protocol="s05",
+                                 results_glob=p1, inputs_glob=req_rows[1]["input"])
+        assert reg2["registered"] == 1 and reg2.get("pae_missing_n") == 1 and "无法参与 ipSAE" in reg2["pae_check"], reg2
+        # 未达阈值（3 seeds 协议）：无政策，缺 PAE 也登记，且请求清单不标注
+        data_p["engines"]["primary"]["pae_required_min_seeds"] = None
+        data_p["protocols"]["s05"]["seeds"] = 3
+        data_p["scheduling"]["protocols"]["s05"]["initial_seeds"] = 3
+        data_p["id"] = "pae-policy3"
+        scn_p3 = Scenario.load(_write_scene(tmp, data_p, name="pae-policy3"), overrides={"SELFTEST_TMP": tmp})
+        plan_p3 = SCH.plan(scn_p3, cand_p, os.path.join(tmp, "plan_p3"), protocol="s05")
+        assert plan_p3["pae_required_jobs"] == 0 and plan_p3["pae_run_flag"] is None, plan_p3
+        with open(plan_p3["requests"], encoding="utf-8") as fh:
+            rows3 = [json.loads(line) for line in fh if line.strip()]
+        assert all("pae_required" not in r for r in rows3), rows3
+        pae_result(rows3[0], with_pae=False, root="pae_out3")
+        reg3 = identity.register(scn_p3, os.path.join(tmp, "cache_p3"), engine_key="primary", protocol="s05",
+                                 results_glob=os.path.join(tmp, "pae_out3", "**", "*summary_confidence_sample_0.json"),
+                                 requests=[plan_p3["requests"]])
+        assert reg3["registered"] == 1 and "pae_check" not in reg3, reg3
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
