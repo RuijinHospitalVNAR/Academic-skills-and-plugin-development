@@ -472,8 +472,10 @@ def collect_records(scn: Scenario, root: str, *, engine_key: str = "primary",
                                reused_assets, check_reused_assets,
                                reuse_path_index, claim_scan_record)
         job_map = load_request_map(requests)
-        extra_inputs = reused_result_inputs(requests, engine_key=engine_key, protocol=protocol)
-        asset_map = reused_assets(requests, engine_key=engine_key, protocol=protocol)
+        extra_inputs = reused_result_inputs(requests, engine_key=engine_key, protocol=protocol,
+                                            seeds=allowed_seeds)
+        asset_map = reused_assets(requests, engine_key=engine_key, protocol=protocol,
+                                  seeds=allowed_seeds)
         # 复用文件按「已登记路径」建索引；认领走 claim_scan_record（与 label 共用同一套归属逻辑，v0.9.19）
         reuse_by_path: dict = reuse_path_index(job_map)
     else:

@@ -215,9 +215,11 @@ def cmd_label(a) -> int:
     unit = "候选×输入版本（按 --requests 归并首轮+补跑）" if a.requests else "作业名（未给 --requests 的兼容口径）"
     print(f"{s['n']} 个{unit}: DROP {s['DROP']} / REVIEW {s['REVIEW']} / PASS {s['PASS']} / "
           f"PENDING {s['PENDING']} / INCOMPLETE {s['INCOMPLETE']}")
-    # 统计与核验同口径（v0.9.21）：只统计 / 核验本次选中的引擎与协议（与 label 的读取范围一致）
+    # 统计与核验同口径（v0.9.21/22）：只统计 / 核验本次选中的引擎、协议与 seed（与 label 的读取范围一致）
+    proto_seeds = (thr.get("protocol") or {}).get("seeds")
     n_reused_files = len(labeling.reused_result_inputs(a.requests or [], engine_key=a.engine,
-                                                       protocol=protocol))
+                                                       protocol=protocol,
+                                                       seeds=proto_seeds))
     if n_reused_files:
         print(f"已自动纳入 {n_reused_files} 份历史复用结果（评估清单 reused 作业，内容已与登记时核验一致）")
     if s["multi_version_candidates"]:
@@ -276,9 +278,9 @@ def cmd_geometry(a) -> int:
     except ValueError as e:
         raise SystemExit(str(e))
     out_dir = a.out or os.path.join(a.root, "geometry")
-    # 统计与核验同口径（v0.9.21）：只统计 / 核验本次选中的引擎与协议（与 collect_records 一致）
+    # 统计与核验同口径（v0.9.21/22）：只统计 / 核验本次选中的引擎、协议与 seed（与 collect_records 一致）
     n_reused_files = len(labeling.reused_result_inputs(a.requests or [], engine_key=a.engine,
-                                                       protocol=a.protocol))
+                                                       protocol=a.protocol, seeds=seeds))
     if n_reused_files:
         print(f"已自动纳入 {n_reused_files} 份历史复用结果（评估清单 reused 作业，内容已与登记时核验一致）")
     if not recs:

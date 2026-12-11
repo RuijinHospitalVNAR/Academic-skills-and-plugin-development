@@ -31,7 +31,8 @@
      （label 与 geometry 共用 claim_scan_record 归属逻辑）；
      合并多协议时 geometry 缺失 seed 按「引擎×协议×作业×seed」四元组记（s1 缺 seed 不被 s05 盖掉 → PENDING）；
      其他协议的 summary/PAE 损坏不中断本次协议的评估（哈希核验限定选中的引擎与协议）；
-     CLI 端到端（subprocess 驱动 label/geometry）：跨协议清单的复用统计只计本协议、退出码与输出文件正确
+     CLI 端到端（subprocess 驱动 label/geometry）：跨协议清单的复用统计只计本协议、退出码与输出文件正确；
+     seed 子集运行：核验 / 纳入 / 统计限定所选 seed（子集外文件损坏不中断子集评估，统计只计实际纳入）
 """
 from __future__ import annotations
 
@@ -2222,6 +2223,28 @@ def _test_ipsae() -> None:
             if os.path.isfile(fd_t):
                 _write_full_data(fd_t, chains, 0.3, 4.0)
 
+        # u) seed 子集（v0.9.22）：thr 表只给 2 个 seed → 核验 / 纳入 / 读数都限定子集；
+        #    子集外的文件（同协议）被篡改不核验、不中断（修复前：统计报 5 份、子集外的损坏让子集评估退出）
+        by_seed_u = {r["seed"]: r for r in rows_a}
+        victim_u = by_seed_u[1003]["result_path"]
+        keep_u = open(victim_u, encoding="utf-8").read()
+        json.dump({"iptm": 0.1}, open(victim_u, "w"))
+        thr_u = dict(thr, scenario="ipsae-mixed",
+                     protocol={"name": "s05", "seeds": [1000, 1001]})
+        n_sub = len(labeling.reused_result_inputs([ev_s05, ev_s1], engine_key="primary",
+                                                  protocol="s05", seeds=[1000, 1001]))
+        assert n_sub == 2, n_sub                                    # 统计只计子集（修复前 5）
+        r_u = labeling.label(scn_p2, thr_u, glob_o[:1], requests=[ev_s05, ev_s1], protocol="s05")
+        u_row = next(r for r in r_u if r["protocol"] == "s05")
+        assert u_row["n_readings"] == 2 and u_row["n_ipsae_seeds"] == 2, u_row   # 读数只来自子集
+        # 子集评估不被子集外的损坏打断（此行在修复前会抛「内容已改变」）
+        recs_u = geometry.collect_records(scn_p2, os.path.join(tmp, "rerun_a"), engine_key="primary",
+                                          requests=[ev_s05, ev_s1], allowed_seeds=[1000, 1001],
+                                          protocol="s05")
+        assert len(recs_u) == 2 and {r["seed"] for r in recs_u} == {1000, 1001}, recs_u
+        with open(victim_u, "w", encoding="utf-8") as fh:
+            fh.write(keep_u)  # 还原
+
         # r) 旧缓存（只登记 summary）全部复用 → schedule 0 提交但明确提示哪些 seed 需补跑 / 重新登记（v0.9.18 P2）
         cand_r = os.path.join(tmp, "cand_r.csv")
         with open(cand_r, "w", encoding="utf-8") as fh:
@@ -2330,6 +2353,32 @@ def _test_cli_cross_protocol() -> None:
                      "--protocol", "s1", "--engine", "primary", "--out", os.path.join(tmp, "geo_s1"))
         assert r2.returncode != 0 and "内容已改变" in (r2.stderr + r2.stdout), \
             (r2.returncode, r2.stderr[-300:], r2.stdout[-300:])
+        # seed 子集（v0.9.22）：--seeds / thr 表只给 2 个 seed → 统计「已自动纳入 2 份」、退出码 0；
+        # 子集外的文件被篡改（同协议 seed_1003）不核验、不中断子集评估
+        victim_u = os.path.join(tmp, "cli_s05", "primary_out", "g0", "rkC", "seed_1003", "predictions",
+                                "rkC_summary_confidence_sample_0.json")
+        keep_u = open(victim_u, encoding="utf-8").read()
+        with open(victim_u, "w", encoding="utf-8") as fh:
+            json.dump({"iptm": 0.1}, fh)
+        thr_sub = os.path.join(tmp, "thr_sub.json")
+        with open(thr_sub, "w", encoding="utf-8") as fh:
+            json.dump({"scenario": "cli-demo", "engine_key": "primary",
+                       "protocol": {"name": "s05", "seeds": [1000, 1001]},
+                       "status": "ready", "accepted": True,
+                       "thresholds": {"s05_discard": {"value": 0.5}, "s05_review": {"value": 0.8}}}, fh)
+        csv_sub = os.path.join(tmp, "labels_sub.csv")
+        r3 = run_cli("label", "--thresholds", thr_sub, "--results",
+                     os.path.join(tmp, "cli_s05", "**", "*summary_confidence_sample_0.json"),
+                     "--requests", ev, "--protocol", "s05", "--engine", "primary", "--csv", csv_sub)
+        assert r3.returncode == 0 and "已自动纳入 2 份" in r3.stdout, \
+            (r3.returncode, r3.stdout[-400:], r3.stderr[-400:])
+        r4 = run_cli("geometry", "--root", os.path.join(tmp, "cli_s05"), "--requests", ev,
+                     "--protocol", "s05", "--engine", "primary", "--seeds", "1000,1001",
+                     "--out", os.path.join(tmp, "geo_sub"))
+        assert r4.returncode == 0 and "已自动纳入 2 份" in r4.stdout, \
+            (r4.returncode, r4.stdout[-400:], r4.stderr[-400:])
+        with open(victim_u, "w", encoding="utf-8") as fh:
+            fh.write(keep_u)  # 还原
         with open(victim, "w", encoding="utf-8") as fh:
             fh.write(keep)  # 还原（用例结束时清理整个 tmp，这里保持对称）
     finally:

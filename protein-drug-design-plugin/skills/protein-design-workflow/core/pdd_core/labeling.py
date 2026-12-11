@@ -29,7 +29,7 @@ import csv
 import json
 import os
 import statistics
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from . import ipsae
 from . import results as R
@@ -115,14 +115,27 @@ def iter_manifest(request_paths: Optional[List[str]]) -> List[Dict[str, Any]]:
     return list(load_request_map(request_paths or []).values())
 
 
+def _seed_in(selected: Optional[Iterable[int]], row_seed: Optional[int]) -> bool:
+    """seed 子集过滤（v0.9.22）：未选子集 = 全部通过；选了子集则行 seed 必须在其中。
+
+    seed 缺失的旧式行无法确认属于子集 → 子集模式下排除（该行文件不核验、不纳入、不计数）。
+    """
+    if selected is None:
+        return True
+    return row_seed is not None and int(row_seed) in {int(s) for s in selected}
+
+
 def reused_results(request_paths: List[str], *, engine_key: Optional[str] = None,
-                   protocol: Optional[str] = None) -> List[Tuple[str, Optional[str]]]:
+                   protocol: Optional[str] = None,
+                   seeds: Optional[Iterable[int]] = None) -> List[Tuple[str, Optional[str]]]:
     """评估清单里**历史复用**作业的结果文件（按规范化路径去重）：[(绝对路径, sha256)]。
 
     schedule 的 evaluation.jsonl 把已复用的历史作业也列进来，并带上登记缓存时核验过的 result_path /
     result_sha256。label / geometry **只从这些已登记的路径读取**历史复用结果。
     engine_key / protocol 给定时只取该引擎 / 协议的复用作业（v0.9.20：**哈希核验只对本次选中的引擎与
     协议执行**——合并清单里其他协议的文件由路径索引识别并跳过，其内容损坏不应中断本次评估）。
+    seeds 给定时只取所选 seed 的复用作业（v0.9.22：子集运行时核验与纳入同 scan 的 seed 过滤对齐——
+    子集外的文件损坏不应中断子集评估，统计也只计实际纳入的文件）。
     同一 (作业, seed) 的**多批复跑登记全部保留**（v0.9.18，按路径去重）——每批都是一次独立重复测量，
     由「同 seed 先取中位」口径合并，取舍不得取决于清单传入顺序。
     """
@@ -136,6 +149,8 @@ def reused_results(request_paths: List[str], *, engine_key: Optional[str] = None
         for row in meta["rows"]:
             if not row["reused"] or not row.get("result_path"):
                 continue
+            if not _seed_in(seeds, row.get("seed")):
+                continue
             p = os.path.abspath(os.path.expanduser(row["result_path"]))
             if p in seen:
                 continue
@@ -146,16 +161,18 @@ def reused_results(request_paths: List[str], *, engine_key: Optional[str] = None
 
 def reused_result_inputs(request_paths: Optional[List[str]], *,
                          engine_key: Optional[str] = None,
-                         protocol: Optional[str] = None) -> List[str]:
+                         protocol: Optional[str] = None,
+                         seeds: Optional[Iterable[int]] = None) -> List[str]:
     """历史复用结果中**当前存在且内容未变**的文件路径；用于并入 label / geometry 的读取输入。
 
     文件已不在 → 不纳入（该 seed 按缺结果处理，进入 PENDING / INCOMPLETE）；
     内容与登记时不同 → 报错（须重新 cache 登记后再 schedule）。
-    引擎 / 协议过滤语义同 reused_results（v0.9.20）：本次评估选中的引擎与协议之外的复用文件
-    不并入读取、不做核验（它们本就会被归属规则跳过）。
+    引擎 / 协议 / seed 过滤语义同 reused_results（v0.9.20 / v0.9.22）：本次评估选中的引擎、协议与
+    seed 之外的复用文件不并入读取、不做核验（它们本就进不了读数——子集运行时子集外的损坏不应中断）。
     """
     inputs: List[str] = []
-    for p, sha in reused_results(request_paths or [], engine_key=engine_key, protocol=protocol):
+    for p, sha in reused_results(request_paths or [], engine_key=engine_key, protocol=protocol,
+                                 seeds=seeds):
         if not os.path.isfile(p):
             continue
         if sha and file_sha256(p) != sha:
@@ -166,7 +183,8 @@ def reused_result_inputs(request_paths: Optional[List[str]], *,
 
 def reused_assets(request_paths: Optional[List[str]], *,
                   engine_key: Optional[str] = None,
-                  protocol: Optional[str] = None) -> Dict[str, Dict[str, str]]:
+                  protocol: Optional[str] = None,
+                  seeds: Optional[Iterable[int]] = None) -> Dict[str, Dict[str, str]]:
     """历史复用结果登记过的 ipSAE 原料：{summary 绝对路径: {"pae": 路径, "structure": 路径}}。
 
     v0.9.16：登记行可带 pae_path / pae_sha256 / structure_path / structure_sha256（cache 登记启用 ipSAE 的
@@ -174,6 +192,7 @@ def reused_assets(request_paths: Optional[List[str]], *,
     被这样操纵，必须拒绝）；文件缺失 → 不进映射（该 seed 的 ipSAE 按缺原料处理，ipTM 复用不受影响）。
     v0.9.20：核验范围限定在**本次选中的引擎与协议**——合并清单里其他协议的复用文件不做 PAE/结构校验
     （其 summary/PAE 损坏不应中断本次协议的评估；文件本身由归属规则跳过，不参与读数）。
+    v0.9.22：同样限定在**所选 seed 子集**——子集外的文件不核验、不进映射（文件不在读取范围内）。
     """
     out: Dict[str, Dict[str, str]] = {}
     for meta in iter_manifest(request_paths or []):
@@ -184,6 +203,8 @@ def reused_assets(request_paths: Optional[List[str]], *,
         for row in meta["rows"]:
             if not row["reused"] or not row.get("result_path") \
                     or not row.get("pae_path") or not row.get("structure_path"):
+                continue
+            if not _seed_in(seeds, row.get("seed")):
                 continue
             sp = os.path.abspath(os.path.expanduser(row["result_path"]))
             if not os.path.isfile(sp):
@@ -418,7 +439,8 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
     use_manifest = bool(requests)
     job_map = load_request_map(requests) if use_manifest else {}
     # 历史复用结果登记过的 ipSAE 原料（PAE / 结构）：核验内容与解析一致性，防止 PASS ↔ DROP 被静默操纵
-    asset_map = reused_assets(requests, engine_key=engine_key, protocol=protocol) if use_manifest else {}
+    asset_map = reused_assets(requests, engine_key=engine_key, protocol=protocol,
+                              seeds=allowed) if use_manifest else {}
     # 复用文件按「已登记路径」建索引（v0.9.18 P1-b）：同名同 seed 的复用作业可能有多批复跑登记，
     # 也可能同作业名出现在其他协议的清单里——协议无关的作业名匹配会把别批 / 别协议的文件错认领给本行
     # 复用文件按「已登记路径」建索引（label 与 geometry 共用同一套归属逻辑，v0.9.19）
@@ -455,7 +477,7 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
     seen_paths: Set[str] = set()
     # 历史复用结果（评估清单带 result_path）直接并入读取：不在本轮 --results 范围内也不漏算
     inputs: List[str] = list(results_globs) + reused_result_inputs(requests, engine_key=engine_key,
-                                                                   protocol=protocol)
+                                                                   protocol=protocol, seeds=allowed)
     for pat in inputs:
         for rec in R.scan_records(pat, engine, allowed_seeds=allowed, sample=0):
             # 重叠的 --results glob：同一结果文件（规范化路径）只计一次；不同文件的同 seed 读数是独立重复测量，保留
