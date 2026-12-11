@@ -159,6 +159,13 @@ def reused_results(request_paths: List[str], *, engine_key: Optional[str] = None
                 order.append(p)
                 best[p] = (row.get("result_sha256"), row.get("seed"))
                 continue
+            # 同一路径两个不同的非空 summary 哈希 = 登记冲突（同一文件修改前后分别登记过），
+            # 无法判定哪个版本有效——显式报错（v0.9.25 P2-b），不随清单顺序静默择一
+            prev_sha, row_sha = prev[0], row.get("result_sha256")
+            if prev_sha and row_sha and prev_sha != row_sha:
+                raise ValueError(f"同一结果文件 {p} 被登记了两个不同的 summary 哈希（{str(prev_sha)[:8]}… 与 "
+                                 f"{str(row_sha)[:8]}…）——同一文件修改前后分别登记过，登记冲突：请选定一个"
+                                 "有效版本（用最新登记重新生成评估清单），不要合并新旧清单")
             # 归属一致的重复登记：带 seed 的记录优先（能定位核验；旧行无 seed 时 sha 常缺失）
             if prev[1] is None and row.get("seed") is not None:
                 best[p] = (row.get("result_sha256"), row.get("seed"))
@@ -277,6 +284,12 @@ def reuse_path_index(job_map: Dict[ManifestKey, Dict[str, Any]], *,
             # 不算冲突，只参与「优先保留带 seed 行」的排序
             if prev_fp is not None and row_fp is not None and prev_fp != row_fp:
                 raise ValueError(f"同一结果文件 {p} 被两个不同输入指纹的清单行登记，归属不明，拒绝处理")
+            # 同一路径两个不同的非空 summary 哈希 = 登记冲突（v0.9.25 P2-b，与清单顺序无关）
+            prev_sha, row_sha = prev[1].get("result_sha256"), row.get("result_sha256")
+            if prev_sha and row_sha and prev_sha != row_sha:
+                raise ValueError(f"同一结果文件 {p} 被登记了两个不同的 summary 哈希（{str(prev_sha)[:8]}… 与 "
+                                 f"{str(row_sha)[:8]}…）——同一文件修改前后分别登记过，登记冲突：请选定一个"
+                                 "有效版本（用最新登记重新生成评估清单），不要合并新旧清单")
             # 归属一致的重复记录（同一路径在新旧清单都登记过）：**优先保留带 seed 的行**（v0.9.24 P1）——
             # 谁后写谁覆盖会让认领结果取决于清单传入顺序（旧行在后 → 子集口径下 unseeded 跳过 → 漏读；
             # 新行在后 → 正常认领）。带 seed 的行能通过认领层的子集过滤与哈希定位，是更完整的登记。
@@ -315,11 +328,13 @@ def claim_scan_record(sp: str, *, job: str, seed: int, job_map: Dict[ManifestKey
         meta = job_map.get((engine_key, protocol, job, int(seed)))
         if meta is not None:
             return meta, False, None
-        if seeds is not None:
-            # 子集模式不回退到 seed 缺失行：无法确认文件属于所选子集（先按 unseeded 跳过；
-            # 带 meta 供调用方按候选记账）
-            return job_map.get((engine_key, protocol, job, None)), False, "unseeded"
-        return job_map.get((engine_key, protocol, job, None)), False, None
+        legacy_row = job_map.get((engine_key, protocol, job, None))
+        if legacy_row is not None:
+            if seeds is not None:
+                # 子集口径无法确认该文件属于所选 seed → 跳过（带回 meta 供按候选记账）
+                return legacy_row, False, "unseeded"
+            return legacy_row, False, None  # 无子集口径：回退到 seed 缺失行（调用方核对本行登记路径）
+        return None, False, None  # 清单里根本没有该作业 → 调用方按放错目录 / 未登记处理
     meta = lookup_meta(job_map, engine_key=engine_key, protocol=None, job=job, seed=int(seed))
     if meta is not None and seeds is not None:
         has_exact = any(r.get("seed") is not None and int(r["seed"]) == int(seed) for r in meta["rows"])
@@ -522,11 +537,13 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
     # 只记下每 seed 跳过了几份，行构建时再分流（有读数 → 注明；没读数 → 按缺原料处理）
     ipsae_skip_notes: Dict[Tuple[str, str, str, str, Optional[str]], Dict[int, int]] = {}
     n_foreign = 0
-    n_unseeded = 0
-    # 旧式登记（缺 seed 字段）跳过的文件按候选记账（v0.9.24 P1-b）：候选仍有无法确认归属的计划
-    # 记录 → 该候选不判「批次齐全」，S1 晋级列留空（3/3 的 seeded 行 + 2 条旧记录 ≠ 完整 5/5）
-    unseeded: Dict[Tuple[str, str, str, str, Optional[str]], int] = {}
     roles: Dict[str, Tuple[str, str]] = {}
+    # 旧式登记（缺 seed 字段）的「未确认计划记录」按候选**从清单统计**（v0.9.25 P1，不依赖扫描）——
+    # 旧文件缺失或不在 --results 范围内时扫描层根本遇不到它们，完整性判定仍须计入：
+    # 同一路径已被带 seed 的新版记录确认（同候选）→ 属重复登记，不算未确认；
+    # 其余旧记录只要存在，候选就不判「批次齐全」→ S1 晋级列留空
+    seeded_paths: Dict[Tuple[str, str, str, str, Optional[str]], Set[str]] = {}
+    unconfirmed_legacy: Dict[Tuple[str, str, str, str, Optional[str]], Set[str]] = {}
     if use_manifest:
         # 清单即预期结果集合：先把本引擎/协议的全部 (作业, seed) 登记为空组，没结果也要出行。
         # v0.9.23 P2：**完整批次**（full_expected）与**本轮所选子集**（expected）分开记账——
@@ -542,6 +559,16 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
                 full_expected.setdefault(key, set()).add(int(seed))
                 if allowed is None or int(seed) in allowed:
                     expected.setdefault(key, set()).add(int(seed))
+            for row in meta["rows"]:
+                if not row["reused"] or not row.get("result_path"):
+                    continue
+                p = os.path.abspath(os.path.expanduser(row["result_path"]))
+                if row.get("seed") is not None:
+                    seeded_paths.setdefault(key, set()).add(p)
+                else:
+                    unconfirmed_legacy.setdefault(key, set()).add(p)
+        for key, paths in list(unconfirmed_legacy.items()):
+            unconfirmed_legacy[key] = paths - seeded_paths.get(key, set())
     seen_paths: Set[str] = set()
     # 历史复用结果（评估清单带 result_path）直接并入读取：不在本轮 --results 范围内也不漏算
     inputs: List[str] = list(results_globs) + reused_result_inputs(requests, engine_key=engine_key,
@@ -566,15 +593,9 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
                     n_foreign += 1
                     continue
                 if skip == "unseeded":
-                    # 登记行缺 seed 字段（旧式清单）：子集口径下无法确认文件属于所选 seed——
-                    # 未经核验的内容不得认领；提示重新 cache 登记生成带 seed 的评估清单。
-                    # 按候选记账：跳过的计划记录折算进该候选的完整性判定（晋级列留空）
-                    if meta is not None:
-                        ukey = (meta["id"], engine_key, meta["protocol"] or protocol,
-                                meta["assembly"] or default_assembly, meta["base_fingerprint"])
-                        unseeded[ukey] = unseeded.get(ukey, 0) + 1
-                    else:
-                        n_unseeded += 1
+                    # 登记行缺 seed 字段（旧式清单）：seed 子集口径下无法确认文件属于所选 seed——
+                    # 未经核验的内容不得认领。完整性影响由清单统计（unconfirmed_legacy）负责，
+                    # 不依赖扫描是否遇到这些文件（文件缺失 / 不在读取范围同样计入）
                     continue
                 if skip == "unselected":
                     continue  # 登记行 seed 不在本轮子集内：未选择、非缺失，不参与读数
@@ -639,16 +660,17 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
         missing_files = sorted(expected_seeds - scanned.get(key, set()))       # 连结果文件都没有
         incomplete_seeds = sorted(expected_seeds - set(per_seed))              # 缺文件或读数非有限
         n_unregistered = unregistered.get(key, 0)
-        n_unseeded_key = unseeded.get(key, 0)
+        n_unconfirmed = len(unconfirmed_legacy.get(key, set()))
         notes = (f"；{n_bad} 条非有限读数被拒" if n_bad else "") + \
                 (f"；{n_misplaced} 份结果 seed 与清单不符（放错目录，已忽略）" if n_misplaced else "") + \
                 (f"；{n_unregistered} 份同名同 seed 但未登记的结果文件被忽略（历史复用只认清单登记过的文件）"
                  if n_unregistered else "") + \
                 (f"；{n_foreign} 份其他引擎 / 协议的已登记结果被跳过（按其登记行归属，不参与本次评估）"
                  if n_foreign else "") + \
-                (f"；{n_unseeded_key} 条旧式登记（清单行缺 seed 字段）的计划记录无法确认归属，已跳过且"
-                 f"不计入完整性——S1 晋级列留空；重新 cache 登记生成带 seed 的评估清单后可恢复"
-                 if n_unseeded_key else "")
+                (f"；{n_unconfirmed} 条旧式登记（清单行缺 seed 字段）的计划记录未经新版记录确认"
+                 f"（对应文件缺失或未纳入读取范围同样计入）——该候选不判批次完整，S1 晋级列留空；"
+                 f"重新 cache 登记生成带 seed 的评估清单后可恢复"
+                 if n_unconfirmed else "")
         # seed 子集（v0.9.23 P2）：区分「本轮未选择」与「已选择但未返回」；完整批次仍要求齐 seed
         full_exp = full_expected.get(key, set())
         subset_active = allowed is not None and bool(full_exp) and expected_seeds != full_exp
@@ -707,9 +729,10 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
                 # seed 子集（v0.9.23 P2）：完整批次的晋级判定须覆盖全部计划 seed——子集评估保留
                 # s05 标签（便于小规模分诊），但 S1 晋级列留空，不会凭 2/5 的子集把候选推进 S1
                 gates = dict(no_gates)
-            elif n_unseeded_key:
-                # 混入旧式登记（v0.9.24 P1-b）：候选仍有无法确认归属的计划记录（3 条带 seed + 2 条旧
-                # 记录 ≠ 完整 5/5）——按已核验读数判 s05 标签，但晋级列留空，不得凭部分齐全发 S1 信号
+            elif n_unconfirmed:
+                # 混入旧式登记（v0.9.25 P1）：候选仍有未经新版确认的计划记录（3 条带 seed + 2 条旧
+                # 记录 ≠ 完整 5/5；旧文件缺失 / 不在读取范围同样算未确认）——按已核验读数判 s05
+                # 标签，但晋级列留空，不得凭部分齐全发 S1 信号
                 gates = dict(no_gates)
             if incomplete_seeds and len(expected_seeds) > 1:
                 if missing_files:

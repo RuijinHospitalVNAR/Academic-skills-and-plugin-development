@@ -36,7 +36,9 @@
      缺 seed 字段的旧式清单在 seed 子集口径下跳过并提示重新登记（未经核验的 summary 不被认领）；
      子集评估 2/2 不再误报 2/5 PENDING（区分「未选择」与「未返回」），S1 晋级信号保留完整批次要求；
      新旧清单混用：同路径重复登记优先保留带 seed 行（顺序无关）、旧记录计入候选完整性
-     （有无法确认的计划记录 → S1 晋级列留空）、全旧清单 + --seeds 子集外文件不核验
+     （有无法确认的计划记录 → S1 晋级列留空）、全旧清单 + --seeds 子集外文件不核验；
+     旧记录未确认从清单统计（文件缺失 / 不在 --results 范围同样 S1 留空）；
+     同路径重复旧登记不生成缺失记录（geometry 不误报缺份）；同路径异哈希 = 登记冲突（两序报错）
 """
 from __future__ import annotations
 
@@ -2358,6 +2360,55 @@ def _test_ipsae() -> None:
         assert all(r["engine_key"] == "primary" for r in recs_gw), recs_gw   # 不抛错即过（旧行全部跳过）
         with open(victim_w, "w", encoding="utf-8") as fh:
             fh.write(keep_w)  # 还原
+        # P2-a 补充：同路径重复登记不再让 geometry 误报缺失——新版 2 seed 清单 + 旧式全 5 文件清单
+        # （同路径）→ 仍 2 条记录、全部 missing_result=False（修复前：旧清单合成缺失记录 → 2/2 PENDING 缺 3 份）
+        r_wg = geometry.collect_records(scn_o, os.path.join(tmp, "rerun_a"), engine_key="primary",
+                                        requests=[ev_new_w, ev_legacy_nofp], allowed_seeds=[1000, 1001],
+                                        protocol="s05")
+        assert len(r_wg) == 2 and not any(r["missing_result"] for r in r_wg), r_wg
+
+        # v0.9.25 P1 补充：旧记录对应的文件**不在 --results 范围内**（此处用不存在的 ghost 路径，
+        # 缺失与范围外同义——扫描层遇不到）→ unconfirmed_legacy 从清单统计照样计入 → S1 晋级列留空
+        # （修复前：扫描层遇不到旧文件 → 候选被判 3/3 齐全 → S1 两列 True）
+        ev_mixed_c = os.path.join(tmp, "ev_w_mixed_c.jsonl")
+        with open(ev_mixed_c, "w", encoding="utf-8") as fh:
+            for s in (1000, 1001, 1002):
+                r = by_seed_w[s]
+                fh.write(json.dumps({"job_name": "rk2", "id": "rk2", "protocol": "s05",
+                                     "engine_key": "primary", "assembly": "binary", "seed": s,
+                                     "fingerprint": r["fingerprint"], "base_fingerprint": r["base_fingerprint"],
+                                     "reused": True, "result_path": r["result_path"],
+                                     "result_sha256": r["result_sha256"]},
+                                    ensure_ascii=False, sort_keys=True) + "\n")
+            for s in (1003, 1004):
+                fh.write(json.dumps({"job_name": "rk2", "id": "rk2", "protocol": "s05",
+                                     "engine_key": "primary", "assembly": "binary",
+                                     "fingerprint": None, "base_fingerprint": by_seed_w[s]["base_fingerprint"],
+                                     "reused": True,
+                                     "result_path": os.path.join(tmp, "ghost", f"rk2_{s}.json"),
+                                     "result_sha256": None},
+                                    ensure_ascii=False, sort_keys=True) + "\n")
+        r_wc = labeling.label(scn_o, thr_o, glob_o[:1], requests=[ev_mixed_c], protocol="s05")
+        wc = next(r for r in r_wc if r["protocol"] == "s05")
+        assert wc["n_readings"] == 3 and wc["s05"] == "PASS" and wc["s05_iptm"] == "PASS", wc
+        assert wc["s1_in_pool"] is None and wc["s1_axis2_highconf"] is None, wc   # 修复前：两列 True
+        assert "2 条旧式登记" in wc["reason"] and "S1 晋级列留空" in wc["reason"], wc["reason"]
+
+        # v0.9.25 P2-b：同一路径两个不同的非空 summary 哈希 = 登记冲突，**与清单顺序无关**地报错
+        # （修复前：旧清单在前报错、新清单在前静默通过——按谁先谁留的哈希核验）
+        ev_stale = os.path.join(tmp, "ev_w_stale.jsonl")  # 同路径同指纹、但 sha 是「修改前」的
+        with open(ev_stale, "w", encoding="utf-8") as fh:
+            for s in (1000, 1001):
+                r = by_seed_w[s]
+                fh.write(json.dumps({"job_name": "rk2", "id": "rk2", "protocol": "s05",
+                                     "engine_key": "primary", "assembly": "binary", "seed": s,
+                                     "fingerprint": r["fingerprint"], "base_fingerprint": r["base_fingerprint"],
+                                     "reused": True, "result_path": r["result_path"],
+                                     "result_sha256": "0" * 64},
+                                    ensure_ascii=False, sort_keys=True) + "\n")
+        for reqs_x in ([ev_new_w, ev_stale], [ev_stale, ev_new_w]):
+            _expect_error(labeling.label, scn_o, thr_w2, glob_o[:1], requests=list(reqs_x), protocol="s05",
+                          needle="登记冲突", what=f"同路径异哈希（首清单 {os.path.basename(reqs_x[0])}）")
 
         # r) 旧缓存（只登记 summary）全部复用 → schedule 0 提交但明确提示哪些 seed 需补跑 / 重新登记（v0.9.18 P2）
         cand_r = os.path.join(tmp, "cand_r.csv")

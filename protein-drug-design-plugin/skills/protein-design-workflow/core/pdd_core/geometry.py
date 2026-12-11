@@ -497,6 +497,9 @@ def collect_records(scn: Scenario, root: str, *, engine_key: str = "primary",
     # covered 按 (job, seed) 记：一个作业名下可能有多个 seed（历史多 seed 作业），一个 seed 有结果
     # 不代表其余 seed 也有——缺的那个仍要合成缺结果记录
     covered: set = set()
+    # 已确认（被认领读取）的复用文件路径（v0.9.25 P2-a）：同一路径被其他登记行（如新版带 seed 行）
+    # 重复登记时，不再为重复行合成缺失记录
+    covered_paths: set = set()
     seen_paths: set = set()
     # --root 扫描范围与清单里的历史结果文件可能重叠：同一结果文件（规范化路径）只收一次
     for src in [root] + extra_inputs:
@@ -535,6 +538,7 @@ def collect_records(scn: Scenario, root: str, *, engine_key: str = "primary",
                 # s05 的结果不得盖掉 s1 清单行的缺失标记——否则 s1 缺的 seed 会被合成记录遗漏，
                 # 缺结果的候选被判成「全部到齐」的 PASS
                 covered.add((meta["engine_key"], meta["protocol"], rec["job"], int(rec["seed"])))
+                covered_paths.add(sp)
                 recs.append({"candidate": meta["id"], "base_fingerprint": meta["base_fingerprint"],
                              "protocol": meta["protocol"], "engine_key": meta["engine_key"],
                              "job": rec["job"], "seed": rec["seed"], "sample": rec.get("sample"),
@@ -559,6 +563,16 @@ def collect_records(scn: Scenario, root: str, *, engine_key: str = "primary",
                     c[:3] == (meta["engine_key"], meta["protocol"], job) for c in covered)):
                 continue  # 该引擎 × 协议的四元组已有结果；旧式无 seed 行：该作业名下任一 seed 有结果即已覆盖
             if allowed is not None and seed is not None and int(seed) not in allowed:
+                continue
+            if meta["reused"] and meta.get("result_path"):
+                # 该行登记的文件已由其他登记行确认（同路径被带 seed 新版行认领读取）→ 属重复登记，
+                # 不再生成缺失记录（v0.9.25 P2-a：修复前同一路径的新旧清单并存时误报缺 3 份）
+                rp = os.path.abspath(os.path.expanduser(meta["result_path"]))
+                if rp in covered_paths:
+                    continue
+            if subset_seeds is not None and seed is None:
+                # seed 子集口径（v0.9.25）：缺 seed 的旧式行无法确认属于所选子集 → 不生成缺失记录，
+                # 不把「本轮未选择」的文件算成缺失（与 label 的认领过滤同口径）
                 continue
             recs.append({"candidate": meta["id"], "base_fingerprint": meta["base_fingerprint"],
                          "protocol": meta["protocol"], "engine_key": meta["engine_key"],
