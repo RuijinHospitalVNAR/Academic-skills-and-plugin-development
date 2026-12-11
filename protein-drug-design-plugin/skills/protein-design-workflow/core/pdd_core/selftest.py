@@ -30,7 +30,8 @@
      其他协议的已登记结果不顶替本轮未返回的新作业；双引擎共用目录时单引擎评估不串读
      （label 与 geometry 共用 claim_scan_record 归属逻辑）；
      合并多协议时 geometry 缺失 seed 按「引擎×协议×作业×seed」四元组记（s1 缺 seed 不被 s05 盖掉 → PENDING）；
-     其他协议的 summary/PAE 损坏不中断本次协议的评估（哈希核验限定选中的引擎与协议）
+     其他协议的 summary/PAE 损坏不中断本次协议的评估（哈希核验限定选中的引擎与协议）；
+     CLI 端到端（subprocess 驱动 label/geometry）：跨协议清单的复用统计只计本协议、退出码与输出文件正确
 """
 from __future__ import annotations
 
@@ -2248,6 +2249,93 @@ def _test_ipsae() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+# ============================================================
+# 10) CLI 端到端：合并跨协议清单时统计与核验同口径（v0.9.21 P2 收尾）
+# ============================================================
+def _test_cli_cross_protocol() -> None:
+    """真 subprocess 驱动 pdd.py label / geometry：覆盖退出码、stdout 统计与输出文件。
+
+    v0.9.20 只修了核心函数；CLI 的「已复用文件数」统计又各自核验了一遍全清单（label 在写完 CSV 后
+    报错退出、geometry 在写报告前退出；文件完好时也把 5 份报成 10 份）。本用例锁住 CLI 行为。
+    """
+    import csv
+    import subprocess
+    import sys
+    tmp = tempfile.mkdtemp(prefix="pdd_cli_")
+    try:
+        data = _synthetic_scenario_dict()
+        data["gates"] = {"s05": {"discard": 0.5, "review": 0.8, "source": "manual"}, "s1": {"source": "s00"}}
+        data["id"] = "cli-demo"
+        scene = _write_scene(tmp, data, name="cli-demo")
+        # s05 / s1 两批结果：同作业名同 seed、不同目录
+        for root, iptm in (("cli_s05", 0.9), ("cli_s1", 0.2)):
+            for s in range(1000, 1005):
+                dd = os.path.join(tmp, root, "primary_out", "g0", "rkC", f"seed_{s}", "predictions")
+                os.makedirs(dd, exist_ok=True)
+                with open(os.path.join(dd, "rkC_summary_confidence_sample_0.json"), "w") as fh:
+                    json.dump({"iptm": iptm}, fh)
+        ev = os.path.join(tmp, "ev.jsonl")
+        from . import identity as _ident
+        with open(ev, "w", encoding="utf-8") as fh:
+            for proto, root in (("s05", "cli_s05"), ("s1", "cli_s1")):
+                for s in range(1000, 1005):
+                    sp = os.path.abspath(os.path.join(tmp, root, "primary_out", "g0", "rkC",
+                                                      f"seed_{s}", "predictions",
+                                                      "rkC_summary_confidence_sample_0.json"))
+                    fh.write(json.dumps({"job_name": "rkC", "id": "rkC", "protocol": proto,
+                                         "engine_key": "primary", "assembly": "binary", "seed": s,
+                                         "fingerprint": f"fpC-{proto}-{s}", "base_fingerprint": f"fpCb-{proto}",
+                                         "reused": True, "result_path": sp,
+                                         "result_sha256": _ident.file_sha256(sp)},
+                                        sort_keys=True) + "\n")
+        thr_path = os.path.join(tmp, "thr.json")
+        with open(thr_path, "w", encoding="utf-8") as fh:
+            json.dump({"scenario": "cli-demo", "engine_key": "primary",
+                       "protocol": {"name": "s05", "seeds": [1000, 1001, 1002, 1003, 1004]},
+                       "status": "ready", "accepted": True,
+                       "thresholds": {"s05_discard": {"value": 0.5}, "s05_review": {"value": 0.8}}}, fh)
+        pdd_py = os.path.abspath(os.path.join(CORE_DIR, "..", "pdd.py"))
+
+        def run_cli(*args: str) -> subprocess.CompletedProcess:
+            return subprocess.run([sys.executable, pdd_py, *args, "--scenario", scene,
+                                   "--set", f"SELFTEST_TMP={tmp}"],
+                                  capture_output=True, text=True, timeout=120)
+
+        # 篡改 s1 的一份 summary（s05 文件完好）
+        victim = os.path.join(tmp, "cli_s1", "primary_out", "g0", "rkC", "seed_1002", "predictions",
+                              "rkC_summary_confidence_sample_0.json")
+        keep = open(victim, encoding="utf-8").read()
+        with open(victim, "w", encoding="utf-8") as fh:
+            json.dump({"iptm": 0.99}, fh)
+        # s05 label：退出码 0、CSV 落盘、stdout 只统计本协议的 5 份复用（修复前：10 份 / 报错退出）
+        csv_out = os.path.join(tmp, "labels.csv")
+        r = run_cli("label", "--thresholds", thr_path, "--results",
+                    os.path.join(tmp, "cli_s05", "**", "*summary_confidence_sample_0.json"),
+                    "--requests", ev, "--protocol", "s05", "--engine", "primary", "--csv", csv_out)
+        assert r.returncode == 0, (r.returncode, r.stdout[-400:], r.stderr[-400:])
+        assert "已自动纳入 5 份" in r.stdout, r.stdout[-400:]
+        assert os.path.isfile(csv_out), csv_out
+        with open(csv_out, encoding="utf-8") as fh:
+            rows = list(csv.DictReader(fh))
+        assert len(rows) == 1 and rows[0]["n_readings"] == "5" and rows[0]["s05"] == "PASS", rows
+        # geometry：统计同样只计本协议；评估照常完成并写出报告
+        geo_out = os.path.join(tmp, "geo_s05")
+        r_geo = run_cli("geometry", "--root", os.path.join(tmp, "cli_s05"), "--requests", ev,
+                        "--protocol", "s05", "--engine", "primary", "--out", geo_out)
+        assert r_geo.returncode == 0, (r_geo.returncode, r_geo.stdout[-400:], r_geo.stderr[-400:])
+        assert "已自动纳入 5 份" in r_geo.stdout, r_geo.stdout[-400:]
+        assert os.path.isfile(os.path.join(geo_out, "geometry_report.md")), geo_out
+        # s1 评估（geometry 入口）：本协议的改动仍被拦截（退出码非 0，报内容已改变）
+        r2 = run_cli("geometry", "--root", os.path.join(tmp, "cli_s1"), "--requests", ev,
+                     "--protocol", "s1", "--engine", "primary", "--out", os.path.join(tmp, "geo_s1"))
+        assert r2.returncode != 0 and "内容已改变" in (r2.stderr + r2.stdout), \
+            (r2.returncode, r2.stderr[-300:], r2.stdout[-300:])
+        with open(victim, "w", encoding="utf-8") as fh:
+            fh.write(keep)  # 还原（用例结束时清理整个 tmp，这里保持对称）
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def run(verbose: bool = True) -> int:
     fails: List[str] = []
 
@@ -2397,7 +2485,9 @@ def run(verbose: bool = True) -> int:
                        ("[8] 几何四态判定（缺读数/解析失败 → INCOMPLETE；补跑未齐 → PENDING；按输入指纹分组）",
                         _test_geometry_states),
                        ("[9] 接口置信度 ipSAE：官方脚本进程内封装（与官方 CLI 对拍）/ label 第二轴任一越线即降级 / "
-                        "缺 PAE → INCOMPLETE / geometry 判据与只报告", _test_ipsae)):
+                        "缺 PAE → INCOMPLETE / geometry 判据与只报告", _test_ipsae),
+                       ("[10] CLI 端到端：合并跨协议清单时统计与核验同口径（其他协议损坏不中断本协议评估、"
+                        "复用统计只计本协议、本协议损坏仍拦截）", _test_cli_cross_protocol)):
         try:
             fn()
             say(f"{label_}: 通过")
