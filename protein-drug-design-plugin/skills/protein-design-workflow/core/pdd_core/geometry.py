@@ -472,8 +472,8 @@ def collect_records(scn: Scenario, root: str, *, engine_key: str = "primary",
                                reused_assets, check_reused_assets,
                                reuse_path_index, claim_scan_record)
         job_map = load_request_map(requests)
-        extra_inputs = reused_result_inputs(requests, engine_key=engine_key)
-        asset_map = reused_assets(requests, engine_key=engine_key)
+        extra_inputs = reused_result_inputs(requests, engine_key=engine_key, protocol=protocol)
+        asset_map = reused_assets(requests, engine_key=engine_key, protocol=protocol)
         # 复用文件按「已登记路径」建索引；认领走 claim_scan_record（与 label 共用同一套归属逻辑，v0.9.19）
         reuse_by_path: dict = reuse_path_index(job_map)
     else:
@@ -513,7 +513,10 @@ def collect_records(scn: Scenario, root: str, *, engine_key: str = "primary",
                         fd = rec.get("full_data")
                 else:
                     fd = rec.get("full_data")
-                covered.add((rec["job"], int(rec["seed"])))
+                # covered 按「引擎 × 协议 × 作业 × seed」四元组记（v0.9.20 P1）：合并多协议清单时，
+                # s05 的结果不得盖掉 s1 清单行的缺失标记——否则 s1 缺的 seed 会被合成记录遗漏，
+                # 缺结果的候选被判成「全部到齐」的 PASS
+                covered.add((meta["engine_key"], meta["protocol"], rec["job"], int(rec["seed"])))
                 recs.append({"candidate": meta["id"], "base_fingerprint": meta["base_fingerprint"],
                              "protocol": meta["protocol"], "engine_key": meta["engine_key"],
                              "job": rec["job"], "seed": rec["seed"], "sample": rec.get("sample"),
@@ -533,8 +536,10 @@ def collect_records(scn: Scenario, root: str, *, engine_key: str = "primary",
                 continue
             if protocol is not None and meta["protocol"] != protocol:
                 continue
-            if (job, seed) in covered or (seed is None and any(j == job for j, _ in covered)):
-                continue  # 旧式无 seed 的清单行：该作业名下任一 seed 有结果即视为已覆盖
+            ck = (meta["engine_key"], meta["protocol"], job, seed)
+            if ck in covered or (seed is None and any(
+                    c[:3] == (meta["engine_key"], meta["protocol"], job) for c in covered)):
+                continue  # 该引擎 × 协议的四元组已有结果；旧式无 seed 行：该作业名下任一 seed 有结果即已覆盖
             if allowed is not None and seed is not None and int(seed) not in allowed:
                 continue
             recs.append({"candidate": meta["id"], "base_fingerprint": meta["base_fingerprint"],

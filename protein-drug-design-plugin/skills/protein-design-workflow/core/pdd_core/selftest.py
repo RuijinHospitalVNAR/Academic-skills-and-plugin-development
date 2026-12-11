@@ -28,7 +28,9 @@
      跨协议清单合并按登记行认领（各归各组不串）；旧缓存缺 PAE 时 schedule 提示需补跑的 seed；
      新旧缓存混用时 ipSAE 跳过逐文件判定（有效复跑不受旧批次连坐，顺序无关）；
      其他协议的已登记结果不顶替本轮未返回的新作业；双引擎共用目录时单引擎评估不串读
-     （label 与 geometry 共用 claim_scan_record 归属逻辑）
+     （label 与 geometry 共用 claim_scan_record 归属逻辑）；
+     合并多协议时 geometry 缺失 seed 按「引擎×协议×作业×seed」四元组记（s1 缺 seed 不被 s05 盖掉 → PENDING）；
+     其他协议的 summary/PAE 损坏不中断本次协议的评估（哈希核验限定选中的引擎与协议）
 """
 from __future__ import annotations
 
@@ -1977,7 +1979,8 @@ def _test_ipsae() -> None:
         s05_row = by_proto[("rk2", "s05")]
         assert s05_row["n_readings"] == 5 and s05_row["median_iptm"] == 0.9 \
             and s05_row["s05"] == "PASS", s05_row          # s05 批次 5 份、0.9 → 不被 s1 的 0.2 稀释
-        assert s05_row["n_unregistered"] == 0 and "其他引擎 / 协议的已登记结果被跳过" in s05_row["reason"], s05_row
+        # v0.9.20 P2：s1 的复用文件不进 s05 的读取输入、不做核验 → 无任何忽略 / 跳过注记
+        assert s05_row["n_unregistered"] == 0 and s05_row["reason"] == "", s05_row
         # s1 打标（显式 protocol）读自己的批次：5 份、0.2 → DROP（各归各组，互不串）
         thr_s1 = dict(thr_p2, scenario="ipsae-mixed", engine_key="primary",
                       protocol={"name": "s1", "seeds": [1000, 1001, 1002, 1003, 1004]})
@@ -2092,7 +2095,8 @@ def _test_ipsae() -> None:
         # 修复前：s1 文件被 s05 清单行认领 → 5 份 0.2 读数 → DROP
         assert p5["protocol"] == "s05" and p5["n_readings"] == 0 and p5["s05"] == "INCOMPLETE", p5
         assert "已排期但无结果文件" in p5["reason"] and "已排期未返回" in p5["reason"], p5
-        assert "其他引擎 / 协议的已登记结果被跳过" in p5["reason"], p5
+        # v0.9.20 P2：s1 复用文件不进 s05 读取（无 foreign 注记）；q) 用例的宽 glob 覆盖仍验证 foreign 兜底
+        assert p5["reason"] == "已排期但无结果文件；缺 seed [1000, 1001, 1002, 1003, 1004]（已排期未返回）", p5["reason"]
 
         # q) 双引擎共用输出目录（v0.9.19 P1）：单引擎评估不得串读——orthogonal 的已登记结果按登记行
         #    归属 orthogonal，本次 primary 评估跳过（修复前：路径索引不校验引擎 → orthogonal 文件
@@ -2141,6 +2145,81 @@ def _test_ipsae() -> None:
         assert "其他引擎 / 协议的已登记结果被跳过" in qr["reason"], qr["reason"]
         recs_q = geometry.collect_records(scn_q, tmp, engine_key="primary", requests=[ev_q])
         assert len(recs_q) == 5 and {r["engine_key"] for r in recs_q} == {"primary"}, recs_q
+
+        # s) 跨协议缺失不被盖（v0.9.20 P1）：同一历史作业 s05 与 s1 各计划 5 个 seed、s1 缺 1 个——
+        #    合并清单 + 省略 protocol 时 s1 仍 4/5 PENDING（修复前：covered 只按 (job,seed) 记，
+        #    s05 的结果盖掉 s1 的缺失标记 → 4/4 PASS）
+        for s in range(1000, 1004):  # s1 的 seed 1004 完全没有结果文件
+            dd = os.path.join(tmp, "miss_s1", "primary_out", "g0", "rk7", f"seed_{s}", "predictions")
+            os.makedirs(dd, exist_ok=True)
+            with open(os.path.join(dd, "rk7_summary_confidence_sample_0.json"), "w") as fh:
+                json.dump({"iptm": 0.2}, fh)
+            _write_mmcif(os.path.join(dd, "rk7_sample_0.cif"), chains)
+        for s in range(1000, 1005):  # s05 批次 5 seed 全部有结果（作业名同为 rk7）
+            dd = os.path.join(tmp, "miss_s05", "primary_out", "g0", "rk7", f"seed_{s}", "predictions")
+            os.makedirs(dd, exist_ok=True)
+            with open(os.path.join(dd, "rk7_summary_confidence_sample_0.json"), "w") as fh:
+                json.dump({"iptm": 0.9}, fh)
+        ev_s05s = os.path.join(tmp, "ev_s_s05.jsonl")
+        with open(ev_s05s, "w", encoding="utf-8") as fh:
+            for s in range(1000, 1005):
+                fh.write(json.dumps({"job_name": "rk7", "id": "rk7", "protocol": "s05", "engine_key": "primary",
+                                     "assembly": "binary", "seed": s, "fingerprint": f"fp7-{s}",
+                                     "base_fingerprint": "fp7b", "reused": True,
+                                     "result_path": os.path.abspath(os.path.join(
+                                         tmp, "miss_s05", "primary_out", "g0", "rk7", f"seed_{s}", "predictions",
+                                         "rk7_summary_confidence_sample_0.json")), "result_sha256": None},
+                                    sort_keys=True) + "\n")
+        ev_s1s = os.path.join(tmp, "ev_s_s1.jsonl")
+        with open(ev_s1s, "w", encoding="utf-8") as fh:
+            for s in range(1000, 1005):
+                row = {"job_name": "rk7", "id": "rk7", "protocol": "s1", "engine_key": "primary",
+                       "assembly": "binary", "seed": s, "fingerprint": f"fp7s1-{s}",
+                       "base_fingerprint": "fp7s1b", "reused": True}
+                if s < 1004:  # seed 1004 已登记但文件缺失 → 合成缺结果记录
+                    row.update({"result_path": os.path.abspath(os.path.join(
+                        tmp, "miss_s1", "primary_out", "g0", "rk7", f"seed_{s}", "predictions",
+                        "rk7_summary_confidence_sample_0.json")), "result_sha256": None})
+                fh.write(json.dumps(row, sort_keys=True) + "\n")
+        recs_s = geometry.collect_records(scn_q, tmp, engine_key="primary",
+                                          requests=[ev_s05s, ev_s1s])
+        n_s05 = sum(1 for r in recs_s if r["protocol"] == "s05")
+        n_s1 = sum(1 for r in recs_s if r["protocol"] == "s1")
+        n_s1_missing = sum(1 for r in recs_s if r["protocol"] == "s1" and r["missing_result"])
+        assert n_s05 == 5 and n_s1 == 5 and n_s1_missing == 1, \
+            [(r["protocol"], r["seed"], r["missing_result"]) for r in recs_s]
+        # 放宽几何判据（合成结构无接触），复刻用户场景：4 个可判样本 PASS + 缺 1 seed → PENDING
+        data_s = json.loads(json.dumps(data_q))
+        data_s["geometry"]["criteria"] = {"min_contacts": 0, "epitope_jaccard_min": 0.0}
+        data_s["id"] = "ipsae-missguard"
+        scn_s = Scenario.load(_write_scene(tmp, data_s, name="ipsae-missguard"), overrides={"SELFTEST_TMP": tmp})
+        geo_s, batch_s = geometry.evaluate_batch(scn_s, recs_s)
+        s1_rows = [r for r in batch_s if r.get("protocol") == "s1"]
+        assert s1_rows and s1_rows[0]["n_expected_seeds"] == 5 and s1_rows[0]["n_seeds"] == 4, s1_rows
+        assert s1_rows[0]["missing_seeds"] == "1004" and s1_rows[0]["geometry_status"] == "PENDING", s1_rows
+
+        # t) 其他协议的文件损坏不中断本次评估（v0.9.20 P2）：指定 s05 后，s1 的 summary 与 PAE 被篡改
+        #    → s05 照常打标（修复前：全清单哈希核验 → 报错退出）；s1 自己的评估仍被拦截
+        keep_t = {}
+        for r in rows_s1:
+            keep_t[r["result_path"]] = open(r["result_path"]).read()
+            json.dump({"iptm": 0.99}, open(r["result_path"], "w"))
+            dd = os.path.dirname(r["result_path"])
+            if os.path.isfile(os.path.join(dd, "rk2_full_data_sample_0.json")):
+                json.dump({"token_pair_pae": [[0.5]]}, open(os.path.join(dd, "rk2_full_data_sample_0.json"), "w"))
+        r_t = labeling.label(scn_p2, thr_p2, glob_o[:1], requests=[ev_s05, ev_s1], protocol="s05")
+        t_row = next(r for r in r_t if r["protocol"] == "s05")
+        assert t_row["n_readings"] == 5 and t_row["s05"] == "PASS", t_row  # s1 损坏不影响 s05
+        _expect_error(labeling.label, scn_p2, thr_s1, [], requests=[ev_s05, ev_s1], protocol="s1",
+                      needle="内容已改变", what="本协议 summary 被篡改仍拒绝")
+        for p, txt in keep_t.items():
+            with open(p, "w", encoding="utf-8") as fh:
+                fh.write(txt)  # 还原，避免影响后续断言（本用例为 [9] 最后一段）
+        for r in rows_s1:
+            dd = os.path.dirname(r["result_path"])
+            fd_t = os.path.join(dd, "rk2_full_data_sample_0.json")
+            if os.path.isfile(fd_t):
+                _write_full_data(fd_t, chains, 0.3, 4.0)
 
         # r) 旧缓存（只登记 summary）全部复用 → schedule 0 提交但明确提示哪些 seed 需补跑 / 重新登记（v0.9.18 P2）
         cand_r = os.path.join(tmp, "cand_r.csv")
