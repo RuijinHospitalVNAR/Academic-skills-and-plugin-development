@@ -34,7 +34,9 @@
      CLI 端到端（subprocess 驱动 label/geometry）：跨协议清单的复用统计只计本协议、退出码与输出文件正确；
      seed 子集运行：核验 / 纳入 / 统计限定所选 seed（子集外文件损坏不中断子集评估，统计只计实际纳入）；
      缺 seed 字段的旧式清单在 seed 子集口径下跳过并提示重新登记（未经核验的 summary 不被认领）；
-     子集评估 2/2 不再误报 2/5 PENDING（区分「未选择」与「未返回」），S1 晋级信号保留完整批次要求
+     子集评估 2/2 不再误报 2/5 PENDING（区分「未选择」与「未返回」），S1 晋级信号保留完整批次要求；
+     新旧清单混用：同路径重复登记优先保留带 seed 行（顺序无关）、旧记录计入候选完整性
+     （有无法确认的计划记录 → S1 晋级列留空）、全旧清单 + --seeds 子集外文件不核验
 """
 from __future__ import annotations
 
@@ -2281,6 +2283,81 @@ def _test_ipsae() -> None:
                       needle="内容已改变", what="无 seed 子集口径时旧清单篡改仍拒绝")
         with open(victim_v, "w", encoding="utf-8") as fh:
             fh.write(keep_v)  # 还原
+
+        # w) 新旧清单混用（v0.9.24）：同一路径在新旧清单都登记 → 索引优先保留带 seed 的行（顺序无关）；
+        #    完整 thr + 混合清单（部分计划结果只有旧登记）→ 候选不判「批次齐全」，S1 晋级列留空；
+        #    全旧清单 + geometry --seeds → 子集外文件不核验（篡改不中断）
+        # w) 新旧清单混用（v0.9.24）：同一路径在新旧清单都登记 → 索引优先保留带 seed 的行（顺序无关）；
+        #    完整 thr + 混合清单（部分计划结果只有旧登记）→ 候选不判「批次齐全」，S1 晋级列留空；
+        #    全旧清单 + geometry --seeds → 子集外文件不核验（篡改不中断）。用 scn_o（无 ipSAE 门，
+        #    与 rows_a 的登记场景一致）；cache 行按指纹排序，seed 一律按字典取（下标不对应 seed）
+        by_seed_w = {r["seed"]: r for r in rows_a}
+        ev_new_w = os.path.join(tmp, "ev_w_new.jsonl")   # 标准清单：2 行带 seed（rk2 的 1000/1001 文件）
+        with open(ev_new_w, "w", encoding="utf-8") as fh:
+            for s in (1000, 1001):
+                r = by_seed_w[s]
+                fh.write(json.dumps({"job_name": "rk2", "id": "rk2", "protocol": "s05",
+                                     "engine_key": "primary", "assembly": "binary", "seed": s,
+                                     "fingerprint": r["fingerprint"], "base_fingerprint": r["base_fingerprint"],
+                                     "reused": True, "result_path": r["result_path"],
+                                     "result_sha256": r["result_sha256"]},
+                                    ensure_ascii=False, sort_keys=True) + "\n")
+        ev_legacy_nofp = os.path.join(tmp, "ev_w_legacy.jsonl")  # 旧式清单：5 行无 seed、无指纹（典型形态）
+        with open(ev_legacy_nofp, "w", encoding="utf-8") as fh:
+            for r in rows_a:
+                fh.write(json.dumps({"job_name": "rk2", "id": "rk2", "protocol": "s05",
+                                     "engine_key": "primary", "assembly": "binary",
+                                     "fingerprint": None, "base_fingerprint": r["base_fingerprint"],
+                                     "reused": True, "result_path": r["result_path"],
+                                     "result_sha256": r["result_sha256"]},
+                                    ensure_ascii=False, sort_keys=True) + "\n")
+        thr_w2 = dict(thr, scenario="ipsae-rerun",
+                      protocol={"name": "s05", "seeds": [1000, 1001]})
+        # P1-a：交换 --requests 顺序，label 都是 2 读数 PASS（修复前：旧清单在后 → 索引被旧行覆盖
+        # → 子集口径 unseeded 跳过 → 0 读数 INCOMPLETE；新清单在后 → 2 读数 PASS）
+        for reqs_w in ([ev_new_w, ev_legacy_nofp], [ev_legacy_nofp, ev_new_w]):
+            r_w = labeling.label(scn_o, thr_w2, glob_o[:1], requests=list(reqs_w), protocol="s05")
+            w_row = next(r for r in r_w if r["protocol"] == "s05")
+            assert w_row["n_readings"] == 2 and w_row["s05"] == "PASS", (reqs_w, w_row)
+            recs_w = geometry.collect_records(scn_o, os.path.join(tmp, "rerun_a"), engine_key="primary",
+                                              requests=list(reqs_w), allowed_seeds=[1000, 1001],
+                                              protocol="s05")
+            assert len(recs_w) == 2, (reqs_w, recs_w)   # geometry 读数同样顺序无关
+        # P1-b：完整 thr（5 seeds）+ 混合清单（3 行带 seed + 2 行旧式）→ 3 条读数照常、s05 照常判，
+        #    但 S1 晋级列留空（修复前：3/3 齐全 → 两列 True）
+        ev_mixed_b = os.path.join(tmp, "ev_w_mixed.jsonl")
+        with open(ev_mixed_b, "w", encoding="utf-8") as fh:
+            for s in (1000, 1001, 1002):  # 3 行带 seed
+                r = by_seed_w[s]
+                fh.write(json.dumps({"job_name": "rk2", "id": "rk2", "protocol": "s05",
+                                     "engine_key": "primary", "assembly": "binary", "seed": s,
+                                     "fingerprint": r["fingerprint"], "base_fingerprint": r["base_fingerprint"],
+                                     "reused": True, "result_path": r["result_path"],
+                                     "result_sha256": r["result_sha256"]},
+                                    ensure_ascii=False, sort_keys=True) + "\n")
+            for s in (1003, 1004):  # 2 行旧式（无 seed 字段、无指纹）
+                r = by_seed_w[s]
+                fh.write(json.dumps({"job_name": "rk2", "id": "rk2", "protocol": "s05",
+                                     "engine_key": "primary", "assembly": "binary",
+                                     "fingerprint": None, "base_fingerprint": r["base_fingerprint"],
+                                     "reused": True, "result_path": r["result_path"],
+                                     "result_sha256": r["result_sha256"]},
+                                    ensure_ascii=False, sort_keys=True) + "\n")
+        r_wb = labeling.label(scn_o, thr_o, glob_o[:1], requests=[ev_mixed_b], protocol="s05")
+        wb = next(r for r in r_wb if r["protocol"] == "s05")
+        assert wb["n_readings"] == 3 and wb["s05"] == "PASS" and wb["s05_iptm"] == "PASS", wb
+        assert wb["s1_in_pool"] is None and wb["s1_axis2_highconf"] is None, wb   # 修复前：两列 True
+        assert "2 条旧式登记" in wb["reason"] and "S1 晋级列留空" in wb["reason"], wb["reason"]
+        # P2：全旧清单 + geometry --seeds 2 → 篡改子集外（seed_1004）文件不中断（修复前：全量核验退出）
+        victim_w = by_seed_w[1004]["result_path"]
+        keep_w = open(victim_w, encoding="utf-8").read()
+        json.dump({"iptm": 0.99}, open(victim_w, "w"))
+        recs_gw = geometry.collect_records(scn_o, os.path.join(tmp, "rerun_a"), engine_key="primary",
+                                           requests=[ev_legacy_nofp], allowed_seeds=[1000, 1001],
+                                           protocol="s05")
+        assert all(r["engine_key"] == "primary" for r in recs_gw), recs_gw   # 不抛错即过（旧行全部跳过）
+        with open(victim_w, "w", encoding="utf-8") as fh:
+            fh.write(keep_w)  # 还原
 
         # r) 旧缓存（只登记 summary）全部复用 → schedule 0 提交但明确提示哪些 seed 需补跑 / 重新登记（v0.9.18 P2）
         cand_r = os.path.join(tmp, "cand_r.csv")

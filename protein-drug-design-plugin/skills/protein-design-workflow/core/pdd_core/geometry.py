@@ -472,13 +472,18 @@ def collect_records(scn: Scenario, root: str, *, engine_key: str = "primary",
                                reused_assets, check_reused_assets,
                                reuse_path_index, claim_scan_record)
         job_map = load_request_map(requests)
-        # 真子集判定（与 labeling.label 同口径）：按协议 seeds 收窄不是子集——只有当 allowed_seeds
-        # 排除了清单里的某些计划 seed 时，核验 / 纳入 / 认领才按子集收紧
+        # 真子集判定（与 labeling.label 共用同一套规则，v0.9.24 P2 补齐）：显式选了 seed
+        # （--seeds / 协议 seeds 之外的收窄）不是唯一收紧条件——**清单含缺 seed 字段的旧式行**时
+        # 同样收紧（显式选 seed 但清单无 seed 字段：旧行无法确认归属 → 不核验、不纳入，其文件
+        # 由 claim_scan_record 按 unseeded 跳过；此前只有 seed 全集比较，全旧清单 + --seeds 时
+        # all_seeds 为空 → 不收紧 → 子集外的旧文件被全量核验，损坏即中断）
         subset_seeds = None
         if allowed_seeds is not None:
-            all_seeds = {int(s) for (e, p, _j, s) in job_map
-                         if e == engine_key and (protocol is None or p == protocol) and s is not None}
-            if all_seeds and {int(s) for s in allowed_seeds} != all_seeds:
+            keys_here = [(p_m, s) for (e, p_m, _j, s) in job_map
+                         if e == engine_key and (protocol is None or p_m == protocol)]
+            all_seeds = {int(s) for _, s in keys_here if s is not None}
+            has_unseeded_rows = any(s is None for _, s in keys_here)
+            if (all_seeds and {int(s) for s in allowed_seeds} != all_seeds) or has_unseeded_rows:
                 subset_seeds = allowed_seeds
         extra_inputs = reused_result_inputs(requests, engine_key=engine_key, protocol=protocol,
                                             seeds=subset_seeds)

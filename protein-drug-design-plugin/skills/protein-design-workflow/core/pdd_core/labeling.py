@@ -137,10 +137,12 @@ def reused_results(request_paths: List[str], *, engine_key: Optional[str] = None
     seeds 给定时只取所选 seed 的复用作业（v0.9.22：子集运行时核验与纳入同 scan 的 seed 过滤对齐——
     子集外的文件损坏不应中断子集评估，统计也只计实际纳入的文件）。
     同一 (作业, seed) 的**多批复跑登记全部保留**（v0.9.18，按路径去重）——每批都是一次独立重复测量，
-    由「同 seed 先取中位」口径合并，取舍不得取决于清单传入顺序。
+    由「同 seed 先取中位」口径合并，取舍不得取决于清单传入顺序。同一路径在新旧清单都登记过时
+    （归属一致），**优先保留带 seed（能定位核验 sha）的记录**（v0.9.24 P1）——先遇到的旧行（无 seed、
+    可能无 sha）不该决定核验与纳入，否则结果取决于清单顺序。
     """
-    out: List[Tuple[str, Optional[str]]] = []
-    seen: Set[str] = set()
+    best: Dict[str, Tuple[Optional[str], Optional[int]]] = {}
+    order: List[str] = []
     for meta in iter_manifest(request_paths):
         if engine_key is not None and meta["engine_key"] != engine_key:
             continue
@@ -152,11 +154,18 @@ def reused_results(request_paths: List[str], *, engine_key: Optional[str] = None
             if not _seed_in(seeds, row.get("seed")):
                 continue
             p = os.path.abspath(os.path.expanduser(row["result_path"]))
-            if p in seen:
+            prev = best.get(p)
+            if prev is None:
+                order.append(p)
+                best[p] = (row.get("result_sha256"), row.get("seed"))
                 continue
-            seen.add(p)
-            out.append((p, row.get("result_sha256")))
-    return out
+            # 归属一致的重复登记：带 seed 的记录优先（能定位核验；旧行无 seed 时 sha 常缺失）
+            if prev[1] is None and row.get("seed") is not None:
+                best[p] = (row.get("result_sha256"), row.get("seed"))
+            elif prev[1] is not None and row.get("seed") is not None \
+                    and not prev[0] and row.get("result_sha256"):
+                best[p] = (row.get("result_sha256"), row.get("seed"))
+    return [(p, best[p][0]) for p in order]
 
 
 def reused_result_inputs(request_paths: Optional[List[str]], *,
@@ -260,9 +269,19 @@ def reuse_path_index(job_map: Dict[ManifestKey, Dict[str, Any]], *,
                 continue
             p = os.path.abspath(os.path.expanduser(row["result_path"]))
             prev = out.get(p)
-            if prev is not None and prev[1].get("fingerprint") != row.get("fingerprint"):
+            if prev is None:
+                out[p] = (meta, row)
+                continue
+            prev_fp, row_fp = prev[1].get("fingerprint"), row.get("fingerprint")
+            # 真正的冲突 = 双方都带指纹且不同（归属矛盾）。旧式清单常不带指纹（None）——无法比对，
+            # 不算冲突，只参与「优先保留带 seed 行」的排序
+            if prev_fp is not None and row_fp is not None and prev_fp != row_fp:
                 raise ValueError(f"同一结果文件 {p} 被两个不同输入指纹的清单行登记，归属不明，拒绝处理")
-            out[p] = (meta, row)
+            # 归属一致的重复记录（同一路径在新旧清单都登记过）：**优先保留带 seed 的行**（v0.9.24 P1）——
+            # 谁后写谁覆盖会让认领结果取决于清单传入顺序（旧行在后 → 子集口径下 unseeded 跳过 → 漏读；
+            # 新行在后 → 正常认领）。带 seed 的行能通过认领层的子集过滤与哈希定位，是更完整的登记。
+            if prev[1].get("seed") is None and row.get("seed") is not None:
+                out[p] = (meta, row)
     return out
 
 
@@ -289,21 +308,23 @@ def claim_scan_record(sp: str, *, job: str, seed: int, job_map: Dict[ManifestKey
         if rp_meta["engine_key"] != engine_key or (protocol is not None and rp_meta["protocol"] != protocol):
             return None, False, "foreign"
         if not _seed_in(seeds, rp_row.get("seed")):
-            return None, False, ("unseeded" if rp_row.get("seed") is None else "unselected")
+            # 带回 meta 供调用方按候选记账（v0.9.24 P1-b）：跳过的旧记录要折算进该候选的完整性判定
+            return rp_meta, False, ("unseeded" if rp_row.get("seed") is None else "unselected")
         return rp_meta, True, None
     if protocol is not None:
         meta = job_map.get((engine_key, protocol, job, int(seed)))
         if meta is not None:
             return meta, False, None
         if seeds is not None:
-            # 子集模式不回退到 seed 缺失行：无法确认文件属于所选子集（先按 unseeded 跳过）
-            return None, False, "unseeded"
+            # 子集模式不回退到 seed 缺失行：无法确认文件属于所选子集（先按 unseeded 跳过；
+            # 带 meta 供调用方按候选记账）
+            return job_map.get((engine_key, protocol, job, None)), False, "unseeded"
         return job_map.get((engine_key, protocol, job, None)), False, None
     meta = lookup_meta(job_map, engine_key=engine_key, protocol=None, job=job, seed=int(seed))
     if meta is not None and seeds is not None:
         has_exact = any(r.get("seed") is not None and int(r["seed"]) == int(seed) for r in meta["rows"])
         if not has_exact:
-            return None, False, "unseeded"  # 只回退命中了 seed 缺失行 → 子集模式无法确认归属
+            return meta, False, "unseeded"  # 只回退命中了 seed 缺失行 → 子集模式无法确认归属（带 meta 供记账）
     return meta, False, None
 
 
@@ -502,6 +523,9 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
     ipsae_skip_notes: Dict[Tuple[str, str, str, str, Optional[str]], Dict[int, int]] = {}
     n_foreign = 0
     n_unseeded = 0
+    # 旧式登记（缺 seed 字段）跳过的文件按候选记账（v0.9.24 P1-b）：候选仍有无法确认归属的计划
+    # 记录 → 该候选不判「批次齐全」，S1 晋级列留空（3/3 的 seeded 行 + 2 条旧记录 ≠ 完整 5/5）
+    unseeded: Dict[Tuple[str, str, str, str, Optional[str]], int] = {}
     roles: Dict[str, Tuple[str, str]] = {}
     if use_manifest:
         # 清单即预期结果集合：先把本引擎/协议的全部 (作业, seed) 登记为空组，没结果也要出行。
@@ -542,9 +566,15 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
                     n_foreign += 1
                     continue
                 if skip == "unseeded":
-                    # 登记行缺 seed 字段（旧式清单）：子集模式下无法确认文件属于所选 seed——
-                    # 未经核验的内容不得认领；提示重新 cache 登记生成带 seed 的评估清单
-                    n_unseeded += 1
+                    # 登记行缺 seed 字段（旧式清单）：子集口径下无法确认文件属于所选 seed——
+                    # 未经核验的内容不得认领；提示重新 cache 登记生成带 seed 的评估清单。
+                    # 按候选记账：跳过的计划记录折算进该候选的完整性判定（晋级列留空）
+                    if meta is not None:
+                        ukey = (meta["id"], engine_key, meta["protocol"] or protocol,
+                                meta["assembly"] or default_assembly, meta["base_fingerprint"])
+                        unseeded[ukey] = unseeded.get(ukey, 0) + 1
+                    else:
+                        n_unseeded += 1
                     continue
                 if skip == "unselected":
                     continue  # 登记行 seed 不在本轮子集内：未选择、非缺失，不参与读数
@@ -609,15 +639,16 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
         missing_files = sorted(expected_seeds - scanned.get(key, set()))       # 连结果文件都没有
         incomplete_seeds = sorted(expected_seeds - set(per_seed))              # 缺文件或读数非有限
         n_unregistered = unregistered.get(key, 0)
+        n_unseeded_key = unseeded.get(key, 0)
         notes = (f"；{n_bad} 条非有限读数被拒" if n_bad else "") + \
                 (f"；{n_misplaced} 份结果 seed 与清单不符（放错目录，已忽略）" if n_misplaced else "") + \
                 (f"；{n_unregistered} 份同名同 seed 但未登记的结果文件被忽略（历史复用只认清单登记过的文件）"
                  if n_unregistered else "") + \
                 (f"；{n_foreign} 份其他引擎 / 协议的已登记结果被跳过（按其登记行归属，不参与本次评估）"
                  if n_foreign else "") + \
-                (f"；{n_unseeded} 份旧式登记（清单行缺 seed 字段）的结果无法确认 seed 归属，seed 子集模式下"
-                 f"已跳过——请重新 cache 登记生成带 seed 的评估清单后再做子集评估"
-                 if n_unseeded else "")
+                (f"；{n_unseeded_key} 条旧式登记（清单行缺 seed 字段）的计划记录无法确认归属，已跳过且"
+                 f"不计入完整性——S1 晋级列留空；重新 cache 登记生成带 seed 的评估清单后可恢复"
+                 if n_unseeded_key else "")
         # seed 子集（v0.9.23 P2）：区分「本轮未选择」与「已选择但未返回」；完整批次仍要求齐 seed
         full_exp = full_expected.get(key, set())
         subset_active = allowed is not None and bool(full_exp) and expected_seeds != full_exp
@@ -675,6 +706,10 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
             if subset_active:
                 # seed 子集（v0.9.23 P2）：完整批次的晋级判定须覆盖全部计划 seed——子集评估保留
                 # s05 标签（便于小规模分诊），但 S1 晋级列留空，不会凭 2/5 的子集把候选推进 S1
+                gates = dict(no_gates)
+            elif n_unseeded_key:
+                # 混入旧式登记（v0.9.24 P1-b）：候选仍有无法确认归属的计划记录（3 条带 seed + 2 条旧
+                # 记录 ≠ 完整 5/5）——按已核验读数判 s05 标签，但晋级列留空，不得凭部分齐全发 S1 信号
                 gates = dict(no_gates)
             if incomplete_seeds and len(expected_seeds) > 1:
                 if missing_files:
