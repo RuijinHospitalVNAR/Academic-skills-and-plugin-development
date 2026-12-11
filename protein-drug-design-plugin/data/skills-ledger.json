@@ -829,6 +829,24 @@
           "compare_report": ""
         }
       ]
+    },
+    "remote-compute": {
+      "status": "active",
+      "date_added": "2026-12-11",
+      "source": "自研（约 20 份项目 handoff 实踩记录沉淀，2026-09→2026-12）",
+      "provenance": "GLP1R / gpcr / Mol-1 / TNFR1 / RFD4 / vnar-feature / HER3 / ignar / collagen / MD / ZNF740 等 handoff；逐条出处见 references/troubleshooting.md",
+      "fm_desc_head": "description: >\n  远端服务器计算任务与本机后台长任务的**执行层**规范：连接档案 → 传输 → 冒烟 → 派单 → 判活 → 判完成 →\n  回传验收 → 清理/让路，外加症状→根因→处置的排错索引与 Agent 行为自律。Use when 用户要在远端 GPU 服务器\n  或本机后台启动、监控、回传",
+      "merges_into": [],
+      "absorbed_from": [],
+      "trigger_notes": [],
+      "decisions": [
+        {
+          "ts": "2026-12-11 18:58:00",
+          "decision": "absorb",
+          "reason": "跨引擎的远端/后台长任务执行层规范：经验散落在 structure-prediction-analysis §2.5、两个场景 playbook 与各项目 handoff，按事故零散记录且多条反复踩（pkill -f 自匹配 5 次以上、裸 nohup 被收割 4 次以上、总量验收三犯）；用户 2026-12-11 提议利用远端预测的成功与失败经验，按方案审阅通过后新增为独立通用技能（不进 workflow stages，挂 conventions）",
+          "compare_report": ""
+        }
+      ]
     }
   }
 }

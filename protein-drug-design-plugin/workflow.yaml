@@ -114,3 +114,4 @@ conventions:
   handoff_per_project: "每个项目独立 handoff.md, 不混写"
   proven_evidence: "所有参数与判据须标注实证来源 (项目/日期), 未实证项标 ⚠️"
   cache_invalidation: "改算法或续跑后必须失效所有层级缓存; 完成判定以 .out 终结标记为准, 不以文件存在性为准"
+  remote_execution: "远端 GPU 服务器与本机后台长任务一律走 remote-compute (跨阶段执行层, 不注册 stages): 三验后宣布完成、产物实数判完成、禁 pgrep -f/pkill -f、启动 30s 验证上 GPU、放量前 1 job 冒烟、E1/E2 对账、收包校验、让路要回执"

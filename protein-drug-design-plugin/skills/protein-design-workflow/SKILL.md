@@ -57,7 +57,7 @@ description: 蛋白质药物设计端到端工作流编排器。Use when 用户�
 | CpHMD 固定 pH 5ns/点 | 1×3090 | 35-48 min/点 |
 | QM/MM RC 扫描（34 窗） | CPU 串行 | ~10-15 h（过夜） |
 
-排期原则：GPU 批量用 round-robin 每卡单进程 + UUID 绑卡；共享集群先巡检占用（本机历史：GPU5 为 MD 专用勿占）；长任务 setsid nohup + 终结标记监控。
+排期原则：GPU 批量用 round-robin 每卡单进程 + UUID 绑卡；共享集群先巡检占用（本机历史：GPU5 为 MD 专用勿占）；长任务 setsid nohup + 终结标记监控。**远端 / 后台长任务的完整执行规范（三验、判活判完成、回传验收、让路、排错索引）见 [`remote-compute`](../remote-compute/SKILL.md)。**
 
 ## 4. 扩展接口（如何接入新工具/新技能）
 

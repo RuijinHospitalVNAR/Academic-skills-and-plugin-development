@@ -101,7 +101,7 @@ CUDA_VISIBLE_DEVICES=<g> bash <WORKSPACE_ROOT>/Mol-1/run_mol.sh pred \
 | JSON schema 用 AF3 `proteinChain` | **mol 原生 dialect 才读 `modelSeeds`**（`protein` 平铺字段）；AF3 兼容层 `proteinChain` 格式下 modelSeeds 被忽略 → 每 job 只跑 1 个默认 seed（2026-11-17 GLP1R triage 实证：d00002/d00450 同跑 seed 19090）|
 | **输入 json 顶层必须任务列表**（2026-11-20）| 单任务也要 `[j]` 包裹——顶层 dict 被 msa_search 遍历 key 出 `TypeError: string indices`，每 job ~36s 快速失败全灭（102 348 job 实证 3.5h 全军覆没）；**本机多任务 shard 天然合规会掩盖此坑，单任务拆分文件必查顶层类型** |
 | **全局 seed 池机制**（2026-11-20）| `--use_seeds_in_json` 只取 `json_data[0].modelSeeds` 作全局池，所有 job 共用（inference.py:579）；各 job 自身 modelSeeds（除首）被忽略——混合池 shard 会超配（GLP1R shard2 池50 混入 T2 池15 job → 51 个超配 +1,785 seeds，多算不错杀）；精确 seeds 语义用单任务拆分 |
-| **远端放量前三验**（2026-11-20）| ①1 job 冒烟：首 job 产出 cif+summary 双件后才推全量；②宣布部署/启动成功必须三验（pgrep 进程 + ls 产物 + 日志尾部），不许凭发射动作宣布完成；③跨会话部署状态以远端实测为准，不信本地记忆。五类失误全案见 GLP1R handoff「Agent 行为教训索引」 |
+| **远端放量前三验**（2026-11-20）| ①1 job 冒烟：首 job 产出 cif+summary 双件后才推全量；②宣布部署/启动成功必须三验（pgrep 进程 + ls 产物 + 日志尾部），不许凭发射动作宣布完成；③跨会话部署状态以远端实测为准，不信本地记忆。五类失误全案见 GLP1R handoff「Agent 行为教训索引」。**执行层通用规则（派单 / 判活 / 判完成 / 回传 / 清理 / 排错索引）见 [`remote-compute`](../remote-compute/SKILL.md)；本表只保留引擎特定坑** |
 
 ### 2.5b 多服务器多任务联合运行命名约定（2026-11 实战收敛：TNFR1 C0.5/C1 三端 + GLP1R C1 本机+101+102；2026-11-21 固化入技能）
 

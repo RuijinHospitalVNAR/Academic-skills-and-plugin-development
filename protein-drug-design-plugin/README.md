@@ -2,9 +2,9 @@
 
 [English](README_EN.md) | 简体中文
 
-蛋白质药物设计**全链路**技能插件（v0.9.25，**48 项技能**）：
+蛋白质药物设计**全链路**技能插件（v0.9.26，**49 项技能**）：
 
-- **计算主线**（5 项自研技能，实证固化）：**序列/结构鉴定 → AI 结构预测与批量分析 → 分子动力学验证 → 结合能与机制深化 → 亲和力成熟**
+- **计算主线**（6 项自研技能，实证固化）：**序列/结构鉴定 → AI 结构预测与批量分析 → 分子动力学验证 → 结合能与机制深化 → 亲和力成熟**；外加跨引擎的**远端 / 后台长任务执行层**（remote-compute）
 - **管理与元技能**（5 项）：skill-manager、periodic-review、project-viz、cognitive-profile、research-dream
 - **全链路扩展**（38 项收编技能）：文献调研 → 研究构思 → 采集前实验设计与预注册 → 采集后统计分析 → 学术写作 → 论文审查 → 成果展示（PPT/视频/科研配图/专利草稿/实验日志）
 
@@ -17,9 +17,10 @@ protein-drug-design-plugin/
 ├── install.sh                        # 多 IDE / 桌面 agent 安装适配器
 ├── data/                             # 技能台账 + 只追加审计日志（skill-manager 产物）
 ├── templates/skill-template/         # 新技能骨架模板（扩展入口）
-└── skills/                           # 48 项技能（含 skill-manager 自管理）
-    ├── (计算主线 5 项)               # seq-struct-analysis / structure-prediction-analysis /
-    │                                 # md-simulation-workflow / protein-design-workflow / affinity-maturation
+└── skills/                           # 49 项技能（含 skill-manager 自管理）
+    ├── (计算主线 6 项)               # seq-struct-analysis / structure-prediction-analysis /
+    │                                 # md-simulation-workflow / protein-design-workflow / affinity-maturation /
+    │                                 # remote-compute（远端 / 后台长任务执行层）
     ├── (管理与元技能 5 项)           # skill-manager（添加/合并/下架+台账审计）/
     │                                 # periodic-review（周期回顾+daily_audit）/ project-viz /
     │                                 # cognitive-profile / research-dream
@@ -31,7 +32,7 @@ protein-drug-design-plugin/
 
 ## 技能清单
 
-### 计算主线（自研 5 项）
+### 计算主线（自研 6 项）
 
 | 技能 | 内容 | 实证来源 |
 |---|---|---|
@@ -40,6 +41,7 @@ protein-drug-design-plugin/
 | **md-simulation-workflow** | AMBER 全流程（BCC/RESP 参数化→tleap 三道守卫→平衡生产→cpptraj）；收敛双判据（核心区 RMSD+块平均 SEM）；五引擎对比；CpHMD/QM/MM/MM-GBSA 口径 | A9 尿酸酶 + 48 体系 500-769ns |
 | **protein-design-workflow** | 任务路由、11 阶段数据契约、算力排期基线、场景配置层与扩展接入 | 编排层设计 + MC4R/GLP1R/TNFR1 场景化 |
 | **affinity-maturation** | 抗体/纳米抗体多位点亲和力成熟、跨引擎突变文库、级联漏斗与融合排名 | TNFR1 战役固化 |
+| **remote-compute** | 远端 GPU 服务器与本机后台长任务的**执行层**规范：连接档案 → 传输 → 冒烟放量 → 派单（`setsid` / `systemd-run` / 前台快返回）→ 判活判完成（三验、产物实数、E1/E2 对账）→ 回传验收 → 清理让路；八条铁律 + 按症状检索的排错索引 + 经验回流机制 | 约 20 份项目 handoff 的实踩记录（2026-09 → 2026-12），逐条标注出处与复现次数 |
 
 ### 管理与元技能
 
@@ -146,6 +148,7 @@ FASTA ──[seq-struct-analysis]──> 家族归属+结构锚点
 
 ## 版本
 
+- **v0.9.26**（2026-12-11）：**新增自研技能 `remote-compute`（#49）——远端 GPU 服务器与本机后台长任务的执行层规范。** 起因：用户提出「远端预测时常出错，但也有很多成功经验，是否应该利用起来」。核查结论：插件内**没有独立的远端调用技能**，经验按事故散落在 `structure-prediction-analysis` §2.5、两个场景 playbook 与各项目 handoff——且多条**反复踩**（`pkill -f` 自匹配 5 次以上、`pgrep -f` 4 次以上、裸 `nohup &` 被会话 / 沙箱收割 4 次以上、对账 glob 层级与总量验收各三犯）。本版把约 20 份 handoff 的实踩记录（2026-09 → 2026-12，约 190 条带出处条目）去重整理为：**八条铁律**（不凭发射宣布完成 / 产物实数判完成 / 禁裸 nohup 且启动 30 s 证明在 GPU 上 / 禁 `pgrep -f`、`pkill -f` / 放量前 1 job 冒烟 / E1+E2 对账 / 收包必校验 / 跨会话以远端实测为准且让路要回执）；**八个执行阶段**（连接档案 → 传输 → 冒烟放量 → 派单与进程存活 → 判活判完成 → 保活让路 → 回传验收 → 清理），含三种拉起方式的适用对照（`systemd-run --user` / `setsid` / 前台快返回）与可复制的命令片段；**Agent 行为自律**（GLP1R「Agent 行为教训索引」五类失误全部与远端执行有关）；**经验回流机制**（新坑先进 handoff 再回流本技能；同一症状第二次出现升级为铁律）。配套 `references/troubleshooting.md`（约 100 行「症状 → 根因 → 处置 → 出处 → 复现次数」排错表，开头是复现次数排行）。边界：只管执行层——引擎参数留 `structure-prediction-analysis`，排期打标留 `protein-design-workflow`，两处已留指针；不注册 workflow stages，挂 `conventions.remote_execution`。主机地址 / 端口 / 密钥一律占位符，不进公开库。
 - **v0.9.25**（2026-12-11）：**十六次复查修复（S1 晋级缺口 + 混用两处收尾）**——① **旧结果未被扫描时不再提前晋级（P1）**：完整性改从**清单统计**「未确认的旧式计划记录」（按建议：去除可由新版记录确认的同路径重复项后再计数）——此前只在扫描层遇到旧文件才记账，旧文件缺失或不在 `--results` 范围内时候选被误判 3/3 齐全、S1 两列 True（复现）；现在只要候选还有未确认记录，晋级列就留空，reason 注明「文件缺失或未纳入读取范围同样计入」。② **重复旧登记不再让 geometry 误报缺失（P2）**：缺失记录合成前按**已认领路径**去重——同一路径被带 seed 新版行确认读取后，指向同一文件的旧式行不再合成缺失记录（复现：新版 2 seed 清单 + 同路径旧清单 → 2/2 PENDING 缺 3 份）；子集口径下缺 seed 旧式行也无法确认归属，同样不合成。③ **同路径异哈希 = 登记冲突（P2）**：同一文件修改前后分别登记（同指纹、两个不同非空 summary 哈希）→ `reused_results` / `reuse_path_index` 显式报错要求选定一个有效版本（用最新登记重新生成清单），**与清单顺序无关**（复现：旧清单在前报错、新清单在前静默通过——按谁先谁留的哈希核验）。自检 [9] w 扩展三段（范围外旧文件 S1 留空 / 重复旧登记 geometry 无缺失 / 异哈希两序报错）。v0.9.24 全部确认：双登记顺序无关、geometry --seeds 跳过子集外损坏旧文件。
 - **v0.9.24**（2026-12-11）：**十五次复查修复（新旧清单混用的两处 P1 + 一处 P2）**——① **同路径新旧重复登记不再取决于清单顺序（P1）**：同一路径在新旧清单都登记时，索引谁后写谁覆盖——旧清单在后 → 子集口径下被 unseeded 跳过 → 0 读数 INCOMPLETE；新清单在后 → 2 读数 PASS（复现：文件完好，交换两份 `--requests` 顺序即在两种结果间切换；geometry 读数同样 0↔2）。修复（按建议）：归属一致（指纹一致或旧清单不带指纹——None 不构成冲突证据）的重复记录**优先保留带 seed 的行**；双方都带指纹且不同才报真冲突。`reused_results` 的同路径去重同步带 seed 优先。② **被跳过的旧记录计入候选完整性（P1）**：完整协议 5 个计划结果中 3 条带 seed、2 条旧记录——跳过旧记录后候选被当成 3/3 齐全、两列 S1 晋级信号 True（复现）。修复（按建议）：unseeded 跳过按候选记账，候选仍有无法确认归属的计划记录 → 不判「批次齐全」——s05 标签照常（按已核验读数），**S1 晋级列留空**并在 reason 注明。③ **全旧清单 + `geometry --seeds` 不再核验子集外文件（P2）**：geometry 的真子集判定此前只比 seed 全集（全旧清单时为空 → 不收紧 → 全量核验，子集外文件损坏即退出）。修复（按建议）：与 label **共用同一套规则**——显式选 seed 且清单含缺 seed 旧式行时同样收紧，全旧清单的子集外文件不核验、不纳入。自检 [9] 新增 w（混用两序同果 + 混合清单 S1 留空 + 全旧清单 --seeds 篡改不中断）；v0.9.23 两项确认：2/2 不误报、旧清单子集跳过与提示。
 - **v0.9.23**（2026-12-11）：**十四次复查修复（seed 子集口径的两处收尾）**——① **缺 seed 字段的旧清单在子集口径下不再纳入未经校验的 summary（P1）**：v0.9.22 把旧记录排除出哈希核验，但 `--results` 扫到同一路径时路径索引仍按登记行认领（复现：篡改 3 份有登记哈希的 summary，`label` 从 DROP 变 PASS 并给出 S1 晋级信号；同批文件用标准清单会被正确拒绝）。修复（按建议：从登记行确定 seed 再统一筛选 / 核验 / 认领）：`reuse_path_index` 保留**具体登记行**，`claim_scan_record` 在认领时按行的 seed 应用子集过滤——缺 seed 的旧记录无法确认归属 → 跳过并在 reason 提示重新 cache 登记；子集口径下不再回退到 seed 缺失行。**真子集判定**：正式阈值表总携带完整批次的 protocol.seeds，那不是子集——只有清单 seed 被 thr 排除、或 thr 按 seed 记账而清单含缺 seed 行时才收紧；thr 不带 seeds 的旧口径完全不受影响（legacy 清单照常核验参与，篡改仍拒绝）。② **子集评估不再把未选择的 seed 报成缺失（P2）**：expected 与 full_expected 分开记账——2/2 的子集不再显示 2/5 PENDING；reason 区分「本轮未选择」（列出未选 seed、非缺失）与「已选择但未返回」；**S1 晋级信号保留完整批次要求**：子集评估保留 s05 标签（小规模分诊）但 `s1_in_pool` / `s1_axis2_highconf` 留空，不会凭 2/5 的子集把候选推进 S1。自检 [9] u 断言更新（2/2 PASS + 无 S1 + 子集注记）、新增 v（旧清单子集跳过 + 提示重新登记 + 无子集口径篡改仍拒绝）；CLI [10] 子集段补 CSV 断言（n_expected_seeds=2、s1 列空）。v0.9.22 的标准清单子集复测全部确认（2 份计入、子集外损坏不中断、切回全量仍拦截）。

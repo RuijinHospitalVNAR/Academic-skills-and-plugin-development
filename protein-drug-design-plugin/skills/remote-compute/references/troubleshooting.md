@@ -1,0 +1,160 @@
+# 排错索引：症状 → 根因 → 处置 (Remote & Background Compute)
+
+> 用法：先按**症状**在本页检索，再回到 [SKILL.md](../SKILL.md) 对应阶段看完整规则。
+> 出处列的行号是 2026-12-11 的快照，handoff 追加后可能漂移——漂移了就按条目里的关键词在对应 handoff 里检索。
+> 主机地址 / 端口 / 密钥 / 真实容器名一律占位：`<REMOTE_HOST>`、`<REMOTE_PORT>`、`<DEPLOY_KEY_PATH>`、
+> `<CONTAINER_PREFIX>`、`<JOB_PREFIX>`；真实值在各项目 handoff。
+
+出处缩写：GLP1R = `handoff-GLP1R-VHH-design.md` · gpcr = `handoff-gpcr.md`（MC4R） · Mol-1 = `handoff-Mol-1.md` ·
+TNFR1 = `handoff-TNFR1-SDAbs-design.md` · RFD4 = `handoff-RFD4-Proteina.md` · vnar-feature = `handoff-vnar-feature.md` ·
+HER3 = `handoff-her3-vhh.md` · ignar = `handoff-ignar.md` · collagen = `handoff-collagen.md` · MD = `handoff-sh3-hcg-md.md` ·
+ZNF740 = `handoff-ZNF740_Zn.md` · VLPIM = `handoff-VLPIM.md` · vsig4 = `AF3_prediction/vsig4_T_B_260706/handoff-vsig4.md` ·
+hy3 = `handoff-hy3-cd3e.md` · pdd = `handoff-pdd-plugin-dev.md`
+
+## 0. 复现次数排行（铁律为什么是铁律）
+
+| 规则 | 复现 | 出处 |
+|---|---|---|
+| `pkill -f` 自匹配（含"第三形态"：方括号只保护模式串本身） | **5 次以上** | ignar:781,861；GLP1R:904；TNFR1:556；RFD4:121 |
+| `pgrep -f` 自匹配 → 守候脚本永不触发 / 误报占用 | **4 次以上** | RFD4:534,712,1085；HER3:46；ignar:861；Mol-1:101 |
+| 裸 `nohup &` 被会话作用域 / 沙箱收割 | **4 次以上** | TNFR1:285（"第四次"）,401,516；RFD4:1379；collagen:37 |
+| 对账用 glob、层级笔误（3 层 / 4 层）→ 虚报 0 | **三犯** | GLP1R:745 |
+| `find \| wc -l` 总量验收 / 不做归属核验 | **三犯** | GLP1R:716-720 |
+| 退出码 0 假成功（含 `tee` 吞退出码） | 2 次 | GLP1R:904；Mol-1:505-509 |
+| "生成脚本 + 启动"合成一条命令 → 静默失败 | 2 次 | RFD4:130,156 |
+| `cp` 失败短路跳过后续启动 | 2 次 | gpcr:989；Mol-1:290 |
+| `tar --exclude` 通配符跨 `/` 误杀 seed 级 summary | 2 次 | TNFR1:58,173；hy3:66-67 |
+| MSA 路径在远端 / 容器内不存在 → 卡死在线检索 | 2 次 | GLP1R:518,701；TNFR1:421；RFD4:603 |
+| 改算法 / 续跑后缓存未失效 | 2 次 | MD:80-86,164-171 |
+
+## A. 连接与环境
+
+| 症状 | 根因 | 处置 | 出处 | 复现 |
+|---|---|---|---|---|
+| ssh publickey 拒绝与超时交替 | 默认密钥 / 端口不对，被误判为"主机重置" | `<DEPLOY_KEY_PATH>` + `-p <REMOTE_PORT>` + `IdentitiesOnly=yes`；连接问题 ≠ 部署问题 | GLP1R:544-547,555；gpcr:181 | 误判 1 次，空转约 2 天 |
+| 断言"某机没装引擎" | 只搜了自己目录浅层；`find` 超时 ≠ 不存在 | 覆盖各数据盘 + `/opt` + 各用户 home + conda env，`sudo -u <owner>` 实测 import | Mol-1:413-418 | 1 次（六机全有） |
+| 本机直传大文件卡死 | 本机 → 远端中转仅 KB/s | 在 `<REMOTE_HOST>` 构建 / 拉取，再内网 rsync 或 docker push | Mol-1:204,208 | 成功经验 |
+| `Error 804` / GPU 0% / Triton 找不到 libcuda | 各机 GPU 注入方式不同（`--gpus device=<UUID>`、裸 runc bind mount、`LD_PRELOAD`、`TRITON_LIBCUDA_PATH`） | 逐机 wrapper 固化，禁止照搬；参数细节见 structure-prediction-analysis §2.4 | Mol-1:210-220；vnar-feature:1623 | 多台 |
+| `nvidia-smi` 整体报错 | 一张坏卡（Xid79）拖垮 NVML | wrapper 硬拦该卡、survey 排除；避开该机 / 卡 | Mol-1:215-218,353；GLP1R:671；HER3:135 | |
+| `tar` 满屏 future timestamp 警告 | 远端时钟偏慢 20–25 min | 无害；以远端 `date` 对账 | GLP1R:729；TNFR1:435；HER3:133 | |
+| yum 全 404；移动盘挂不上 | CentOS 7 EOL；exFAT 需 FUSE | repo 切 vault / epel-archive；本地取源码 sftp 上传编译 | ignar:344-354；Mol-1:246 | |
+| 跨机 ipTM 漂移，被归因为硬件差异 | 各机出网策略不同 → 同批 MSA 输入不一致 | 批次显式统一 MSA 条件（全关在线检索或全给 a3m） | Mol-1:343-344,483；HER3:25 | 1 次重大归因错误 |
+| 同组结果不可比 | 权重 / 镜像版本不同（3.0.0/10 循环 vs 3.0.1/3 循环） | 先核 md5；同组比较同机同版本成批 | RFD4:1030-1041；Mol-1:374-396 | |
+| 旧脚本按编号绑卡失效 → No visible GPU devices | GPU 枚举波动 / UUID 轮转 | 启动前 `nvidia-smi -L` 核实，按 UUID 绑定 | gpcr:5；vsig4:29；vnar-feature:1531 | |
+| 启动后才发现超了 6 卡（约 19 分钟） | 启动前没做三步核对 | handoff 尾部 + 全机 `nvidia-smi` + `systemctl --user list-units` | RFD4:1464 | |
+
+## B. 传输
+
+| 症状 | 根因 | 处置 | 出处 | 复现 |
+|---|---|---|---|---|
+| 压缩包只到一部分（26.4 MB → 9.8 MB）；2 MB 包连断 3 次 | 链路差、无校验 | 压缩 + md5 + `split -b 256k` 逐块 put + 远端 `cat` + 整体 md5 | RFD4:1027,1082-1083 | 多次 |
+| 二进制文件传到远端是 0 字节（连续两次） | rssh / paramiko 通道损坏二进制 | `gzip \| base64` 文本通道，>3 MB 用 head/tail 分块 | ignar:461 | |
+| 回传包巨大 | 带了全 PAE / full_data | 只收 cif + summary，`zstd -3 -T0`（3.48×；28 GB → 3.9 GB） | gpcr:708；vnar-feature:1699-1703 | 成功经验 |
+| 少拉了 76 / 2400 个 summary | `tar --exclude` 通配符跨 `/` 误杀 seed 级文件 | `find` 精确清单 + `tar -T filelist`，再补拉 | TNFR1:58,173；hy3:66-67 | 2 次 |
+| 回传反复打转（141 MB → 58 MB）；57.6 MB 半截残留被当已拉回 | 中转打转且无断点续传 | 内网推中转 + 手动拉；收包 `stat` 字节数 + `gzip -t` | TNFR1:415,463 | |
+| 首次回传方向反了 | tar 流式方向 | 远端打包 → 本地解压；清单先 scp 上去再 `ssh tar -T` | gpcr:1453 | |
+| 250 个结构断链 | 软链指向远端 | tar 流式拉回实体，交付前 `ls -L` | gpcr:1450-1455 | 成功经验 |
+| 改过的脚本被传坏 | `rsync --append` 用于已改动文件 | 全新上传 | gpcr:607 | |
+| map.json 被扫成任务报错；cp 全部失败 | 输入目录混非 job 文件；软链不算文件 | 移出 / 改 cp / 重写路径 | RFD4:113,605；GLP1R:701；Mol-1:350-352 | |
+| 首跑 `[unpack] 16=` 残留假象 | 输入 tar 内路径与 runner 约定不一致 | arcname 改对 + 幂等 rm | GLP1R:597 | |
+| GB 级传不动 | 网络瓶颈，SFTP 分块不可行 | 先解决网络（中转 / 自建中继 / 物理拷贝） | GLP1R:564 | |
+| 解包后还是 tar | 双层嵌套打包 | 二次解压 | GLP1R:383 | |
+
+## C. 启动与进程存活
+
+| 症状 | 根因 | 处置 | 出处 | 复现 |
+|---|---|---|---|---|
+| 启动命令退出后几分钟进程消失（90 s 还活着，~5 min 死） | 裸 `nohup &` 被会话作用域 / 沙箱延迟收割 | `setsid nohup`（独立语句 + `< /dev/null` + 三重重定向）或 `systemd-run --user --unit --collect` | TNFR1:285,401,516；RFD4:157,1380；ignar:862；collagen:37 | 4 次以上 |
+| 三个后台进程同时消失（会话重建） | 命令退出杀整个进程组；tmux / screen 仍在会话 cgroup 内 | `systemd-run --user` | RFD4:1379-1381 | |
+| 超时重试后出现 3 个并行 driver | `a && b && setsid … & echo X` 把整条链后台化 | setsid 用独立语句 | ignar:862；HER3:85；Mol-1:456 | |
+| 文件没建、进程没起、无报错 | "生成脚本 + nohup 启动"合成一条命令 | 拆两条分步执行 + 单例冒烟 | RFD4:130,156 | 2 次 |
+| 348 个 job 全灭（每 job ~36 s） | 单任务输入顶层是 dict；本机 shard 天然合规掩盖了边界 | 顶层包 `[j]` + 1 job 冒烟 | GLP1R:610-612,662 | 348 job |
+| 目录未建、runner 写失败、nohup 静默退出 | `cp` 失败短路跳过了启动 | mkdir → cp → 启动分三条 + 启动后核实 | gpcr:989；Mol-1:290 | 2 次 |
+| 输出混杂 | 多项目共用输出目录 / 容器名 | 独占目录 + 容器名前缀 + 文件名避开他人前缀 + watchdog 只杀自家 | TNFR1:419,431；Mol-1:305 | |
+| 跨机 `ln` 静默失败 | 跨机不能 ln | rsync 分发，每卡单进程 round-robin | Mol-1:300；GLP1R:622 | |
+| 满载无空卡；写死 GPU 编号撞车 | 派单前没 survey | survey 空闲卡（<100 MiB）+ 自适应选卡 + 守候脚本 | Mol-1:284,289 | |
+| 两批任务共卡 OOM | 两次 launch 间隔太短，后一批被判"空闲卡" | 等前一批占上显存（≥3 min）或合并一次 launch | HER3:44 | |
+| 三台机器卡在在线检索 PENDING | 输入里的 MSA 路径在容器 / 远端不存在 | `/msa/` 改写或同路径挂载 + 空 MSA 链给 query-only a3m | GLP1R:518,701；TNFR1:421；RFD4:603 | 2 次 |
+| 478 × 4 min ≈ 32 h 无效开销 | 每次启动 3–4 min 固定加载 | 给目录一次加载循环处理 | RFD4:604,623；Mol-1:455 | 成功经验 |
+| torch 静默回退 CPU（进程 3700% CPU、GPU 0%） | 沙箱后台丢 GPU；容器没注入 GPU | 前台快返回拉起 + 30 s `nvidia-smi` 验证；容器 `--gpus device=<UUID>` | gpcr:701；TNFR1:580；vnar-feature:1001 | |
+| torch `Error 304` | 沙箱拦 CUDA init（读 /proc 被禁） | `nohup setsid bash -c` 挂后台 | vnar-feature:1083-1084 | |
+| runner 父进程被杀 | 终端上限顶掉后台命令 | 阻塞式后台运行 + 重启 + 断点续跑 | TNFR1:285,401 | |
+| 远端 nohup 挂起 `TimeoutError` | stdin 未重定向 | `< /dev/null`；以进程 + 日志判真伪 | GLP1R:600 | |
+| `Flags parsing error: Unknown flag` | 远端引擎版本不同（3.0.0 无 num_recycles） | 用远端可用参数（引擎细节见 structure-prediction-analysis） | RFD4:1025 | |
+| 每 job 只跑 1 个默认 seed / 36 s 快速失败 | 引擎顶层须任务列表 + 默认忽略 `modelSeeds` | `[j]` + `--use_seeds_in_json true` + 原生 schema | GLP1R:524,610；Mol-1:152 | 引擎相关 |
+| 超配 +1,785 seeds | 全局 seed 池只取首 job 的 modelSeeds | 按 shard 分池 / 单任务拆分 | GLP1R:639-640 | 引擎相关 |
+
+## D. 判活与判完成
+
+| 症状 | 根因 | 处置 | 出处 | 复现 |
+|---|---|---|---|---|
+| "2380 done" 实为 608 | docker 对不存在的 host 路径自动建空目录 | `find` 计数 cif + summary 两件套 | TNFR1:397,406；GLP1R:714 | 多次 |
+| 误报"缺 1,633" | 邻项目 3,575 个 cif 被算进来 | E2 身份核验：文件名 / 任务名前缀属于本批清单 | GLP1R:716-720 | 三犯 |
+| 对账本地 cif 为 0（文件其实完好） | glob 层级笔误（3 层 / 4 层） | 一律 `find` | GLP1R:745 | 三犯 |
+| 边写边增长的文件被当完成（`md_seg5.nc`、`.rst`） | 文件存在性 ≠ 完成 | 明确终结标记（`.out` 的 STOP / Final、ALL_DONE、队列退出）+ 安全闸 | MD:396-409,756-775 | 多次 |
+| 退出码 0 但崩溃 | 内核扩展失效；`tee` 管道吞退出码 | 查产物 + 日志；`${PIPESTATUS[0]}` 紧跟管道 | GLP1R:904；Mol-1:505-509 | 2 次 |
+| "Seed N completed" 照常打印但没结果 | batch 模式失败也打印 | 看 `ERR/` + 产物是否可解析 | TNFR1:59；gpcr:1024 | |
+| 守候脚本永不触发 / 误报"占用 1" | `pgrep -f` 自匹配 | `/proc/<pid>/cmdline`、`/proc/*/exe`、`nvidia-smi`、PID 文件 `kill -0` | RFD4:534,712,1085；HER3:46；ignar:861；Mol-1:101 | 4 次以上 |
+| 残缺缓存被永久复用 | 幂等跳过只看存在性 | 缓存 mtime ≥ 源终结文件 mtime 才跳过；删残留 | MD:772-781 | |
+| 端点 STALE（20 体系）/ RMSD 方波 | 改算法 / 续模拟后缓存未失效 | 失效所有层级缓存 | MD:80-86,164-171 | 2 次 |
+| 显示"杀掉"实际还活着 | `pkill` 正则经 paramiko 转义失灵 | 启动 / 清理后 `pgrep` 精确复核 | GLP1R:703；Mol-1:523 | |
+| 输出文件在但解析失败 | 崩溃留下空壳 txt | 解析前校验内容，不靠存在性跳过重算 | GLP1R:862,948 | |
+| 解包后计数必然超阈 | 用总 cif 数而不是逐 job | 每端逐 job 完成计数 | TNFR1:415 | |
+
+## E. 运行中异常
+
+| 症状 | 根因 | 处置 | 出处 |
+|---|---|---|---|
+| MSA server 永远 RUNNING 但无进展 | worker 被外部清理杀掉 | 进程表无 worker + 目录 >5 min 无更新 = 死；抢救已产出的 a3m；改两阶段 MSA | ZNF740:42-43,66；Mol-1:313-316 |
+| 进程挂起 / 死锁、0% CPU | range 越界触发 C++ 静默死锁 | `/proc/<pid>/wchan` + 组件二分定位 | TNFR1:211 |
+| TCPStore broken pipe 循环 | 内核 OOM（356 GB）+ NCCL 误选 tailscale0 | 拆小 seeds + `NCCL_SOCKET_IFNAME=lo` | RFD4:133-138 |
+| CUDA OOM | 显存竞争 / 真实超限 / 碎片 | `expandable_segments` + 独占卡 + 分块；个别体系接受排除 | TNFR1:27；vnar-feature:1651；HER3:122 |
+| Fast LayerNorm 扩展失败 | 缺 ninja / 内核升级后失效 | `pip install ninja` 或 `LAYERNORM_TYPE=torch` | Mol-1:361；GLP1R:696 |
+| `ptxas Unsupported .version` | PATH 拾取了旧 cuda 的 ptxas | PATH 前置新 cuda 的 bin | GLP1R:88-96；VLPIM:75 |
+| `TypeError: string indices` | 输入顶层是 dict | 包 `[j]` | GLP1R:611 |
+| 单文件 bind mount 报 "not a directory"；容器写盘失败 | runc 系统性失败 + 自动建空目录；workspace 挂了 `:ro` | 改目录挂载 + 清 root 目录；去掉 `:ro` | TNFR1:397 |
+| 多容器互相覆盖 | 共享预处理产物文件 | 每容器独立输出目录 | HER3:87 |
+| 多卡没加速 / 单卡分片 OOM | 引擎 batch 无数据并行，多卡只能 CP | 按引擎约束分片（见引擎技能） | RFD4:118-124 |
+| 输出目录被转小写，幂等永不命中 | 大小写 | `name.lower()` | RFD4:1026 |
+| summary 长名 / 短名不同，分析丢文件 | 单一匹配模式 | 双模式匹配 | RFD4:1086 |
+| 日志迟迟不出 | stdout 整块缓冲 | `python3 -u` / `PYTHONUNBUFFERED=1` | pdd:1031 |
+| 本地 MSA 冷查询极慢 | IO bound（索引 > 内存） | 属正常，热了接近正常；两阶段 MSA 预计算 | Mol-1:453；Mol-1:316；ZNF740:63 |
+
+## F. 回传、清理与权限
+
+| 症状 | 根因 | 处置 | 出处 | 复现 |
+|---|---|---|---|---|
+| kill 之后 ssh 会话自己断了 | `pkill -f` 自匹配（方括号只保护模式串本身） | 精确 PID kill；独立调用 | ignar:781,861；GLP1R:904；TNFR1:556；RFD4:121 | 5 次以上 |
+| 误杀了外部任务（cryoSPARC 需重启） | 杀 GPU 进程前没查身份 | `ps` 查身份，区分自家 / 外部 / 僵尸泄漏 | TNFR1:401 | |
+| 误杀邻项目容器 | `docker ps -q \| xargs docker kill` | 只杀自家容器名前缀 | TNFR1:431 | |
+| 产物 mv 失败滞留；"全 FAIL 假象" | 容器产物是 root 属主；`2>/dev/null` 吞了权限错误 | `sudo chown` / `sudo mv` + 显式报错 | HER3:90；GLP1R:703；Mol-1:521 | 多次 |
+| 统计里混入残留 | 半截输出 / 空壳目录 | 清单化清理；重跑用 `_retry_` 目录不覆盖 | RFD4:684,1093,704 | |
+| 远端残留约 147 MB | 传输 / 部署中间产物 | 及时删并留清单 | GLP1R:565 | |
+
+## G. 通道与工具行为（rssh / paramiko / 沙箱 / 网络）
+
+| 症状 | 根因 | 处置 | 出处 |
+|---|---|---|---|
+| "ALL RETRIES FAILED" | 断网期把通道失败当脚本 bug；远端脚本根本没部署上 | 先查远端文件 / 日志 | ignar:481 |
+| banner error / No existing session | 6 连发打满远端 sshd | 重试风暴后静置 ≥60 s 再单发 | ignar:760 |
+| 首 launch 回显被吞 | 守护模板不健全 | 真 SSH 探活（echo 验证）+ 幂等检查 + `pgrep` 防双跑 + 自动拉回 | ignar:836 |
+| 中继断流 110 min | 网络 | 远端 nohup 自治（本地断连不影响）；幂等重试器抓窗口 | Mol-1:249；TNFR1:399 |
+| watchdog 死循环错杀 | 停滞阈值没按冷启动校准（3090 + 25 seeds 首 cif >10 min） | 阈值 2 → 5 周期 | TNFR1:403-405,419；Mol-1:104 |
+| 让路后任务滞留两天 | 让路无回执 | 要回执；快照保鲜 ≤1 巡检周期 | GLP1R:614-616；pdd:232-236 |
+| 另一会话已装好，本会话重传 2.39 GB | 跨会话事实丢失 | 部署状态以远端实测为准 | GLP1R:593,661 |
+
+## H. Agent 行为类（元教训）
+
+| 行为 | 后果 | 规则 | 出处 |
+|---|---|---|---|
+| 跨项目先例不检索 | 断言"引擎无 PAE"，实为命令漏开关 | "引擎限制"类论断落笔前 grep 同工作区 + 官方源码 | GLP1R:658 |
+| 观察 → 定论过快（2 例） | "仅 1 seed"实为轮转；"主机重置"实为密钥错 | 观察性结论标"未验证" | GLP1R:659 |
+| 宣布未验证 | 报"已安排部署"实为零进度 | 进程 / 产物 / 日志三验 | GLP1R:560-564,660 |
+| 跨会话事实丢失 | 重复部署、重复传输 | 以远端实测为准，不信本地记忆 | GLP1R:661 |
+| 放量前不冒烟 | 348 job 全灭 | 远端 / 新 schema 强制 1 job 冒烟 | GLP1R:662 |
+| 总量验收不做身份核验 | 误报缺 1,633（三犯） | E1 + E2 | GLP1R:720；pdd:248 |
+| 让路无回执（E3）；快照过期（E4） | 348 job 滞留两天 | 回执 + ≤1 巡检周期 | GLP1R:614-616；pdd:247-248 |
+| 教训只在单一场景生效 | 换语境就失效 | 写"原理 + 场景"双条 | pdd:249 |
+| 手写 ad-hoc 部署链 | 多处翻车 | 走成熟模式（两阶段 MSA + 每卡单进程 + `setsid nohup` + 终结标记） | GLP1R:618-625 |
+| 同一文件多个编辑并行 / 编辑运行中的脚本 | 后写覆盖先写；跑到一半的脚本被改 | 串行编辑；运行中不改 | vsig4:51；yfnb:157 |
+| 凭记忆写数字 / 标识 | 引用错误 | 检索后引用 | collagen:258 |
