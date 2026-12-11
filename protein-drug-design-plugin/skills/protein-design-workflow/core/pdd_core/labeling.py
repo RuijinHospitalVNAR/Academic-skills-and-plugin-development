@@ -157,16 +157,6 @@ def reused_result_inputs(request_paths: Optional[List[str]], *,
     return inputs
 
 
-def registered_reused_paths(request_paths: Optional[List[str]], *,
-                            engine_key: Optional[str] = None) -> Set[str]:
-    """评估清单里历史复用作业**已登记**的结果文件（规范化绝对路径）。
-
-    清单模式下，凡是被清单认领为「历史复用」的 (作业, seed)，其结果**必须**是这里登记过的文件；
-    扫描范围里出现同名同 seed 的其他文件（未登记、内容未核验）一律不认领、不顶替。
-    """
-    return {p for p, _ in reused_results(request_paths or [], engine_key=engine_key)}
-
-
 def reused_assets(request_paths: Optional[List[str]], *,
                   engine_key: Optional[str] = None) -> Dict[str, Dict[str, str]]:
     """历史复用结果登记过的 ipSAE 原料：{summary 绝对路径: {"pae": 路径, "structure": 路径}}。
@@ -219,6 +209,47 @@ def check_reused_assets(rec: Dict[str, Any], asset_map: Dict[str, Dict[str, str]
     if st != a["structure"]:
         raise ValueError(f"历史复用结果 {rec['summary_path']} 的结构与登记不一致：登记 {a['structure']}，"
                          f"现在解析到 {st}——目录内容已改变，拒绝打标")
+
+
+def reuse_path_index(job_map: Dict[ManifestKey, Dict[str, Any]], *,
+                     engine_key: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
+    """复用文件的「登记路径 → 清单行」索引（label 与 geometry 共用）。
+
+    不按引擎预过滤：跨引擎重复登记（同一路径被两个引擎的行登记）在这里就能发现；认领时的引擎 /
+    协议核对见 claim_scan_record。同一路径对应两个不同输入指纹 = 归属不明，拒绝。
+    """
+    out: Dict[str, Dict[str, Any]] = {}
+    for meta in job_map.values():
+        for row in meta["rows"]:
+            if not row["reused"] or not row.get("result_path"):
+                continue
+            p = os.path.abspath(os.path.expanduser(row["result_path"]))
+            prev = out.get(p)
+            if prev is not None and prev.get("fingerprint") != row.get("fingerprint"):
+                raise ValueError(f"同一结果文件 {p} 被两个不同输入指纹的清单行登记，归属不明，拒绝处理")
+            out[p] = meta
+    return out
+
+
+def claim_scan_record(sp: str, *, job: str, seed: int, job_map: Dict[ManifestKey, Dict[str, Any]],
+                      reuse_by_path: Dict[str, Dict[str, Any]], engine_key: str,
+                      protocol: Optional[str]) -> Tuple[Optional[Dict[str, Any]], bool, bool]:
+    """清单模式下一条扫描结果的归属（label 与 geometry 共用，v0.9.19 统一）。返回 (meta, 按路径认领, 外来登记)。
+
+    ① 路径命中复用索引 → **按登记行认领**（该登记行的引擎 / 协议即文件的归属）：引擎或协议与本次评估
+       不符 → **外来登记**，直接跳过该文件——其他引擎 / 协议的历史结果不得顶替本轮尚未返回的新作业，
+       也不得再按作业名被本轮清单行认领；
+    ② 未命中 → 按 引擎 / 协议 / 作业名 / seed 四重核对（含 seed 缺失行的回退）；
+    ③ 两者皆无 → meta=None（调用方按放错目录 / 未登记处理）。
+    经②回退命中复用行时，调用方须核对本行登记路径与实际文件一致（命中别的批次不认领）。
+    """
+    rp_meta = reuse_by_path.get(sp)
+    if rp_meta is not None:
+        if rp_meta["engine_key"] != engine_key or (protocol is not None and rp_meta["protocol"] != protocol):
+            return None, False, True
+        return rp_meta, True, False
+    meta = lookup_meta(job_map, engine_key=engine_key, protocol=protocol, job=job, seed=int(seed))
+    return meta, False, False
 
 
 def planned_jobs(request_paths: List[str], *, engine_key: str, protocol: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -378,17 +409,8 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
     asset_map = reused_assets(requests, engine_key=engine_key) if use_manifest else {}
     # 复用文件按「已登记路径」建索引（v0.9.18 P1-b）：同名同 seed 的复用作业可能有多批复跑登记，
     # 也可能同作业名出现在其他协议的清单里——协议无关的作业名匹配会把别批 / 别协议的文件错认领给本行
-    reuse_by_path: Dict[str, Dict[str, Any]] = {}
-    if use_manifest:
-        for meta in job_map.values():
-            for row in meta["rows"]:
-                if not row["reused"] or not row.get("result_path"):
-                    continue
-                p = os.path.abspath(os.path.expanduser(row["result_path"]))
-                prev = reuse_by_path.get(p)
-                if prev is not None and prev.get("fingerprint") != row.get("fingerprint"):
-                    raise ValueError(f"同一结果文件 {p} 被两个不同输入指纹的清单行登记，归属不明，拒绝打标")
-                reuse_by_path[p] = meta
+    # 复用文件按「已登记路径」建索引（label 与 geometry 共用同一套归属逻辑，v0.9.19）
+    reuse_by_path: Dict[str, Dict[str, Any]] = reuse_path_index(job_map) if use_manifest else {}
 
     # key = (candidate, engine_key, protocol, assembly, base_fingerprint) → {seed: [readings]}
     groups: Dict[Tuple[str, str, str, str, Optional[str]], Dict[int, List[float]]] = {}
@@ -401,8 +423,11 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
     # ipSAE 轴：同 seed 多次读数先取中位再对 seed 取中位（与 ipTM 共用聚合口径）；bad 记每个 seed 的缺读数原因
     ipsae_groups: Dict[Tuple[str, str, str, str, Optional[str]], Dict[int, List[float]]] = {}
     ipsae_bad: Dict[Tuple[str, str, str, str, Optional[str]], Dict[int, str]] = {}
-    # 旧格式缓存（v0.9.17）：只登记了 summary、没有 ipSAE 原料的复用作业——未经核验的 PAE/结构不参与打标
-    ipsae_skip: Set[Tuple[Tuple[str, str, str, str, Optional[str]], int]] = set()
+    # 旧格式缓存（v0.9.17）：只登记了 summary、没有 ipSAE 原料的复用**文件**不参与 ipSAE——
+    # 跳过是逐文件的（v0.9.19，不是按 seed）：同 seed 的有效复跑 / 新结果照常计算，
+    # 只记下每 seed 跳过了几份，行构建时再分流（有读数 → 注明；没读数 → 按缺原料处理）
+    ipsae_skip_notes: Dict[Tuple[str, str, str, str, Optional[str]], Dict[int, int]] = {}
+    n_foreign = 0
     roles: Dict[str, Tuple[str, str]] = {}
     if use_manifest:
         # 清单即预期结果集合：先把本引擎/协议的全部 (作业, seed) 登记为空组，没结果也要出行
@@ -426,16 +451,17 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
                 continue
             seen_paths.add(sp)
             job = rec["job"]
+            # 归属判定（label 与 geometry 共用 claim_scan_record）：
+            skip_ipsae_file = False
             if use_manifest:
-                # 复用文件按登记行认领（协议 × 作业 × seed × 已登记路径）：绕过协议无关的作业名回退；
-                # 非复用文件仍按 引擎 / 协议 / 作业名 / seed 四重核对
-                rp_meta = reuse_by_path.get(sp)
-                claimed_via_path = rp_meta is not None and (protocol is None or rp_meta["protocol"] == protocol)
-                if claimed_via_path:
-                    meta = rp_meta
-                else:
-                    meta = lookup_meta(job_map, engine_key=engine_key, protocol=protocol, job=job,
-                                       seed=int(rec["seed"]))
+                meta, claimed_via_path, foreign = claim_scan_record(
+                    sp, job=job, seed=int(rec["seed"]), job_map=job_map, reuse_by_path=reuse_by_path,
+                    engine_key=engine_key, protocol=protocol)
+                if foreign:
+                    # 路径已登记在**其他引擎 / 协议**名下：按其登记行归属，本次评估跳过——
+                    # 不顶替本轮尚未返回的新作业，也不稀释本轮读数
+                    n_foreign += 1
+                    continue
                 if meta is None:
                     misplaced_groups = [k for k in groups
                                         if k[1] == engine_key and k[2] == protocol
@@ -450,27 +476,24 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
                 if meta["reused"]:
                     if not claimed_via_path:
                         # 经作业名 / seed 回退命中（而非按登记路径直接认领）：核对本行的登记路径——
-                        # 命中别的批次 / 别的登记行时，文件不认领（例如合并清单里同名同 seed 的
-                        # 其他协议批次，会被本协议的清单行回退命中，读数一旦混入即稀释中位数）
+                        # 命中别的批次 / 别的登记行时，文件不认领（同名同 seed 的其他登记路径拦不住混淆）
                         rp = os.path.abspath(os.path.expanduser(meta["result_path"])) \
                             if meta.get("result_path") else None
                         if rp != sp:
                             unregistered[key] = unregistered.get(key, 0) + 1
                             continue
                     check_reused_assets(rec, asset_map)
-                    if sp not in asset_map:
-                        # 该文件登记时没有 ipSAE 原料（旧格式缓存 / 只带 summary 的复跑批次）：
-                        # 未经核验的 PAE 不参与 ipSAE（ipTM 照常复用；同 seed 带原料的批次照常计算）
-                        ipsae_skip.add((key, int(rec["seed"])))
+                    # 逐文件判定（v0.9.19 P1）：这一份登记没有 ipSAE 原料（旧格式缓存 / 只带 summary 的批次）
+                    # → 只有这份文件不参与 ipSAE；同 seed 带原料的复跑 / 新结果照常计算
+                    skip_ipsae_file = sp not in asset_map
+                    if skip_ipsae_file:
+                        ipsae_skip_notes.setdefault(key, {})[int(rec["seed"])] = \
+                            ipsae_skip_notes.setdefault(key, {}).get(int(rec["seed"]), 0) + 1
                 scanned.setdefault(key, set()).add(int(rec["seed"]))
             else:
                 key = (job, engine_key, protocol, default_assembly, None)
             if report_ipsae:
-                if (key, int(rec["seed"])) in ipsae_skip:
-                    ipsae_bad.setdefault(key, {})[int(rec["seed"])] = (
-                        "no_registered_assets（旧缓存只登记 summary，未经核验的 PAE/结构不参与 ipSAE；"
-                        "重新 cache 登记后即可参与）")
-                else:
+                if not skip_ipsae_file:
                     if key[3] not in roles:
                         roles[key[3]] = _chain_roles(scn, key[3])
                     vals, iwhy = _ipsae_reading(rec, *roles[key[3]], variant=ipsae_variant)
@@ -503,12 +526,23 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
         notes = (f"；{n_bad} 条非有限读数被拒" if n_bad else "") + \
                 (f"；{n_misplaced} 份结果 seed 与清单不符（放错目录，已忽略）" if n_misplaced else "") + \
                 (f"；{n_unregistered} 份同名同 seed 但未登记的结果文件被忽略（历史复用只认清单登记过的文件）"
-                 if n_unregistered else "")
+                 if n_unregistered else "") + \
+                (f"；{n_foreign} 份其他引擎 / 协议的已登记结果被跳过（按其登记行归属，不参与本次评估）"
+                 if n_foreign else "")
         ip_readings = ipsae_groups.get(key, {})
         ip_bad = ipsae_bad.get(key, {})
+        var_col = {"max": "ipsae_max", "asym": "ipsae_asym", "min": "ipsae_min"}[ipsae_variant]
         n_ip_seeds = len({s for s, v in ip_readings.items()
-                          if any(r.get({"max": "ipsae_max", "asym": "ipsae_asym", "min": "ipsae_min"}[ipsae_variant])
-                                 is not None for r in v)})
+                          if any(r.get(var_col) is not None for r in v)})
+        # 逐文件跳过的旧登记结果分流（v0.9.19 P1）：seed 有已核验读数 → 只注明（部分参与）；
+        # 整个 seed 没有任何可算读数 → 按缺原料处理（INCOMPLETE / 覆盖下限照常生效）
+        skip_notes = ipsae_skip_notes.get(key, {})
+        partial_skips = sorted(s for s in skip_notes
+                               if any(r.get(var_col) is not None for r in ip_readings.get(s, [])))
+        for s in skip_notes:
+            if not any(r.get(var_col) is not None for r in ip_readings.get(s, [])):
+                ip_bad.setdefault(s, "no_registered_assets（旧缓存只登记 summary，未经核验的 PAE/结构不参与 "
+                                     "ipSAE；重新 cache 登记后即可参与）")
         med_ip = _ipsae_medians(ip_readings, ipsae_variant) if n_ip_seeds else None
         med_ip_txt = round(med_ip, 6) if med_ip is not None else None
         # 全部口径的中位（复核表用：max / asym / min 并排；口径名写进列名，min-max 差值在导出侧可算）
@@ -583,6 +617,9 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
                                f"（{'；'.join(sorted(set(ip_bad.values())))}），按其余 {n_ip_seeds} 个 seed 判定")
                     if n_ip_seeds < 3:
                         reason += "；ipSAE 可判 seed 数 <3"
+                if axis_on and partial_skips:
+                    reason += (f"{'；' if reason else ''}ipSAE：seed {partial_skips} 有旧登记（登记时无 PAE/结构）"
+                               f"的复跑结果未参与，按已核验读数判定")
                 low = len(vals) < 3 or (axis_on and n_ip_seeds < 3)
                 row.update({**ip_cols, "median_iptm": round(med, 6), "s05_iptm": iptm_state, "ipsae": ip_state,
                             "s05": state, **gates, "status": "LOW_SEEDS" if low else "OK",

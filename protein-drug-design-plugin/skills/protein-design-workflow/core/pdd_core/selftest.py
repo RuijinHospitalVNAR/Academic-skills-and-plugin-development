@@ -25,7 +25,10 @@
      PAE 政策（登记核验：缺失/损坏 JSON/非方阵/内部非法值拒绝，token_pair_pae 同样接受）；PAE 覆盖下限（null = 0.6）；
      旧格式缓存（只登记 summary）不参与 ipSAE 打标、重新登记后恢复；相对路径复用原料不误报；
      同名同 seed 多批复跑登记全保留（读数按 seed 取中位，标签不随清单顺序翻转）；
-     跨协议清单合并按登记行认领（各归各组不串）；旧缓存缺 PAE 时 schedule 提示需补跑的 seed
+     跨协议清单合并按登记行认领（各归各组不串）；旧缓存缺 PAE 时 schedule 提示需补跑的 seed；
+     新旧缓存混用时 ipSAE 跳过逐文件判定（有效复跑不受旧批次连坐，顺序无关）；
+     其他协议的已登记结果不顶替本轮未返回的新作业；双引擎共用目录时单引擎评估不串读
+     （label 与 geometry 共用 claim_scan_record 归属逻辑）
 """
 from __future__ import annotations
 
@@ -1974,7 +1977,7 @@ def _test_ipsae() -> None:
         s05_row = by_proto[("rk2", "s05")]
         assert s05_row["n_readings"] == 5 and s05_row["median_iptm"] == 0.9 \
             and s05_row["s05"] == "PASS", s05_row          # s05 批次 5 份、0.9 → 不被 s1 的 0.2 稀释
-        assert s05_row["n_unregistered"] == 5 and "未登记" in s05_row["reason"], s05_row
+        assert s05_row["n_unregistered"] == 0 and "其他引擎 / 协议的已登记结果被跳过" in s05_row["reason"], s05_row
         # s1 打标（显式 protocol）读自己的批次：5 份、0.2 → DROP（各归各组，互不串）
         thr_s1 = dict(thr_p2, scenario="ipsae-mixed", engine_key="primary",
                       protocol={"name": "s1", "seeds": [1000, 1001, 1002, 1003, 1004]})
@@ -1993,6 +1996,151 @@ def _test_ipsae() -> None:
         recs_only = geometry.collect_records(scn_p2, os.path.join(tmp, "rerun_a"), engine_key="primary",
                                              requests=[ev_s05, ev_s1], protocol="s05")
         assert len(recs_only) == 5 and {r["protocol"] for r in recs_only} == {"s05"}, recs_only
+
+        # o2) 新旧缓存混用（v0.9.19 P1）：带原料批次 + 旧格式（只登记 summary）批次同 seed 复跑——
+        #     ipSAE 跳过是**逐文件**的：有效批次照常计算（5 个 seed 全可判），跳过只作注记；
+        #     标签不随清单传入顺序翻转（修复前：旧批次在前 → ipsae_skip 按 seed 中毒 → 0 可判 → INCOMPLETE）
+        data_o2 = _synthetic_scenario_dict()
+        data_o2["geometry"] = {"enabled": True, "contact_cutoff": 5.0,
+                               "ipsae": {"variant": "max", "min_seed_coverage": 0.6}}
+        data_o2["gates"] = {"s05": {"discard": 0.5, "review": 0.8, "source": "manual",
+                                    "ipsae": {"primary": {"binary": {"discard": 0.2, "review": 0.25,
+                                                                     "variant": "max"}}}},
+                            "s1": {"source": "s00"}}
+        data_o2["id"] = "ipsae-mixedgen"
+        scn_o2 = Scenario.load(_write_scene(tmp, data_o2, name="ipsae-mixedgen"), overrides={"SELFTEST_TMP": tmp})
+        for root_o2, iptm_o2, with_pae_o2 in (("mix_v", 0.9, True), ("mix_l", 0.2, False)):
+            for s in range(1000, 1005):
+                dd = os.path.join(tmp, root_o2, "primary_out", "g0", "rkm", f"seed_{s}", "predictions")
+                os.makedirs(dd, exist_ok=True)
+                with open(os.path.join(dd, "rkm_summary_confidence_sample_0.json"), "w") as fh:
+                    json.dump({"iptm": iptm_o2}, fh)
+                _write_mmcif(os.path.join(dd, "rkm_sample_0.cif"), chains)
+                if with_pae_o2:
+                    _write_full_data(os.path.join(dd, "rkm_full_data_sample_0.json"), chains, 4.0, 4.0)
+        ev_o2 = os.path.join(tmp, "ev_o2.jsonl")
+        ev_o2_rev = os.path.join(tmp, "ev_o2_rev.jsonl")
+
+        def mixed_rows(reverse: bool) -> list:
+            out_rows = []
+            batches = [("mix_l", False), ("mix_v", True)]
+            if reverse:
+                batches = batches[::-1]
+            for root_o2, with_pae_o2 in batches:
+                for s in range(1000, 1005):
+                    sp_o2 = os.path.abspath(os.path.join(
+                        tmp, root_o2, "primary_out", "g0", "rkm", f"seed_{s}", "predictions",
+                        "rkm_summary_confidence_sample_0.json"))
+                    row = {"job_name": "rkm", "id": "rkm", "protocol": "s05", "engine_key": "primary",
+                           "assembly": "binary", "seed": s, "fingerprint": f"fpmix-{s}",
+                           "base_fingerprint": "bfpmix", "reused": True,
+                           "result_path": sp_o2, "result_sha256": None}
+                    if with_pae_o2:
+                        dd = os.path.dirname(sp_o2)
+                        row.update({"pae_path": os.path.join(dd, "rkm_full_data_sample_0.json"),
+                                    "structure_path": os.path.join(dd, "rkm_sample_0.cif")})
+                    out_rows.append(row)
+            return out_rows
+
+        for path_o2, rev in ((ev_o2, False), (ev_o2_rev, True)):
+            with open(path_o2, "w", encoding="utf-8") as fh:
+                for row in mixed_rows(rev):
+                    fh.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
+        thr_o2 = dict(thr, scenario="ipsae-mixedgen")
+        glob_o2 = [os.path.join(tmp, "mix_v", "**", "*summary_confidence_sample_0.json"),
+                   os.path.join(tmp, "mix_l", "**", "*summary_confidence_sample_0.json")]
+        r_vl = {r["candidate"]: r for r in labeling.label(scn_o2, thr_o2, glob_o2, requests=[ev_o2])}
+        r_lv = {r["candidate"]: r for r in labeling.label(scn_o2, thr_o2, glob_o2, requests=[ev_o2_rev])}
+        for rr in (r_vl["rkm"], r_lv["rkm"]):
+            # ipSAE 只来自带原料的 mix_v 批（0.090 → DROP）；ipTM 两批合并（每 seed 中位 0.55 → REVIEW）
+            assert rr["n_ipsae_seeds"] == 5 and rr["ipsae"] == "DROP" and rr["s05"] == "DROP", rr
+            assert rr["n_readings"] == 10 and rr["median_iptm"] == 0.55, rr
+            assert "旧登记（登记时无 PAE/结构）的复跑结果未参与" in rr["reason"], rr["reason"]
+        assert r_vl["rkm"]["median_ipsae"] == r_lv["rkm"]["median_ipsae"], (r_vl["rkm"], r_lv["rkm"])
+
+        # p2) 其他协议的历史结果不得顶替本轮新作业（v0.9.19 P1）：s05 新作业未返回 + 同名同 seed 的
+        #     s1 历史清单 → s1 文件按登记行归属 s1，s05 该 seed 保持「已排期未返回」PENDING（修复前 → DROP）
+        for s in range(1000, 1005):
+            dd = os.path.join(tmp, "subst_s1", "primary_out", "g0", "rk5", f"seed_{s}", "predictions")
+            os.makedirs(dd, exist_ok=True)
+            with open(os.path.join(dd, "rk5_summary_confidence_sample_0.json"), "w") as fh:
+                json.dump({"iptm": 0.2}, fh)
+        ev_new5 = os.path.join(tmp, "ev_p2_new.jsonl")
+        with open(ev_new5, "w", encoding="utf-8") as fh:
+            for s in range(1000, 1005):
+                fh.write(json.dumps({"job_name": "rk5", "id": "rk5", "protocol": "s05", "engine_key": "primary",
+                                     "assembly": "binary", "seed": s, "fingerprint": f"fp5-{s}",
+                                     "base_fingerprint": "fp5b", "reused": False}, sort_keys=True) + "\n")
+        ev_old5 = os.path.join(tmp, "ev_p2_old.jsonl")
+        with open(ev_old5, "w", encoding="utf-8") as fh:
+            for s in range(1000, 1005):
+                fh.write(json.dumps({"job_name": "rk5", "id": "rk5", "protocol": "s1", "engine_key": "primary",
+                                     "assembly": "binary", "seed": s, "fingerprint": f"fp5old-{s}",
+                                     "base_fingerprint": "fp5oldb", "reused": True,
+                                     "result_path": os.path.abspath(os.path.join(
+                                         tmp, "subst_s1", "primary_out", "g0", "rk5", f"seed_{s}", "predictions",
+                                         "rk5_summary_confidence_sample_0.json")), "result_sha256": None},
+                                    sort_keys=True) + "\n")
+        data_p5 = json.loads(json.dumps(data_o))
+        data_p5["id"] = "ipsae-subst"
+        scn_p5 = Scenario.load(_write_scene(tmp, data_p5, name="ipsae-subst"), overrides={"SELFTEST_TMP": tmp})
+        r_p5 = labeling.label(scn_p5, dict(thr, scenario="ipsae-subst"), [], requests=[ev_new5, ev_old5],
+                              protocol="s05")
+        assert len(r_p5) == 1, r_p5
+        p5 = r_p5[0]
+        # 5 个 seed 全未返回 → INCOMPLETE（已排期但无结果文件；部分返回才走 PENDING）；
+        # 修复前：s1 文件被 s05 清单行认领 → 5 份 0.2 读数 → DROP
+        assert p5["protocol"] == "s05" and p5["n_readings"] == 0 and p5["s05"] == "INCOMPLETE", p5
+        assert "已排期但无结果文件" in p5["reason"] and "已排期未返回" in p5["reason"], p5
+        assert "其他引擎 / 协议的已登记结果被跳过" in p5["reason"], p5
+
+        # q) 双引擎共用输出目录（v0.9.19 P1）：单引擎评估不得串读——orthogonal 的已登记结果按登记行
+        #    归属 orthogonal，本次 primary 评估跳过（修复前：路径索引不校验引擎 → orthogonal 文件
+        #    被标成 primary 混入读数；geometry 也多读 5 份）
+        data_q = _synthetic_scenario_dict()
+        data_q["engines"]["orthogonal"] = {"name": "DemoEngine2", "dialect": "mol", "top_level": "list",
+                                           "msa_mode": "query_only", "results": {"layout": "mol1"}}
+        data_q["gates"] = {"s05": {"discard": 0.5, "review": 0.8, "source": "manual"}, "s1": {"source": "s00"}}
+        data_q["id"] = "ipsae-dual"
+        scn_q = Scenario.load(_write_scene(tmp, data_q, name="ipsae-dual"), overrides={"SELFTEST_TMP": tmp})
+        inp_q = os.path.join(tmp, "rk6_inputs.json")
+        with open(inp_q, "w", encoding="utf-8") as fh:
+            json.dump({"name": "rk6", "modelSeeds": [1000, 1001, 1002, 1003, 1004]}, fh)
+        for root_q, iptm_q in (("dual_p", 0.9), ("dual_o", 0.2)):
+            for s in range(1000, 1005):
+                dd = os.path.join(tmp, root_q, "g0", "rk6", f"seed_{s}", "predictions")
+                os.makedirs(dd, exist_ok=True)
+                with open(os.path.join(dd, "rk6_summary_confidence_sample_0.json"), "w") as fh:
+                    json.dump({"iptm": iptm_q}, fh)
+        reg_qp = identity.register(scn_q, os.path.join(tmp, "cache_qp"), engine_key="primary", protocol="s05",
+                                   results_glob=os.path.join(tmp, "dual_p", "**", "*summary_confidence_sample_0.json"),
+                                   inputs_glob=inp_q)
+        reg_qo = identity.register(scn_q, os.path.join(tmp, "cache_qo"), engine_key="orthogonal", protocol="s05",
+                                   results_glob=os.path.join(tmp, "dual_o", "**", "*summary_confidence_sample_0.json"),
+                                   inputs_glob=inp_q)
+        rows_qp = [json.loads(line) for line in open(reg_qp["cache"], encoding="utf-8") if line.strip()]
+        rows_qo = [json.loads(line) for line in open(reg_qo["cache"], encoding="utf-8") if line.strip()]
+        ev_q = os.path.join(tmp, "ev_q.jsonl")
+        with open(ev_q, "w", encoding="utf-8") as fh:
+            for rows, ekey in ((rows_qp, "primary"), (rows_qo, "orthogonal")):
+                for r in rows:
+                    fh.write(json.dumps({"job_name": r["job_name"], "id": "rk6", "protocol": "s05",
+                                         "engine_key": ekey, "assembly": "binary", "seed": r["seed"],
+                                         "fingerprint": r["fingerprint"],
+                                         "base_fingerprint": r["base_fingerprint"], "reused": True,
+                                         "result_path": r["result_path"], "result_sha256": r["result_sha256"]},
+                                        ensure_ascii=False, sort_keys=True) + "\n")
+        glob_q = [os.path.join(tmp, "dual_p", "**", "*summary_confidence_sample_0.json"),
+                  os.path.join(tmp, "dual_o", "**", "*summary_confidence_sample_0.json")]
+        r_q = labeling.label(scn_q, dict(thr, scenario="ipsae-dual"), glob_q, requests=[ev_q],
+                             engine_key="primary")
+        assert len(r_q) == 1, [dict(r) for r in r_q]          # orthogonal 文件不再生成串读记录
+        qr = r_q[0]
+        assert qr["engine_key"] == "primary" and qr["n_readings"] == 5 and qr["median_iptm"] == 0.9 \
+            and qr["s05"] == "PASS", qr
+        assert "其他引擎 / 协议的已登记结果被跳过" in qr["reason"], qr["reason"]
+        recs_q = geometry.collect_records(scn_q, tmp, engine_key="primary", requests=[ev_q])
+        assert len(recs_q) == 5 and {r["engine_key"] for r in recs_q} == {"primary"}, recs_q
 
         # r) 旧缓存（只登记 summary）全部复用 → schedule 0 提交但明确提示哪些 seed 需补跑 / 重新登记（v0.9.18 P2）
         cand_r = os.path.join(tmp, "cand_r.csv")

@@ -468,23 +468,14 @@ def collect_records(scn: Scenario, root: str, *, engine_key: str = "primary",
     use_manifest = bool(requests)
     job_map = {}
     if use_manifest:
-        from .labeling import (load_request_map, lookup_meta, reused_result_inputs,
-                               reused_assets, check_reused_assets)
+        from .labeling import (load_request_map, reused_result_inputs,
+                               reused_assets, check_reused_assets,
+                               reuse_path_index, claim_scan_record)
         job_map = load_request_map(requests)
         extra_inputs = reused_result_inputs(requests, engine_key=engine_key)
         asset_map = reused_assets(requests, engine_key=engine_key)
-        # 复用文件按「已登记路径」建索引（v0.9.18）：同名同 seed 的复用作业可能有多批复跑登记，
-        # 也可能同作业名出现在其他协议的清单里——按登记行认领，不走协议无关的作业名回退
-        reuse_by_path: dict = {}
-        for meta in job_map.values():
-            for row in meta["rows"]:
-                if not row["reused"] or not row.get("result_path"):
-                    continue
-                p = os.path.abspath(os.path.expanduser(row["result_path"]))
-                prev = reuse_by_path.get(p)
-                if prev is not None and prev.get("fingerprint") != row.get("fingerprint"):
-                    raise ValueError(f"同一结果文件 {p} 被两个不同输入指纹的清单行登记，归属不明，拒绝评估")
-                reuse_by_path[p] = meta
+        # 复用文件按「已登记路径」建索引；认领走 claim_scan_record（与 label 共用同一套归属逻辑，v0.9.19）
+        reuse_by_path: dict = reuse_path_index(job_map)
     else:
         extra_inputs = []
     recs: List[Dict[str, Any]] = []
@@ -500,15 +491,11 @@ def collect_records(scn: Scenario, root: str, *, engine_key: str = "primary",
                 continue
             seen_paths.add(sp)
             if use_manifest:
-                rp_meta = reuse_by_path.get(sp)
-                claimed_via_path = rp_meta is not None and (protocol is None or rp_meta["protocol"] == protocol)
-                if claimed_via_path:
-                    meta = rp_meta  # 复用文件按登记行认领（协议 × 作业 × seed × 已登记路径）
-                else:
-                    meta = lookup_meta(job_map, engine_key=engine_key, protocol=protocol,
-                                       job=rec["job"], seed=int(rec["seed"]))
-                if meta is None:
-                    continue  # 不在清单内（含放错目录的结果）→ 不认领
+                meta, claimed_via_path, foreign = claim_scan_record(
+                    sp, job=rec["job"], seed=int(rec["seed"]), job_map=job_map,
+                    reuse_by_path=reuse_by_path, engine_key=engine_key, protocol=protocol)
+                if foreign or meta is None:
+                    continue  # 外来登记（其他引擎 / 协议的已登记结果）或不在清单内 → 不认领、不顶替
                 if meta["reused"]:
                     if not claimed_via_path:
                         # 经作业名 / seed 回退命中：核对本行的登记路径——命中别的批次时文件不认领、
