@@ -245,44 +245,66 @@ def check_reused_assets(rec: Dict[str, Any], asset_map: Dict[str, Dict[str, str]
 
 
 def reuse_path_index(job_map: Dict[ManifestKey, Dict[str, Any]], *,
-                     engine_key: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
-    """复用文件的「登记路径 → 清单行」索引（label 与 geometry 共用）。
+                     engine_key: Optional[str] = None) -> Dict[str, Tuple[Dict[str, Any], Dict[str, Any]]]:
+    """复用文件的「登记路径 → (清单行组, 具体登记行)」索引（label 与 geometry 共用）。
 
     不按引擎预过滤：跨引擎重复登记（同一路径被两个引擎的行登记）在这里就能发现；认领时的引擎 /
-    协议核对见 claim_scan_record。同一路径对应两个不同输入指纹 = 归属不明，拒绝。
+    协议 / seed 核对见 claim_scan_record。同一路径对应两个不同输入指纹 = 归属不明，拒绝。
+    v0.9.23 同时保留**具体登记行**（含其 seed 字段）——seed 子集过滤要在认领时按行的 seed 判断，
+    缺 seed 的旧式行才能被识别并提示重新登记。
     """
-    out: Dict[str, Dict[str, Any]] = {}
+    out: Dict[str, Tuple[Dict[str, Any], Dict[str, Any]]] = {}
     for meta in job_map.values():
         for row in meta["rows"]:
             if not row["reused"] or not row.get("result_path"):
                 continue
             p = os.path.abspath(os.path.expanduser(row["result_path"]))
             prev = out.get(p)
-            if prev is not None and prev.get("fingerprint") != row.get("fingerprint"):
+            if prev is not None and prev[1].get("fingerprint") != row.get("fingerprint"):
                 raise ValueError(f"同一结果文件 {p} 被两个不同输入指纹的清单行登记，归属不明，拒绝处理")
-            out[p] = meta
+            out[p] = (meta, row)
     return out
 
 
 def claim_scan_record(sp: str, *, job: str, seed: int, job_map: Dict[ManifestKey, Dict[str, Any]],
-                      reuse_by_path: Dict[str, Dict[str, Any]], engine_key: str,
-                      protocol: Optional[str]) -> Tuple[Optional[Dict[str, Any]], bool, bool]:
-    """清单模式下一条扫描结果的归属（label 与 geometry 共用，v0.9.19 统一）。返回 (meta, 按路径认领, 外来登记)。
+                      reuse_by_path: Dict[str, Tuple[Dict[str, Any], Dict[str, Any]]],
+                      engine_key: str, protocol: Optional[str],
+                      seeds: Optional[Iterable[int]] = None
+                      ) -> Tuple[Optional[Dict[str, Any]], bool, Optional[str]]:
+    """清单模式下一条扫描结果的归属（label 与 geometry 共用，v0.9.19 统一）。
 
-    ① 路径命中复用索引 → **按登记行认领**（该登记行的引擎 / 协议即文件的归属）：引擎或协议与本次评估
-       不符 → **外来登记**，直接跳过该文件——其他引擎 / 协议的历史结果不得顶替本轮尚未返回的新作业，
-       也不得再按作业名被本轮清单行认领；
-    ② 未命中 → 按 引擎 / 协议 / 作业名 / seed 四重核对（含 seed 缺失行的回退）；
-    ③ 两者皆无 → meta=None（调用方按放错目录 / 未登记处理）。
+    返回 (meta, 按路径认领, 跳过原因)；跳过原因 ∈ None / "foreign" / "unselected" / "unseeded"。
+    ① 路径命中复用索引 → **按登记行认领**（该登记行的引擎 / 协议 / seed 即文件的归属）：引擎或协议
+       与本次评估不符 → "foreign"；seed 子集过滤（v0.9.23）在**认领时**按行的 seed 判断——
+       行 seed 不在子集 → "unselected"；行缺 seed（旧式记录无法确认归属）→ "unseeded"
+       （提示重新登记）。跳过的文件不参与读数，未经核验的内容也不会被认领；
+    ② 未命中 → 按 引擎 / 协议 / 作业名 / seed 四重核对：seed 子集模式下**不做 seed 缺失行回退**
+       （无法确认该文件属于所选子集）；无子集时保持原回退行为；
+    ③ 两者皆无 → meta=None、skip=None（调用方按放错目录 / 未登记处理）。
     经②回退命中复用行时，调用方须核对本行登记路径与实际文件一致（命中别的批次不认领）。
     """
-    rp_meta = reuse_by_path.get(sp)
-    if rp_meta is not None:
+    hit = reuse_by_path.get(sp)
+    if hit is not None:
+        rp_meta, rp_row = hit
         if rp_meta["engine_key"] != engine_key or (protocol is not None and rp_meta["protocol"] != protocol):
-            return None, False, True
-        return rp_meta, True, False
-    meta = lookup_meta(job_map, engine_key=engine_key, protocol=protocol, job=job, seed=int(seed))
-    return meta, False, False
+            return None, False, "foreign"
+        if not _seed_in(seeds, rp_row.get("seed")):
+            return None, False, ("unseeded" if rp_row.get("seed") is None else "unselected")
+        return rp_meta, True, None
+    if protocol is not None:
+        meta = job_map.get((engine_key, protocol, job, int(seed)))
+        if meta is not None:
+            return meta, False, None
+        if seeds is not None:
+            # 子集模式不回退到 seed 缺失行：无法确认文件属于所选子集（先按 unseeded 跳过）
+            return None, False, "unseeded"
+        return job_map.get((engine_key, protocol, job, None)), False, None
+    meta = lookup_meta(job_map, engine_key=engine_key, protocol=None, job=job, seed=int(seed))
+    if meta is not None and seeds is not None:
+        has_exact = any(r.get("seed") is not None and int(r["seed"]) == int(seed) for r in meta["rows"])
+        if not has_exact:
+            return None, False, "unseeded"  # 只回退命中了 seed 缺失行 → 子集模式无法确认归属
+    return meta, False, None
 
 
 def planned_jobs(request_paths: List[str], *, engine_key: str, protocol: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -438,13 +460,28 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
     # 显式传入清单文件（哪怕为空）= 清单模式；省略 = 按作业名的兼容口径
     use_manifest = bool(requests)
     job_map = load_request_map(requests) if use_manifest else {}
+    # 复用文件按「已登记路径」建索引（label 与 geometry 共用同一套归属逻辑，v0.9.19）
+    reuse_by_path: Dict[str, Tuple[Dict[str, Any], Dict[str, Any]]] = \
+        reuse_path_index(job_map) if use_manifest else {}
+    # 真子集判定（v0.9.23）：正式阈值表总携带完整批次的 protocol.seeds——那不是子集。只有当清单里
+    # 存在被 allowed 排除的计划 seed（expected ⊂ full_expected）时，核验 / 纳入 / 认领才按子集收紧；
+    # 全批次表保持既往行为（无 seed 的旧式清单行照常核验与参与）
+    subset_seeds = None
+    if use_manifest and allowed is not None:
+        for meta in job_map.values():
+            if meta["engine_key"] != engine_key or meta["protocol"] != protocol:
+                continue
+            row_seeds = {int(r["seed"]) for r in meta["rows"] if r.get("seed") is not None}
+            has_unseeded = any(not r.get("seed") for r in meta["rows"])
+            # 两种情形都在认领 / 核验层收紧：清单 seed 被 thr 排除（真子集），或清单含缺 seed 的
+            # 旧式行而 thr 按 seed 记账（seed 子集口径下无法确认旧文件归属 → 跳过并提示重新登记；
+            # thr 不带 seeds 的旧口径不受影响，legacy 清单照常核验参与）
+            if (row_seeds and row_seeds - {int(s) for s in allowed}) or has_unseeded:
+                subset_seeds = allowed
+                break
     # 历史复用结果登记过的 ipSAE 原料（PAE / 结构）：核验内容与解析一致性，防止 PASS ↔ DROP 被静默操纵
     asset_map = reused_assets(requests, engine_key=engine_key, protocol=protocol,
-                              seeds=allowed) if use_manifest else {}
-    # 复用文件按「已登记路径」建索引（v0.9.18 P1-b）：同名同 seed 的复用作业可能有多批复跑登记，
-    # 也可能同作业名出现在其他协议的清单里——协议无关的作业名匹配会把别批 / 别协议的文件错认领给本行
-    # 复用文件按「已登记路径」建索引（label 与 geometry 共用同一套归属逻辑，v0.9.19）
-    reuse_by_path: Dict[str, Dict[str, Any]] = reuse_path_index(job_map) if use_manifest else {}
+                              seeds=subset_seeds) if use_manifest else {}
 
     # key = (candidate, engine_key, protocol, assembly, base_fingerprint) → {seed: [readings]}
     groups: Dict[Tuple[str, str, str, str, Optional[str]], Dict[int, List[float]]] = {}
@@ -453,6 +490,8 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
     misplaced: Dict[Tuple[str, str, str, str, Optional[str]], int] = {}
     unregistered: Dict[Tuple[str, str, str, str, Optional[str]], int] = {}
     expected: Dict[Tuple[str, str, str, str, Optional[str]], Set[int]] = {}
+    # 完整批次的 seed 全集（v0.9.23 P2）：清单里全部计划 seed；子集运行时 expected ⊆ full_expected
+    full_expected: Dict[Tuple[str, str, str, str, Optional[str]], Set[int]] = {}
     scanned: Dict[Tuple[str, str, str, str, Optional[str]], Set[int]] = {}
     # ipSAE 轴：同 seed 多次读数先取中位再对 seed 取中位（与 ipTM 共用聚合口径）；bad 记每个 seed 的缺读数原因
     ipsae_groups: Dict[Tuple[str, str, str, str, Optional[str]], Dict[int, List[float]]] = {}
@@ -462,9 +501,12 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
     # 只记下每 seed 跳过了几份，行构建时再分流（有读数 → 注明；没读数 → 按缺原料处理）
     ipsae_skip_notes: Dict[Tuple[str, str, str, str, Optional[str]], Dict[int, int]] = {}
     n_foreign = 0
+    n_unseeded = 0
     roles: Dict[str, Tuple[str, str]] = {}
     if use_manifest:
-        # 清单即预期结果集合：先把本引擎/协议的全部 (作业, seed) 登记为空组，没结果也要出行
+        # 清单即预期结果集合：先把本引擎/协议的全部 (作业, seed) 登记为空组，没结果也要出行。
+        # v0.9.23 P2：**完整批次**（full_expected）与**本轮所选子集**（expected）分开记账——
+        # seed 子集运行时，未选择的 seed 是「未选择」而非「已排期未返回」，不得判 PENDING
         for (ekey_m, proto_m, job, seed), meta in sorted(job_map.items(), key=lambda kv: tuple(str(x) for x in kv[0])):
             if meta["engine_key"] != engine_key or meta["protocol"] != protocol:
                 continue
@@ -473,11 +515,13 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
             groups.setdefault(key, {})
             jobs_of.setdefault(key, set()).add(job)
             if seed is not None:
-                expected.setdefault(key, set()).add(int(seed))
+                full_expected.setdefault(key, set()).add(int(seed))
+                if allowed is None or int(seed) in allowed:
+                    expected.setdefault(key, set()).add(int(seed))
     seen_paths: Set[str] = set()
     # 历史复用结果（评估清单带 result_path）直接并入读取：不在本轮 --results 范围内也不漏算
     inputs: List[str] = list(results_globs) + reused_result_inputs(requests, engine_key=engine_key,
-                                                                   protocol=protocol, seeds=allowed)
+                                                                   protocol=protocol, seeds=subset_seeds)
     for pat in inputs:
         for rec in R.scan_records(pat, engine, allowed_seeds=allowed, sample=0):
             # 重叠的 --results glob：同一结果文件（规范化路径）只计一次；不同文件的同 seed 读数是独立重复测量，保留
@@ -486,17 +530,24 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
                 continue
             seen_paths.add(sp)
             job = rec["job"]
-            # 归属判定（label 与 geometry 共用 claim_scan_record）：
+            # 归属判定（label 与 geometry 共用 claim_scan_record；seed 子集过滤在认领时按登记行判断）：
             skip_ipsae_file = False
             if use_manifest:
-                meta, claimed_via_path, foreign = claim_scan_record(
+                meta, claimed_via_path, skip = claim_scan_record(
                     sp, job=job, seed=int(rec["seed"]), job_map=job_map, reuse_by_path=reuse_by_path,
-                    engine_key=engine_key, protocol=protocol)
-                if foreign:
+                    engine_key=engine_key, protocol=protocol, seeds=subset_seeds)
+                if skip == "foreign":
                     # 路径已登记在**其他引擎 / 协议**名下：按其登记行归属，本次评估跳过——
                     # 不顶替本轮尚未返回的新作业，也不稀释本轮读数
                     n_foreign += 1
                     continue
+                if skip == "unseeded":
+                    # 登记行缺 seed 字段（旧式清单）：子集模式下无法确认文件属于所选 seed——
+                    # 未经核验的内容不得认领；提示重新 cache 登记生成带 seed 的评估清单
+                    n_unseeded += 1
+                    continue
+                if skip == "unselected":
+                    continue  # 登记行 seed 不在本轮子集内：未选择、非缺失，不参与读数
                 if meta is None:
                     misplaced_groups = [k for k in groups
                                         if k[1] == engine_key and k[2] == protocol
@@ -563,7 +614,17 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
                 (f"；{n_unregistered} 份同名同 seed 但未登记的结果文件被忽略（历史复用只认清单登记过的文件）"
                  if n_unregistered else "") + \
                 (f"；{n_foreign} 份其他引擎 / 协议的已登记结果被跳过（按其登记行归属，不参与本次评估）"
-                 if n_foreign else "")
+                 if n_foreign else "") + \
+                (f"；{n_unseeded} 份旧式登记（清单行缺 seed 字段）的结果无法确认 seed 归属，seed 子集模式下"
+                 f"已跳过——请重新 cache 登记生成带 seed 的评估清单后再做子集评估"
+                 if n_unseeded else "")
+        # seed 子集（v0.9.23 P2）：区分「本轮未选择」与「已选择但未返回」；完整批次仍要求齐 seed
+        full_exp = full_expected.get(key, set())
+        subset_active = allowed is not None and bool(full_exp) and expected_seeds != full_exp
+        if subset_active:
+            unselected = sorted(full_exp - expected_seeds)
+            notes += (f"；本轮仅评估 seed 子集 {sorted(expected_seeds)}（完整批次 {len(full_exp)} seed，"
+                      f"其余 {len(unselected)} 个未选择、非缺失）")
         ip_readings = ipsae_groups.get(key, {})
         ip_bad = ipsae_bad.get(key, {})
         var_col = {"max": "ipsae_max", "asym": "ipsae_asym", "min": "ipsae_min"}[ipsae_variant]
@@ -611,6 +672,10 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
                      "s1_axis2_highconf": (med >= axis2) if axis2 is not None else None}
             # PENDING / INCOMPLETE 不给 S1 晋级信号：下游若只筛 s1_* 两列，不能提前推进未完成/无法判定的候选
             no_gates = {"s1_in_pool": None, "s1_axis2_highconf": None}
+            if subset_active:
+                # seed 子集（v0.9.23 P2）：完整批次的晋级判定须覆盖全部计划 seed——子集评估保留
+                # s05 标签（便于小规模分诊），但 S1 晋级列留空，不会凭 2/5 的子集把候选推进 S1
+                gates = dict(no_gates)
             if incomplete_seeds and len(expected_seeds) > 1:
                 if missing_files:
                     # 排了多个 seed 只回来一部分：补跑未齐，不下结论（首轮单 seed 分诊不走此分支）

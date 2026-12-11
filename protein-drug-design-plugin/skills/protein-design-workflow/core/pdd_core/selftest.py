@@ -32,7 +32,9 @@
      合并多协议时 geometry 缺失 seed 按「引擎×协议×作业×seed」四元组记（s1 缺 seed 不被 s05 盖掉 → PENDING）；
      其他协议的 summary/PAE 损坏不中断本次协议的评估（哈希核验限定选中的引擎与协议）；
      CLI 端到端（subprocess 驱动 label/geometry）：跨协议清单的复用统计只计本协议、退出码与输出文件正确；
-     seed 子集运行：核验 / 纳入 / 统计限定所选 seed（子集外文件损坏不中断子集评估，统计只计实际纳入）
+     seed 子集运行：核验 / 纳入 / 统计限定所选 seed（子集外文件损坏不中断子集评估，统计只计实际纳入）；
+     缺 seed 字段的旧式清单在 seed 子集口径下跳过并提示重新登记（未经核验的 summary 不被认领）；
+     子集评估 2/2 不再误报 2/5 PENDING（区分「未选择」与「未返回」），S1 晋级信号保留完整批次要求
 """
 from __future__ import annotations
 
@@ -2223,8 +2225,9 @@ def _test_ipsae() -> None:
             if os.path.isfile(fd_t):
                 _write_full_data(fd_t, chains, 0.3, 4.0)
 
-        # u) seed 子集（v0.9.22）：thr 表只给 2 个 seed → 核验 / 纳入 / 读数都限定子集；
-        #    子集外的文件（同协议）被篡改不核验、不中断（修复前：统计报 5 份、子集外的损坏让子集评估退出）
+        # u) seed 子集（v0.9.22；v0.9.23 P2 区分未选择/缺失）：thr 表只给 2 个 seed → 核验 / 纳入 /
+        #    读数都限定子集；子集外的文件（同协议）被篡改不核验、不中断；**2/2 不再报 2/5 PENDING**——
+        #    expected 按子集记账，标签 PASS 但 S1 晋级列留空（完整批次的晋级要求保留）
         by_seed_u = {r["seed"]: r for r in rows_a}
         victim_u = by_seed_u[1003]["result_path"]
         keep_u = open(victim_u, encoding="utf-8").read()
@@ -2237,6 +2240,10 @@ def _test_ipsae() -> None:
         r_u = labeling.label(scn_p2, thr_u, glob_o[:1], requests=[ev_s05, ev_s1], protocol="s05")
         u_row = next(r for r in r_u if r["protocol"] == "s05")
         assert u_row["n_readings"] == 2 and u_row["n_ipsae_seeds"] == 2, u_row   # 读数只来自子集
+        assert u_row["n_expected_seeds"] == 2 and u_row["n_seeds"] == 2, u_row   # 不再 2/5
+        assert u_row["s05"] == "PASS" and u_row["s1_in_pool"] is None \
+            and u_row["s1_axis2_highconf"] is None, u_row           # 子集不给 S1 晋级信号
+        assert "仅评估 seed 子集" in u_row["reason"] and "未选择、非缺失" in u_row["reason"], u_row["reason"]
         # 子集评估不被子集外的损坏打断（此行在修复前会抛「内容已改变」）
         recs_u = geometry.collect_records(scn_p2, os.path.join(tmp, "rerun_a"), engine_key="primary",
                                           requests=[ev_s05, ev_s1], allowed_seeds=[1000, 1001],
@@ -2244,6 +2251,36 @@ def _test_ipsae() -> None:
         assert len(recs_u) == 2 and {r["seed"] for r in recs_u} == {1000, 1001}, recs_u
         with open(victim_u, "w", encoding="utf-8") as fh:
             fh.write(keep_u)  # 还原
+
+        # v) 缺 seed 字段的旧式清单（v0.9.23 P1）：子集模式下无法确认 seed 归属 → 文件跳过 + 提示
+        #    重新登记（修复前：路径索引仍认领，未经核验的 summary 参与 DROP→PASS）；完整评估（无子集）
+        #    照常核验，被篡改的旧记录仍被拒绝
+        ev_legacy = os.path.join(tmp, "ev_v_legacy.jsonl")
+        fp_legacy = rows_a[0]["fingerprint"]  # 旧式清单：同名行共享计划级指纹（缺 seed 字段）
+        with open(ev_legacy, "w", encoding="utf-8") as fh:
+            for r in rows_a:  # 不写 seed 字段（其余字段与标准清单一致，含 result_sha256）
+                fh.write(json.dumps({"job_name": r["job_name"], "id": "rk2", "protocol": "s05",
+                                     "engine_key": "primary", "assembly": "binary",
+                                     "fingerprint": fp_legacy, "base_fingerprint": r["base_fingerprint"],
+                                     "reused": True, "result_path": r["result_path"],
+                                     "result_sha256": r["result_sha256"]},
+                                    ensure_ascii=False, sort_keys=True) + "\n")
+        by_seed_v = {r["seed"]: r for r in rows_a}
+        victim_v = by_seed_v[1002]["result_path"]
+        keep_v = open(victim_v, encoding="utf-8").read()
+        json.dump({"iptm": 0.99}, open(victim_v, "w"))
+        thr_sub2 = dict(thr, scenario="ipsae-mixed",
+                        protocol={"name": "s05", "seeds": [1000, 1001]})
+        r_v = labeling.label(scn_p2, thr_sub2, glob_o[:1], requests=[ev_legacy], protocol="s05")
+        v_row = next(r for r in r_v if r["protocol"] == "s05")
+        assert v_row["n_readings"] == 0 and v_row["s05"] == "INCOMPLETE", v_row   # 未经核验不认领
+        assert "旧式登记" in v_row["reason"] and "重新" in v_row["reason"], v_row["reason"]
+        # 无子集口径（thr 不带 seeds，历史行为）下 legacy 清单照常核验：篡改仍被拒绝
+        thr_legacy = dict(thr, scenario="ipsae-mixed", protocol={"name": "s05"})
+        _expect_error(labeling.label, scn_p2, thr_legacy, glob_o[:1], requests=[ev_legacy], protocol="s05",
+                      needle="内容已改变", what="无 seed 子集口径时旧清单篡改仍拒绝")
+        with open(victim_v, "w", encoding="utf-8") as fh:
+            fh.write(keep_v)  # 还原
 
         # r) 旧缓存（只登记 summary）全部复用 → schedule 0 提交但明确提示哪些 seed 需补跑 / 重新登记（v0.9.18 P2）
         cand_r = os.path.join(tmp, "cand_r.csv")
@@ -2372,6 +2409,11 @@ def _test_cli_cross_protocol() -> None:
                      "--requests", ev, "--protocol", "s05", "--engine", "primary", "--csv", csv_sub)
         assert r3.returncode == 0 and "已自动纳入 2 份" in r3.stdout, \
             (r3.returncode, r3.stdout[-400:], r3.stderr[-400:])
+        with open(csv_sub, encoding="utf-8") as fh:
+            sub_rows = list(csv.DictReader(fh))
+        assert sub_rows and sub_rows[0]["n_expected_seeds"] == "2" and sub_rows[0]["n_seeds"] == "2" \
+            and sub_rows[0]["s05"] == "PASS" and sub_rows[0]["s1_in_pool"] == "", \
+            sub_rows  # 2/2 不再报 2/5 PENDING；子集不给 S1 晋级信号
         r4 = run_cli("geometry", "--root", os.path.join(tmp, "cli_s05"), "--requests", ev,
                      "--protocol", "s05", "--engine", "primary", "--seeds", "1000,1001",
                      "--out", os.path.join(tmp, "geo_sub"))

@@ -472,10 +472,18 @@ def collect_records(scn: Scenario, root: str, *, engine_key: str = "primary",
                                reused_assets, check_reused_assets,
                                reuse_path_index, claim_scan_record)
         job_map = load_request_map(requests)
+        # 真子集判定（与 labeling.label 同口径）：按协议 seeds 收窄不是子集——只有当 allowed_seeds
+        # 排除了清单里的某些计划 seed 时，核验 / 纳入 / 认领才按子集收紧
+        subset_seeds = None
+        if allowed_seeds is not None:
+            all_seeds = {int(s) for (e, p, _j, s) in job_map
+                         if e == engine_key and (protocol is None or p == protocol) and s is not None}
+            if all_seeds and {int(s) for s in allowed_seeds} != all_seeds:
+                subset_seeds = allowed_seeds
         extra_inputs = reused_result_inputs(requests, engine_key=engine_key, protocol=protocol,
-                                            seeds=allowed_seeds)
+                                            seeds=subset_seeds)
         asset_map = reused_assets(requests, engine_key=engine_key, protocol=protocol,
-                                  seeds=allowed_seeds)
+                                  seeds=subset_seeds)
         # 复用文件按「已登记路径」建索引；认领走 claim_scan_record（与 label 共用同一套归属逻辑，v0.9.19）
         reuse_by_path: dict = reuse_path_index(job_map)
     else:
@@ -493,11 +501,14 @@ def collect_records(scn: Scenario, root: str, *, engine_key: str = "primary",
                 continue
             seen_paths.add(sp)
             if use_manifest:
-                meta, claimed_via_path, foreign = claim_scan_record(
+                meta, claimed_via_path, skip = claim_scan_record(
                     sp, job=rec["job"], seed=int(rec["seed"]), job_map=job_map,
-                    reuse_by_path=reuse_by_path, engine_key=engine_key, protocol=protocol)
-                if foreign or meta is None:
-                    continue  # 外来登记（其他引擎 / 协议的已登记结果）或不在清单内 → 不认领、不顶替
+                    reuse_by_path=reuse_by_path, engine_key=engine_key, protocol=protocol,
+                    seeds=subset_seeds)
+                if skip is not None or meta is None:
+                    # 外来登记（其他引擎 / 协议）、seed 不在所选子集、或旧式缺 seed 行在子集模式下
+                    # 无法确认归属 → 不认领、不顶替；不在清单内的按缺结果合成记录
+                    continue
                 if meta["reused"]:
                     if not claimed_via_path:
                         # 经作业名 / seed 回退命中：核对本行的登记路径——命中别的批次时文件不认领、
