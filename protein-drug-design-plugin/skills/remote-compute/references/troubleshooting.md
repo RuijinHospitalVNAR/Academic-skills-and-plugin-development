@@ -10,6 +10,8 @@ TNFR1 = `handoff-TNFR1-SDAbs-design.md` · RFD4 = `handoff-RFD4-Proteina.md` · 
 HER3 = `handoff-her3-vhh.md` · ignar = `handoff-ignar.md` · collagen = `handoff-collagen.md` · MD = `handoff-sh3-hcg-md.md` ·
 ZNF740 = `handoff-ZNF740_Zn.md` · VLPIM = `handoff-VLPIM.md` · vsig4 = `AF3_prediction/vsig4_T_B_260706/handoff-vsig4.md` ·
 hy3 = `handoff-hy3-cd3e.md` · pdd = `handoff-pdd-plugin-dev.md`
+> 「v0.9.26 复核」= 2026-12-12 对本技能示例的复测：用户独立复测 + 本地复现（合成引擎输出，脚本见 `scripts/`）；
+> 证据类型标在各行的出处列。
 
 ## 0. 复现次数排行（铁律为什么是铁律）
 
@@ -26,6 +28,17 @@ hy3 = `handoff-hy3-cd3e.md` · pdd = `handoff-pdd-plugin-dev.md`
 | `tar --exclude` 通配符跨 `/` 误杀 seed 级 summary | 2 次 | TNFR1:58,173；hy3:66-67 |
 | MSA 路径在远端 / 容器内不存在 → 卡死在线检索 | 2 次 | GLP1R:518,701；TNFR1:421；RFD4:603 |
 | 改算法 / 续跑后缓存未失效 | 2 次 | MD:80-86,164-171 |
+
+### 0b. v0.9.26 复核新增（2026-12-12）
+
+| 发现 | 证据 | 落点 |
+|---|---|---|
+| 默认回传只收 cif + summary，缺 ipSAE 所需的 full_data PAE | 用户 5 seed 复测：`cache --requests` 拒登 5/5，补回 full_data 后 5/5 登记成功；本地 e2e 同样复现 | SKILL.md §2.2 必需产物清单、§2.6 `ipsae` 档 |
+| `tar \| zstd` 管道吞掉 `tar` 的报错，`zstd -t` 仍为 0 | 用户复测 + 本地复现（清单含缺失文件：`pipe_rc=0`，包内成员比清单少）；绝对路径清单会把宿主机目录层级带进归档 | `scripts/pack_results.sh`、`scripts/recv_check.sh` |
+| cif 与 summary 数量相等仍配错 seed | 用户验证：一个作业两个预期 seed，两类各 2 份，只有 1 对匹配；本地合成复现 | `scripts/accept_check.py` 逐项匹配 |
+| 按容器名前缀 `docker kill` 范围过宽，且默认 SIGKILL | 用户审阅 + Docker 官方文档语义 | SKILL.md §2.7 |
+| 30 s 上 GPU 与 3–4 min 冷启动矛盾；`systemd-run --user` 跨登出依赖 linger | 用户审阅；RFD4:604；systemd 语义（本机 `Linger=yes`，未做关闭实验 ⚠️） | SKILL.md §2.3 |
+| 附带实测：`docker stop` 的 SIGTERM 只送到容器 PID 1 | 本机 Docker 29.1.3 七种入口写法对照 | SKILL.md §2.3、§2.7 |
 
 ## A. 连接与环境
 
@@ -49,8 +62,11 @@ hy3 = `handoff-hy3-cd3e.md` · pdd = `handoff-pdd-plugin-dev.md`
 |---|---|---|---|---|
 | 压缩包只到一部分（26.4 MB → 9.8 MB）；2 MB 包连断 3 次 | 链路差、无校验 | 压缩 + md5 + `split -b 256k` 逐块 put + 远端 `cat` + 整体 md5 | RFD4:1027,1082-1083 | 多次 |
 | 二进制文件传到远端是 0 字节（连续两次） | rssh / paramiko 通道损坏二进制 | `gzip \| base64` 文本通道，>3 MB 用 head/tail 分块 | ignar:461 | |
-| 回传包巨大 | 带了全 PAE / full_data | 只收 cif + summary，`zstd -3 -T0`（3.48×；28 GB → 3.9 GB） | gpcr:708；vnar-feature:1699-1703 | 成功经验 |
-| 少拉了 76 / 2400 个 summary | `tar --exclude` 通配符跨 `/` 误杀 seed 级文件 | `find` 精确清单 + `tar -T filelist`，再补拉 | TNFR1:58,173；hy3:66-67 | 2 次 |
+| 回传包巨大 | 带了全 PAE / full_data | 按**必需产物清单**收：只做 ipTM 汇总用 `summary` 档；做 ipSAE 必须带 full_data（`ipsae` 档）；`zstd -3 -T0`（3.48×；28 GB → 3.9 GB） | gpcr:708；vnar-feature:1699-1703 | 成功经验 |
+| `zstd -t` 通过、字节数正常，解包后却缺文件 | 清单含缺失文件时 `tar` 报错，但 `tar \| zstd` 管道退出码取的是 `zstd` 的 0 | 远端 `set -o pipefail`；清单内文件先过 `sha256sum`，本地 `recv_check.sh` 逐项 `sha256sum -c` | v0.9.26 复核（用户复测 + 本地复现） | 2 次复现 |
+| 解包后多出宿主机的目录层级 | 清单用绝对路径生成 | 在输出根内 `cd` 后生成相对清单（`pack_results.sh`） | v0.9.26 复核（本地复现） | |
+| `cache --requests` 拒登全部 5 份结果 | 回传只收 cif + summary，没带 full_data PAE（PAE 政策 / ipSAE 原料） | 派单前定必需产物清单；远端有 full_data 就用 `ipsae` 档重传；没有只能带 `pae_run_flag` 重跑——已有结果无法事后补算 | v0.9.26 复核（用户 5/5；本地 e2e 复现） | |
+| 少拉了 76 / 2400 个 summary | `tar --exclude` 通配符跨 `/` 误杀 seed 级文件 | `find` 精确清单 + `tar -T filelist`（清单在输出根内用相对路径生成），再补拉 | TNFR1:58,173；hy3:66-67；v0.9.26 复核 | 2 次 |
 | 回传反复打转（141 MB → 58 MB）；57.6 MB 半截残留被当已拉回 | 中转打转且无断点续传 | 内网推中转 + 手动拉；收包 `stat` 字节数 + `gzip -t` | TNFR1:415,463 | |
 | 首次回传方向反了 | tar 流式方向 | 远端打包 → 本地解压；清单先 scp 上去再 `ssh tar -T` | gpcr:1453 | |
 | 250 个结构断链 | 软链指向远端 | tar 流式拉回实体，交付前 `ls -L` | gpcr:1450-1455 | 成功经验 |
@@ -73,10 +89,12 @@ hy3 = `handoff-hy3-cd3e.md` · pdd = `handoff-pdd-plugin-dev.md`
 | 输出混杂 | 多项目共用输出目录 / 容器名 | 独占目录 + 容器名前缀 + 文件名避开他人前缀 + watchdog 只杀自家 | TNFR1:419,431；Mol-1:305 | |
 | 跨机 `ln` 静默失败 | 跨机不能 ln | rsync 分发，每卡单进程 round-robin | Mol-1:300；GLP1R:622 | |
 | 满载无空卡；写死 GPU 编号撞车 | 派单前没 survey | survey 空闲卡（<100 MiB）+ 自适应选卡 + 守候脚本 | Mol-1:284,289 | |
-| 两批任务共卡 OOM | 两次 launch 间隔太短，后一批被判"空闲卡" | 等前一批占上显存（≥3 min）或合并一次 launch | HER3:44 | |
+| 两批任务共卡 OOM | 两次 launch 间隔太短，后一批被判"空闲卡"；两批同时 survey 会看到同一张卡 | 等前一批占上显存（≥3 min）或合并一次 launch；裸机派单前把本批锁定的 GPU UUID 写进 dispatch.log；有调度器时由调度器按 GRES 分配 ⚠️（未实证） | HER3:44；gpcr:5；v0.9.26 复核 | |
 | 三台机器卡在在线检索 PENDING | 输入里的 MSA 路径在容器 / 远端不存在 | `/msa/` 改写或同路径挂载 + 空 MSA 链给 query-only a3m | GLP1R:518,701；TNFR1:421；RFD4:603 | 2 次 |
 | 478 × 4 min ≈ 32 h 无效开销 | 每次启动 3–4 min 固定加载 | 给目录一次加载循环处理 | RFD4:604,623；Mol-1:455 | 成功经验 |
-| torch 静默回退 CPU（进程 3700% CPU、GPU 0%） | 沙箱后台丢 GPU；容器没注入 GPU | 前台快返回拉起 + 30 s `nvidia-smi` 验证；容器 `--gpus device=<UUID>` | gpcr:701；TNFR1:580；vnar-feature:1001 | |
+| torch 静默回退 CPU（进程 3700% CPU、GPU 0%） | 沙箱后台丢 GPU；容器没注入 GPU | 前台快返回拉起 + 按 SKILL.md §2.3 巡检（30 s 首查，超冒烟冷启动窗口仍无 PID 才算没启动）；容器 `--gpus device=<UUID>` | gpcr:701；TNFR1:580；vnar-feature:1001 | |
+| 启动 30 s 后 `nvidia-smi` 查不到进程，被当成启动失败 | 冷启动固定加载 3–4 min，30 s 时还没进 GPU 阶段 | 30 s 只是首次巡检；按冒烟记录的冷启动窗口判异常 | RFD4:604；v0.9.26 复核 | |
+| `systemd-run --user` 的任务随登出消失 ⚠️ | 未开 linger 时用户管理器随最后一次登出停止 | 先 `loginctl show-user <USER> -p Linger` 确认为 yes；不满足改 `setsid` 或开 linger | systemd 语义；本机 `Linger=yes`，未做关闭实验 | 未实证 |
 | torch `Error 304` | 沙箱拦 CUDA init（读 /proc 被禁） | `nohup setsid bash -c` 挂后台 | vnar-feature:1083-1084 | |
 | runner 父进程被杀 | 终端上限顶掉后台命令 | 阻塞式后台运行 + 重启 + 断点续跑 | TNFR1:285,401 | |
 | 远端 nohup 挂起 `TimeoutError` | stdin 未重定向 | `< /dev/null`；以进程 + 日志判真伪 | GLP1R:600 | |
@@ -99,7 +117,9 @@ hy3 = `handoff-hy3-cd3e.md` · pdd = `handoff-pdd-plugin-dev.md`
 | 端点 STALE（20 体系）/ RMSD 方波 | 改算法 / 续模拟后缓存未失效 | 失效所有层级缓存 | MD:80-86,164-171 | 2 次 |
 | 显示"杀掉"实际还活着 | `pkill` 正则经 paramiko 转义失灵 | 启动 / 清理后 `pgrep` 精确复核 | GLP1R:703；Mol-1:523 | |
 | 输出文件在但解析失败 | 崩溃留下空壳 txt | 解析前校验内容，不靠存在性跳过重算 | GLP1R:862,948 | |
-| 解包后计数必然超阈 | 用总 cif 数而不是逐 job | 每端逐 job 完成计数 | TNFR1:415 | |
+| 解包后计数必然超阈 | 用总 cif 数而不是逐 job | 每端逐 job 完成计数 | TNFR1:415 |
+| cif 与 summary 各 2 份、总数相等，实际只有 1 对匹配 | 按两类文件总数对账，没有按（作业, seed, sample）逐项配对 | `accept_check.py` 按 `evaluation.jsonl` 逐项匹配，分别列缺失 / 额外 | v0.9.26 复核（用户验证 + 本地复现） | |
+| 按"每 job N 个 seed"对账怎么都对不上 | 自适应补种子 / 历史复用让各作业预期 seed 数不同 | 派发按 `requests.jsonl`、整体交付按 `evaluation.jsonl`，不手写 seed 数 | v0.9.26 复核 | | |
 
 ## E. 运行中异常
 
@@ -126,7 +146,9 @@ hy3 = `handoff-hy3-cd3e.md` · pdd = `handoff-pdd-plugin-dev.md`
 |---|---|---|---|---|
 | kill 之后 ssh 会话自己断了 | `pkill -f` 自匹配（方括号只保护模式串本身） | 精确 PID kill；独立调用 | ignar:781,861；GLP1R:904；TNFR1:556；RFD4:121 | 5 次以上 |
 | 误杀了外部任务（cryoSPARC 需重启） | 杀 GPU 进程前没查身份 | `ps` 查身份，区分自家 / 外部 / 僵尸泄漏 | TNFR1:401 | |
-| 误杀邻项目容器 | `docker ps -q \| xargs docker kill` | 只杀自家容器名前缀 | TNFR1:431 | |
+| 误杀邻项目容器 | `docker ps -q \| xargs docker kill` | 不按名字反查要杀谁：只按派单登记的容器 ID 逐个 `docker stop` | TNFR1:431；v0.9.26 复核 | |
+| 清理时同项目还在跑的另一批也没了 | 按名字前缀 `grep \| xargs docker kill`——同项目多批次共用前缀；`docker kill` 默认 SIGKILL，跳过收尾 | 派单记录容器 ID；清理前 `docker inspect` 核对归属；`docker stop -t` 优先，kill 仅用于挂死 | v0.9.26 复核 | |
+| `docker stop` 等满宽限期才停，收尾没执行 | SIGTERM 只送到容器 PID 1：入口隔着 shell 包装层，或 PID 1 不处理信号 | 入口 `--init` 或 `exec <engine>` | 本机 Docker 29.1.3 实测（七种入口对照） | |
 | 产物 mv 失败滞留；"全 FAIL 假象" | 容器产物是 root 属主；`2>/dev/null` 吞了权限错误 | `sudo chown` / `sudo mv` + 显式报错 | HER3:90；GLP1R:703；Mol-1:521 | 多次 |
 | 统计里混入残留 | 半截输出 / 空壳目录 | 清单化清理；重跑用 `_retry_` 目录不覆盖 | RFD4:684,1093,704 | |
 | 远端残留约 147 MB | 传输 / 部署中间产物 | 及时删并留清单 | GLP1R:565 | |

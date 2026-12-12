@@ -4,9 +4,11 @@ description: >
   远端服务器计算任务与本机后台长任务的**执行层**规范：连接档案 → 传输 → 冒烟 → 派单 → 判活 → 判完成 →
   回传验收 → 清理/让路，外加症状→根因→处置的排错索引与 Agent 行为自律。Use when 用户要在远端 GPU 服务器
   或本机后台启动、监控、回传、排查长任务（结构预测 AF3/Mol-1/OpenDDE、MD 模拟、批量推理），或任务出现
-  "启动了没结果 / 进程消失 / 疑似跑在 CPU / 退出码 0 但无产物 / 回传半截 / 会话被杀"等症状，或问"远端怎么跑、
-  怎么确认跑完了、ssh 断了怎么办、放量前要做什么"。关键词：远端、远程、服务器、主机、后台任务、长任务、
-  nohup、setsid、systemd-run、tmux、ssh、GPU、派单、放量、冒烟、判活、判完成、三验、对账、回传、收包、
+  "启动了没结果 / 进程消失 / 疑似跑在 CPU / 退出码 0 但无产物 / 回传半截 / 包里缺文件 / cache 拒登 /
+  清理误杀别的批次 / 会话被杀"等症状，或问"远端怎么跑、
+  怎么确认跑完了、ssh 断了怎么办、放量前要做什么、回传要带哪些文件"。关键词：远端、远程、服务器、主机、后台任务、
+  长任务、必需产物清单、
+  nohup、setsid、systemd-run、tmux、ssh、GPU、派单、放量、冒烟、判活、判完成、三验、对账、回传、收包、回传验收、
   watchdog、keepalive、让路、remote、background job、long-running job、GPU job、dispatch、verify completion、
   transfer。边界：引擎特定参数与科学判据走 structure-prediction-analysis / md-simulation-workflow；作业排期、
   缓存复用、打标走 protein-design-workflow；一次性环境部署见 structure-prediction-analysis §2.5（本技能只引用）。
@@ -19,6 +21,7 @@ description: >
 >
 > 素材：约 20 份项目 handoff 的实踩记录（2026-09 → 2026-12），每条标注出处「项目 handoff:行号」与复现次数；
 > 完整排错索引见 [references/troubleshooting.md](references/troubleshooting.md)。未实证项标 ⚠️。
+> v0.9.26 复核（2026-12-12，用户独立复测 + 本地复现）的结论已并入 §1–§3 与 `scripts/`。
 
 ## 0. 何时使用 / 不使用
 
@@ -40,17 +43,22 @@ S0 档案 → S1 传输 → S2 冒烟 → S3 派单 → S4 判活 → S5 判完�
 **八条铁律**（每条都反复踩过；括号内为出处与复现次数，详见排错索引）：
 
 1. **不凭发射动作宣布完成**——"已启动 / 已部署"必须三验：进程 + 产物 + 日志尾部（GLP1R:560-564 宣布未验证实为零进度）
-2. **判完成看产物实数**——退出码、文件存在性、目录计数都不作依据；以终结标记 / 逐 job 产物为准
-   （"2380 done" 实为 608，TNFR1:397；退出码 0 假成功 2 次，Mol-1:505）
-3. **禁止裸 `nohup &`，启动 30 s 后证明它在 GPU 上**——会话作用域 / 沙箱会无声收割后台进程（4 次以上，
-   TNFR1:285）；沙箱后台通道会丢 GPU、torch 静默回退 CPU（gpcr:701）。拉起用 `setsid` / `systemd-run --user`，
-   `nvidia-smi` 见到该 PID 才算启动
-4. **判活与清理不用 `pgrep -f` / `pkill -f`**——自匹配 = 守候脚本永不触发 / 会话自杀（4–5 次以上，ignar:861）；
-   按 PID 文件、`/proc/*/exe`、`nvidia-smi`
-5. **放量前 1 job 冒烟**——真实尺寸 + 先验证 `cuda.is_available()`（348 job 全灭，GLP1R:610-612）
-6. **总量验收禁令**——`find | wc -l` 出数 ≠ 在跑 ≠ 跑完：E1 矩阵对账（应跑 × 实跑）+ E2 归属核验
-   （邻项目 3,575 cif 被算进来，GLP1R:716-720；三犯）
-7. **回传收包必校验**——字节数 + 完整性测试；软链实体化后 `ls -L`（半截残留误判，TNFR1:463）
+2. **判完成看产物实数，且按派发清单逐项核对**——退出码、文件存在性、目录计数、两类文件总数相等都不作依据；
+   以终结标记 + 清单内每个（引擎 × 协议 × 作业 × seed）的必需产物为准（"2380 done" 实为 608，TNFR1:397；
+   退出码 0 假成功 2 次，Mol-1:505；计数相等只配对 1/2，v0.9.26 复核）
+3. **禁止裸 `nohup &`，启动后证明它在 GPU 上**——会话作用域 / 沙箱会无声收割后台进程（4 次以上，
+   TNFR1:285）；沙箱后台通道会丢 GPU、torch 静默回退 CPU（gpcr:701）。拉起用 `setsid` / `systemd-run --user`；
+   30 s 只是**首次巡检**时间——冷启动 3–4 min 内 `nvidia-smi` 查不到 PID 不算失败，按冒烟测得的冷启动窗口判异常
+4. **判活与清理不用 `pgrep -f` / `pkill -f`，也不按名字前缀批量杀容器**——自匹配 = 守候脚本永不触发 / 会话自杀
+   （4–5 次以上，ignar:861）；按 PID 文件、`/proc/*/exe`、`nvidia-smi`；容器只按派单时登记的 ID 逐个停
+5. **放量前 1 job 冒烟，按必需产物清单验收**——真实尺寸 + 先验证 `cuda.is_available()`（348 job 全灭，GLP1R:610-612）；
+   冒烟 job 必须产出本批**全部必需产物**（做 ipSAE 就必须带出配对的 full_data PAE），差一样不放量——
+   运行端没带 PAE 开关时事后无法补算，只能整批重跑
+6. **总量验收禁令**——`find | wc -l` 出数 ≠ 在跑 ≠ 跑完，两类文件计数相等 ≠ 配对正确：E1 矩阵对账（应跑 × 实跑）+
+   E2 归属核验（邻项目 3,575 cif 被算进来，GLP1R:716-720；三犯）；最终以 `requests.jsonl` / `evaluation.jsonl`
+   逐项匹配（§2.4、§2.6）
+7. **回传收包必校验**——归档完整性测试 + **逐项 SHA-256 清单**都通过才确认回传；`tar | zstd` 管道退出码为 0、
+   `zstd -t` 通过都不代表包里文件齐（v0.9.26 复核）；软链实体化后 `ls -L`（半截残留误判，TNFR1:463）
 8. **跨会话以远端实测为准，让路必须有回执**——不信本地记忆（另一会话已装好、本会话重传 2.39 GB，
    GLP1R:593）；无回执 = 未移交（348 job 滞留两天，GLP1R:614-616）；状态快照保鲜期 ≤ 1 巡检周期
 
@@ -59,17 +67,19 @@ S0 档案 → S1 传输 → S2 冒烟 → S3 派单 → S4 判活 → S5 判完�
 | 项 | 默认值 / 口径 | 出处 |
 |---|---|---|
 | 连接 | 专用部署密钥 + 非标准端口 + `IdentitiesOnly=yes`；连接失败 ≠ 主机重置 | GLP1R:544-547 |
-| 启动后验证上 GPU | 30 s 后 `nvidia-smi --query-compute-apps=pid,used_memory` | Mol-1 / gpcr / TNFR1（2026-09-17） |
-| 进程拉起 | `setsid` 独立语句 或 `systemd-run --user --collect`；禁裸 `nohup &` | TNFR1:285（第四次）；RFD4:1379 |
+| 上 GPU 首次巡检 | 启动后 30 s 查 `nvidia-smi --query-compute-apps=pid,used_memory`；没见到按冒烟冷启动窗口（3–4 min）判异常 | Mol-1 / gpcr / TNFR1（2026-09-17）；RFD4:604 |
+| 进程拉起 | `setsid` 独立语句 或 `systemd-run --user --collect`；禁裸 `nohup &`；跨最后一次登出需 `Linger=yes` | TNFR1:285（第四次）；RFD4:1379 |
+| GPU 归属 | 调度器 ⚠️ 由调度器分配；裸机派单前锁本批 GPU UUID；容器按 UUID 注入 | HER3:44；gpcr:5；v0.9.26 复核 |
 | 启动前三步核对 | handoff 尾部 + 全机 `nvidia-smi` + `systemctl --user list-units` | RFD4:1464 |
-| 放量前冒烟 | 1 job，真实尺寸，cif + summary 双件后才推全量 | GLP1R:662 |
+| 放量前冒烟 | 1 job，真实尺寸，**必需产物清单**齐（§2.2）后才推全量 | GLP1R:662；v0.9.26 复核 |
 | 两次 launch 间隔 | 等前一批占上显存（≥3 min）或合并为一次 | HER3:44 |
-| 判完成 | 逐 job 两件套 `find` 计数 + 终结标记（`.out` STOP/Final、ALL_DONE） | TNFR1:397；MD:396-409 |
+| 判完成 | 逐作业产物实数 + 配对齐全 + 终结标记（`.out` STOP/Final、ALL_DONE）+ 按 `requests.jsonl` 逐项核对 | TNFR1:397；MD:396-409；v0.9.26 复核 |
 | 对账工具 | 一律 `find`（glob 层级笔误三犯） | GLP1R:745 |
-| 总量验收 | E1 矩阵对账 + E2 归属核验 | GLP1R:716-720 |
-| keepalive / watchdog | crontab `*/5` + `@reboot`；停滞阈值按冷启动校准；只杀自家容器名 | TNFR1:403-405,419 |
+| 总量验收 | E1 矩阵对账 + E2 归属核验 + `accept_check.py` 按 `evaluation.jsonl` 逐项匹配 | GLP1R:716-720；v0.9.26 复核 |
+| keepalive / watchdog | crontab `*/5` + `@reboot`；停滞阈值按冷启动校准；只处理本批登记的容器 ID，停止走 `docker stop` | TNFR1:403-405,419 |
 | 通道重试 | 失败风暴后静置 ≥60 s 再单发 | ignar:760 |
-| 回传压缩 / 校验 | 只收 cif + summary，`zstd -3 -T0`（3.48×）；`stat` 字节数 + 完整性测试 | vnar-feature:1699；TNFR1:415 |
+| 回传打包 / 校验 | `pack_results.sh <need>`（summary / struct / ipsae 三档）+ `zstd -3 -T0`（3.48×）；`recv_check.sh`：`.part` → `zstd -t` → 逐项 SHA-256 | vnar-feature:1699；TNFR1:415；v0.9.26 复核 |
+| 清理 | 只按派单登记的容器 ID / unit / PID，先核对归属；`docker stop -t` 优先，kill 仅用于挂死 | TNFR1:401,431；v0.9.26 复核 |
 
 ## 2. 详细操作
 
@@ -115,20 +125,38 @@ ssh -i <DEPLOY_KEY_PATH> -p <REMOTE_PORT> <USER>@<REMOTE_HOST> 'cd <remote_dir> 
 
 ### 2.2 冒烟与放量
 
-1. **1 job 冒烟**：先跑一个真实作业，等它产出 cif + summary 双件
+0. **派单前先定「必需产物清单」**——按引擎、协议和下游用途决定每份 summary 必须配齐什么，冒烟与回传按同一份清单核对：
+
+   | 清单 | 每份 summary 必须配齐 | 适用 | `pack_results.sh <need>` |
+   |---|---|---|---|
+   | 精简 | 只收 summary | 只做 ipTM 汇总 | `summary` |
+   | 结构 | + 同样本编号的 cif | 几何门（接触 / 埋藏面积）、MD、对接等结构下游 | `struct` |
+   | ipSAE | + cif + 同样本编号的 full_data PAE | `requests.jsonl` 行标了 `pae_required`、场景 `gates.s05.ipsae` 对该引擎 × 体系设了线，或下游任何要 PAE 的分析 | `ipsae` |
+
+   - `pae_required` 由 `schedule` 按引擎 `pae_required_min_seeds` 逐行标注（协议 seed 数达到阈值），运行命令**必须带**
+     `pae_run_flag`（如 `--need_atom_confidence true`）——没带开关时产物里根本没有 full_data，**已有结果无法事后补算，
+     只能整批重跑**（5 个 seed 只收 cif + summary，`cache --requests` 拒登全部 5 份；补回 full_data 后 5 份均登记成功）
+   - 不确定下游用不用 PAE 时按 `ipsae` 档：多回传的只是体积，缺了是整批重跑
+
+1. **1 job 冒烟**：先跑一个真实作业，等它产出必需产物清单里的**全部**文件——`pack_results.sh … --check` 返回 0
 2. 冒烟样本必须是**真实尺寸复合体**，且先验证 `torch.cuda.is_available()=True`——太小的样本跑在 CPU 上
    也不报错（小样本冒烟事后复盘可能根本没上 GPU）
-3. 记录**冒烟基准**（速率 / 每 seed 耗时 / 显存 / 冷启动首产物时间），作为后续判异常与校准 watchdog 阈值的参照；
-   "Seed N completed in 2.1s" 这类秒完成是**失败假象**，先看 `ERR/`
-4. 三验通过 → 再推全量；全量启动后同样执行 §2.3 的 30 s 上 GPU 验证
-5. **每次启动有 3–4 min 固定加载开销**：成批任务一次加载循环处理（给目录），不要一 job 一启动（478 × 4 min ≈ 32 h 无效开销）
+3. 记录**冒烟基准**（速率 / 每 seed 耗时 / 显存 / **冷启动到首个 GPU 进程、首个产物的时间**），作为后续判异常与校准
+   watchdog 阈值的参照；"Seed N completed in 2.1s" 这类秒完成是**失败假象**，先看 `ERR/`
+4. **端到端首跑**（新主机 / 新场景 / 新引擎的第一次）：让冒烟 job 走完整条链「提交 → `--check` → 回传 →
+   `recv_check.sh` → `accept_check.py` → `cache --requests` → `label`」，登记与打标都通过再放量——
+   只验启动不验回传，问题会留到全量跑完才发现
+5. 三验通过 → 再推全量；全量启动后同样执行 §2.3 的上 GPU 巡检
+6. **每次启动有 3–4 min 固定加载开销**：成批任务一次加载循环处理（给目录），不要一 job 一启动（478 × 4 min ≈ 32 h 无效开销）
 
 ### 2.3 派单与进程存活
 
 三种拉起方式，按环境选一种（共同点：进程**不能挂在会被回收的会话作用域上**）：
 
 ```bash
-# A. systemd-run —— 经 ssh 会话派生的长任务首选：会话重建 / 命令退出杀进程组都不影响
+# A. systemd-run —— 经 ssh 会话派生的长任务首选：会话重建 / 命令退出杀进程组都不影响。
+#    要跨「最后一次登出」存活，须先确认 Linger=yes（默认 no 时用户管理器随登出停止）
+loginctl show-user <USER> -p Linger
 systemd-run --user --unit <UNIT_NAME> --collect --working-directory=<dir> \
   bash -c '<cmd> > <log> 2>&1 < /dev/null'
 
@@ -138,8 +166,16 @@ echo $! > <pidfile>
 
 # C. 前台快返回 —— 本机 agent 沙箱：后台执行通道会丢 GPU，子进程继承前台环境才有 GPU
 nohup <cmd> > <log> 2>&1 < /dev/null & echo $!
-sleep 30 && nvidia-smi --query-compute-apps=pid,used_memory --format=csv    # 必须看到该 PID
 ```
+
+**上 GPU 巡检**：启动后 30 s 做**第一次**查——
+
+```bash
+nvidia-smi --query-compute-apps=pid,used_memory --format=csv
+```
+
+见到本批 PID 即启动确认。没见到**不是失败**：每次启动有 3–4 min 冷启动加载（RFD4:604），以冒烟记录的冷启动窗口为准，
+到窗口上界仍无本批 PID / 显存占用才算没启动（进程 CPU 极高 + GPU 查不到 = 回退 CPU，见下）。
 
 | 现象 | 根因 | 对策 |
 |---|---|---|
@@ -153,10 +189,20 @@ sleep 30 && nvidia-smi --query-compute-apps=pid,used_memory --format=csv    # �
 
 - **沙箱丢 GPU 的症状**：进程 CPU 占用极高（实测 3700%）、`nvidia-smi` 查不到该进程、输出目录只有空 `ERR/`、
   跑数小时不出结果——torch 静默回退 CPU，不报错
-- **绑卡**：派单前 survey 空闲卡（显存占用 <100 MiB），按 UUID 绑定；不要写死 GPU 编号（枚举波动、撞车）；
-  每卡单进程 round-robin；两次 launch 之间等前一批占上显存（≥3 min），否则后一批被判"空闲卡"分到同一张卡 → 共卡 OOM
+- **GPU 怎么分，按运行环境定**（三选一，不混用）：
+  - **有调度器（Slurm 等）**：由调度器按 GRES 分配，任务只认分到的卡，不自己 survey、不绑物理 UUID ⚠️
+    （本机无调度器，规则未实证）；超额申请是排队而不是失败——"启动了没动"先查队列
+  - **实验室裸机（多项目共用、无调度器）**：派单前 survey 空闲卡（显存占用 <100 MiB），把本批**锁定的 GPU UUID 写进
+    dispatch.log**；不要写死 GPU 编号（枚举波动、撞车）；每卡单进程 round-robin。两批任务不要同时 survey——都会看到
+    同一张"空闲卡"；两次 launch 之间等前一批占上显存（≥3 min，取冒烟冷启动窗口）或合并为一次 launch，否则共卡 OOM
+  - **容器**：按 UUID 注入（`--gpus device=<UUID>`），容器名 / unit 名带批次号
 - **批量任务一次启动**：加载开销固定，见 §2.2
-- **派单即留痕**：命令原文、PID / unit 名、启动时间、日志路径、输出根 → 写进项目 handoff 的本轮记录
+- **派单即留痕（也是清理的唯一依据）**：命令原文、PID / unit 名、**容器 ID**（`docker run` 打印的 64 位 ID，或
+  `--name` 起的本批次唯一名）、调度作业 ID、启动时间、日志路径、输出根 → 写进项目 handoff 的本轮记录；
+  前缀只用来**命名**，不用来反查要停谁
+- **让引擎收得到停止信号**：`docker stop` 的 SIGTERM 只送到容器 PID 1——入口写成 `--init` + `bash -c 'exec <engine> …'`
+  （或引擎直接作入口）。中间隔一层 shell 包装（如 `bash -c 'python3 …; echo done'`）时信号到不了引擎，
+  `stop` 等满宽限期才 SIGKILL，收尾逻辑一次都不执行（本机 Docker 29.1.3 实测，见 §2.7）
 - **启动后核实实例数或幂等锁**：通道里的 `pkill` 正则经转义会失灵（显示杀掉、实际活着）——用 `pgrep` 精确复核
   （不用 `-f`）
 
@@ -166,28 +212,35 @@ sleep 30 && nvidia-smi --query-compute-apps=pid,used_memory --format=csv    # �
 kill -0 "$(cat <pidfile>)" && echo alive                       # 判活首选：PID 文件
 for p in /proc/[0-9]*; do readlink "$p/exe" 2>/dev/null; done | grep -F '<exe_path>'   # 按可执行路径
 nvidia-smi --query-compute-apps=pid,used_memory --format=csv  # 在 GPU 上的进程
-find <out_root> -name '*_sample_*.cif' | wc -l                 # 判完成：逐 job 两件套
-find <out_root> -name '*summary_confidence_sample_*.json' | wc -l
+# 产物实数（mol1 / opendde 布局）：逐作业 summary 数，与 requests.jsonl 对照——不是全目录一个总数
+find <out_root> -name '*summary_confidence_sample_*.json' -printf '%h\n' | awk -F/ '{print $(NF-2)}' | sort | uniq -c
+# 配对齐全核对：pack_results.sh <out_root> <need> --check（经 ssh 由 stdin 送入，见 §2.6），缺的逐份点名
 tail -n 5 <log>; ls <out_root>/ERR/ 2>/dev/null | tail          # 终结标记 + 失败目录
 ```
 
 - **判活**不用 `pgrep -f`（自匹配当前 shell；一个战役内踩了四次）
+- **两份清单各管一段**：
+  - **派发**按 `requests.jsonl` 核对——它是实际要跑的（新提交）作业集合；`evaluation.jsonl` 里的历史复用行不在远端
+  - **整体交付**按 `evaluation.jsonl` 汇总——新结果 + 历史复用结果的完整预期集合
+  - 两边都不要手写"每 job N 个 seed"：自适应补种子、历史复用会让**每个作业的预期 seed 数不同**
 - **判完成三件套**：
-  1. 逐 job 产物实数（cif + summary 成对；目录数会被 docker 自动建的空目录虚高）
+  1. 逐作业产物实数 + 必需产物配对齐全（目录数会被 docker 自动建的空目录虚高）。**两类文件总数相等不等于配对正确**：
+     一个作业两个预期 seed，cif 与 summary 各 2 份，实际只有 1 对样本编号对得上
   2. 日志尾部出现终结标记（`.out` 的 STOP / Final、ALL_DONE 标志、队列退出）；**写入中的文件不算完成**
   3. 进程已退出且 `ERR/` 无新增
 - **"Seed N completed" 在失败时照常打印**——真成功 = Results saved + 任务级 DONE + 输出文件可解析
   （崩溃会留空壳文件：存在 ≠ 有效）
 - **退出码不作依据**：内核扩展失效崩溃时退出码仍为 0；`… | tee log` 会吞掉前段退出码（要取就紧跟 `${PIPESTATUS[0]}`）
 - **对账一律 `find`**：glob 层级笔误（3 层 / 4 层）已三犯，文件完好却虚报 0
-- **总量验收**：E1 矩阵对账——应跑 = 清单任务数 × 每 job seed 数，实跑 = `find` 计数，按 job 逐个对；E2 归属核验——
-  文件名 / 任务名前缀属于本批清单（跨项目共用目录时邻项目产物会被算进来）
+- **总量验收 = 逐项匹配**：应跑集合取自 `evaluation.jsonl` 的（引擎, 协议, 作业, seed, sample），实跑取自对回传包的
+  扫描，两边**逐项配对**后分别列出「缺失」与「额外」——不是比总数。E2 归属核验——文件名 / 任务名前缀属于本批清单
+  （跨项目共用目录时邻项目产物会被算进来）。本地用 `scripts/accept_check.py`，远端用 `pack_results.sh --check`（§2.6）
 - **幂等跳过要带校验**：缓存 mtime ≥ 源终结文件 mtime 才跳过；改算法 / 续跑后失效所有层级缓存（2 次残缺缓存被永久复用）
 
 ### 2.5 保活、监控与让路
 
 - 长战役：本机 keepalive + 远端 watchdog（crontab `*/5` + `@reboot`），**停滞阈值按冷启动校准**
-  （3090 冷启动 + 25 seeds 首 cif >10 min，原阈值死循环错杀）；watchdog 只杀自家容器名
+  （3090 冷启动 + 25 seeds 首 cif >10 min，原阈值死循环错杀）；watchdog 只处理本批登记的容器 ID，停止走 `docker stop`（§2.7）
 - **远端长任务自治**：拉起后不依赖本地连接（断流 110 min 不影响）；连接窗口短促时用幂等重试器抓窗口
 - **守护模板四件**：真 SSH 探活（`echo` 验证回显）+ 幂等检查 + `pgrep` 防双跑 + 自动拉回
 - **通道限速**：连续多次并发连接会打满远端 sshd（banner error / No existing session）——重试风暴后静置 ≥60 s 再单发
@@ -196,57 +249,110 @@ tail -n 5 <log>; ls <out_root>/ERR/ 2>/dev/null | tail          # 终结标记 +
   （跳过这三步曾超 6 卡约 19 分钟）
 - **巡检快照**：每次记一行（时间 / 在跑 / 已完成 / 异常），下一轮先对上一轮；快照保鲜期 ≤ 1 巡检周期
 - **让路必须有回执**：移交无回执 = 未移交；对方确认接手前自己不撤监控
-- **多项目共存绝不 `docker ps -q | xargs docker kill`**
+- **多项目共存绝不 `docker ps -q | xargs docker kill`，也不按名字前缀 `grep | xargs docker kill`**——同一项目的
+  不同批次共用前缀，会一起被杀（§2.7）
 
 ### 2.6 回传与验收
 
+`<need>` = §2.2 定下的必需产物清单（`summary` / `struct` / `ipsae`）。三个脚本配套：远端 `pack_results.sh`（脚本正文走
+ssh 的 stdin，远端不落地文件）、本机 `recv_check.sh`（收包确认）、本机 `accept_check.py`（按清单逐项验收）。
+
 ```bash
-# 瘦身：精确清单（tar --exclude 的通配符跨 / 会误杀 seed 级 summary，已两次）
-find <out_root> \( -name '*_sample_*.cif' -o -name '*summary_confidence_sample_*.json' \) > filelist.txt
+# ① 远端：逐份核对配对产物 → 清单内文件逐个 SHA-256 → 打包（缺文件即非零退出，不出半截包）
 ssh -i <DEPLOY_KEY_PATH> -p <REMOTE_PORT> <USER>@<REMOTE_HOST> \
-  "tar -C <out_root> -cf - -T <remote_filelist> | zstd -3 -T0" > results.tar.zst
-stat -c %s results.tar.zst && zstd -t results.tar.zst         # 字节数 + 完整性测试
+    'bash -s -- <out_root> <need>' < skills/remote-compute/scripts/pack_results.sh > results.tar.zst.part
+
+# ② 本机收包：zstd -t → 解包 → 逐项 SHA-256 核对，全部通过 .part 才转正为 results.tar.zst
+bash skills/remote-compute/scripts/recv_check.sh results.tar.zst.part <unpack_root>
+
+# ③ 按清单逐项验收（引擎 × 协议 × 作业 × seed × sample）：列缺失 / 额外 / 缺结构 / 缺 PAE；通过后再 cache 登记
+python3 skills/remote-compute/scripts/accept_check.py --scenario <scenarios/<id>/> \
+    --requests <plan>/evaluation.jsonl --root <unpack_root>
 ```
 
-- **瘦身**：只取需要的层，排除巨型中间文件（全 PAE 矩阵：151 候选 28 GB → 3.9 GB；`zstd -3 -T0` 3.48×）
+退出码：`pack_results.sh` 2 用法 / 3 没有任何 summary / 4 配对产物不全；`recv_check.sh` 2 前提不满足 / 3 包截断或损坏 /
+4 解包失败 / 5 逐项 SHA-256 不符（缺文件或字节不符）；`accept_check.py` 1 不通过 / 2 输入错误。
+
+- **改过这三个脚本就跑回归**：`python3 skills/remote-compute/scripts/selftest_rc.py`（合成数据：逐项验收 / 打包收包 /
+  端到端三组，CI 同跑）；本机有 Docker 时加 `--docker <含 python3 的镜像>` 复现 §2.7 的 `docker stop` 语义
+
+- **为什么不能只看 `zstd -t`**：`tar … | zstd` 管道里 `tar` 因清单文件缺失报错时，管道退出码和 `zstd -t` 仍都是 0，
+  包里却少文件（v0.9.26 复核，本地可复现）。所以打包端 `set -euo pipefail` + 清单内每个文件先过 `sha256sum`；本地
+  `.part` → 完整性测试 → 解包 → `sha256sum -c` 逐项核对，通过才改名确认。截断、篡改、少成员都确认不了，
+  `.part` 原样保留供排查
+- **清单在输出根内生成、成员是相对路径**：用绝对路径生成清单，归档会把宿主机的目录层级一起带进来
+- **布局适配**：`pack_results.sh` 的文件名模式按 mol1 / opendde 布局写（`<job>_summary_confidence_sample_<n>.json`）；
+  AF3 等布局（场景 `results.layout` / `full_data_glob` 不同）先改脚本顶部的模式再用。`accept_check.py` 走核心的
+  布局解析，不限布局
+- **只做 ipTM 汇总才用精简包**（`summary` 档 + `accept_check.py --summary-only`）。做 ipSAE、或 `requests.jsonl` 标了
+  `pae_required`，必须用 `ipsae` 档——`pack_results.sh` 在打包前逐份核对配对的 full_data，缺了直接拒绝（退出码 4）。
+  冒烟 job 也能这样在**放量前**发现"运行端没带 PAE 开关"
+- **验收用 `evaluation.jsonl`，不是 `requests.jsonl`**：后者只有新提交作业，会漏掉历史复用的 seed。`accept_check.py`
+  报「缺结构」= 同一样本编号的 CIF 不在（核心不拿别的样本顶替）；「缺 PAE」逐清单行判定依据（清单行 `pae_required` /
+  场景 ipSAE 线 / `--require-pae`）；「额外」默认不通过（`--allow-extra` 放行，仍列出）。它只做体检，登记级核验仍由
+  `cache --requests` 执行
+- **瘦身**：只收必需产物清单里的层，排除巨型中间文件（全 PAE 矩阵：151 候选 28 GB → 3.9 GB；`zstd -3 -T0` 3.48×）；
+  `tar --exclude` 的通配符跨 `/` 会误杀 seed 级 summary（已两次），用精确清单不用 exclude
 - **中转慢就绕开**：内网推到中转节点 + 手动拉；GB 级先解决网络（SFTP 分块不可行）
-- **收包必校验**：`stat` 字节数对得上、`gzip -t` / `zstd -t` 通过——半截残留（57.6 MB）曾被误认已拉回；
-  嵌套打包要二次解压
-- **解包后归属核验**：产物前缀属于本批（E2）；逐 job 计数对账（E1）
+- **解包根用新目录**：与旧包混层会让逐项验收把旧结果算成本批的；嵌套打包要二次解压
 - **软链实体化**：指向远端的软链必须在本机同路径落实体，交付前 `ls -L`（250 个结构断链的教训）
-- **回传完成的定义**：本地完整性校验通过 + 产物数对账通过，缺一不算
+- **回传完成的定义**：`recv_check.sh` 确认（完整性 + 逐项 SHA-256）**且** `accept_check.py` 按清单逐项通过，缺一不算
 
 ### 2.7 清理
 
+只处理**派单时登记过的句柄**（§2.3），逐个核对归属后再停；前缀只用于命名，不用于反查要停谁。
+
 ```bash
-ps -o pid,user,etime,cmd -p <PID>      # 先查身份：区分自家任务、外部任务、僵尸泄漏
-kill <PID>                              # 精确 PID
-docker ps --format '{{.Names}}' | grep '^<CONTAINER_PREFIX>_' | xargs -r docker kill   # 只杀自家
+# 容器：用派单记录的容器 ID / 本批次唯一名，先核对归属，再正常停止（SIGTERM + 宽限期收尾，超时才 SIGKILL）
+docker inspect --format '{{.Name}} {{.State.StartedAt}}' <CONTAINER_ID>
+docker stop -t 30 <CONTAINER_ID>
+
+# systemd unit：按 unit 名停；PID 方式：先查身份再发 TERM
+systemctl --user status <UNIT_NAME> && systemctl --user stop <UNIT_NAME>
+ps -o pid,user,etime,cmd -p <PID> && kill <PID>
+
+# 调度器：按作业 ID 撤销 ⚠️（本机无调度器，未实证）
+<SCANCEL> <JOB_ID>
 ```
 
+- **不按名字前缀批量杀容器**（`docker ps --format '{{.Names}}' | grep '^<CONTAINER_PREFIX>_' | xargs docker kill`）：
+  同一项目的多个批次共用前缀，一次清理会把还在跑的其它批次一起杀掉；`docker kill` 默认发 SIGKILL，引擎的收尾逻辑
+  （写终结标记、flush 缓存）一次都不执行
+- **先正常停止，等收尾**：`docker stop -t <秒>` 先发 SIGTERM，引擎可以写完当前 seed / 终结行；`docker kill` 只用于
+  已挂死、宽限期后仍不退的容器
+- **前提是信号送得到引擎**：`docker stop` 的 SIGTERM 只送到容器 PID 1，入口要写成 `--init` 或 `exec <engine>`（§2.3）。
+  中间隔着 shell 包装时引擎收不到信号，`stop` 等满宽限期才 SIGKILL，收尾照样不执行（本机 Docker 29.1.3 实测：
+  带 `exec` 的 0.2 s 内写出收尾标记；隔着包装层、或 PID 1 不处理信号的，等满 10 s 被杀）
 - **`pkill -f` 自匹配**（5 次以上）：pattern 与当前命令行文本重合 = 杀掉自己的会话；方括号只保护模式串本身，
   命令里其它位置出现靶字符串照样自杀——改按 PID
 - **杀 GPU 进程前先查身份**：曾误杀外部 cryoSPARC 致其需重启
 - **容器产物常是 root 属主**：合并 / 删除需 `sudo chown` / `sudo mv`；不要 `2>/dev/null` 吞权限错误（造成"全 FAIL 假象"）
 - **半截输出 / 空壳目录 / 中断日志先清再重启**，重跑目录用 `_retry_` 不覆盖；传输残留与部署中间产物及时删并留清单
-- 清理前确认产物已回传并通过 §2.6 验收；清理后记一行（清了什么 / 留了什么）
+- 清理前确认产物已回传并通过 §2.6 验收；清理后记一行（清了什么 / 留了什么）；`.ship/` 是打包清单，验收后可随远端中间产物一起清
 
 ## 3. 高频坑速查
 
 | 症状 | 根因 | 处置 |
 |---|---|---|
-| 进程 CPU 极高、`nvidia-smi` 无该进程、空 `ERR/`、数小时无结果 | 后台进程丢失 GPU 访问，torch 静默回退 CPU | 前台快返回拉起 + 30 s 验证上 GPU |
+| 进程 CPU 极高、`nvidia-smi` 无该进程、空 `ERR/`、数小时无结果 | 后台进程丢失 GPU 访问，torch 静默回退 CPU | 前台快返回拉起 + 按 §2.3 巡检上 GPU |
 | 启动几分钟后进程无声消失、无 OOM 痕迹 | 会话作用域回收 / 沙箱延迟收割 | `systemd-run --user` 或 `setsid` |
 | "已启动"但其实零进度 | 凭发射动作宣布完成 | 三验（进程 + 产物 + 日志） |
 | 产物数对得上、内容却是别项目的 | 共用目录混入邻项目产物 | E1 对账 + E2 归属核验 |
 | 退出码 0 但没有产物 | 崩溃被退出码 / 管道掩盖 | 只认产物实数；`PIPESTATUS` 紧跟管道 |
 | 守候脚本不触发 / kill 后会话自己断了 | `pgrep -f` / `pkill -f` 自匹配 | PID 文件、`/proc/*/exe`、精确 PID |
-| 回传解压失败 / 结果对不上 | 半截残留未校验；`--exclude` 误杀 | 字节数 + 完整性测试；精确清单 |
+| 回传解压失败 / 结果对不上 | 半截残留未校验；`--exclude` 误杀；管道吞错 | `.part` + `recv_check.sh` 逐项 SHA-256；精确清单 |
 | 冒烟通过、全量结果异常 | 冒烟样本太小没暴露问题 | 真实尺寸 + 验证 cuda 可用 |
 | 连接被拒 | 密钥 / 端口不对，不是主机重置 | 专用密钥 + 端口 + `IdentitiesOnly` |
 | 多次重试后远端 sshd 拒连 | 并发连接打满 sshd | 静置 ≥60 s 再单发 |
+| 启动 30 s 后 `nvidia-smi` 查不到进程 | 冷启动固定加载 3–4 min，还没进 GPU 阶段 | 按冒烟冷启动窗口判异常，超窗再排查 |
+| `systemd-run --user` 的任务随登出消失 ⚠️ | 未开 linger，用户管理器随最后一次登出停止 | `loginctl show-user <USER> -p Linger` 先确认 |
+| `zstd -t` 通过、包里却缺文件 | `tar \| zstd` 管道吞了 `tar` 的报错 | `pack_results.sh` + `recv_check.sh` 逐项 SHA-256 |
+| `cache --requests` 拒登全部结果 | 回传只收 cif + summary，没带 full_data PAE | 远端有就用 `ipsae` 档重传；没有只能带开关重跑 |
+| cif 与 summary 数量相等仍配不上 | 按总数对账，没有逐项匹配 | `accept_check.py` 按 `evaluation.jsonl` 列缺失 / 额外 |
+| 一清理，同项目另一批也没了 | 按名字前缀批量 `docker kill` | 按登记的容器 ID 逐个 `docker stop` |
+| `docker stop` 每次都等满宽限期 | 引擎不是 PID 1 且没 `--init`，SIGTERM 被包装层挡住 | 入口用 `exec <engine>` 或 `--init` |
 
-完整排错索引（约 190 条，含引擎相关症状的指路）见 [references/troubleshooting.md](references/troubleshooting.md)。
+完整排错索引（118 条，含 v0.9.26 复核新增；引擎相关症状给指路）见 [references/troubleshooting.md](references/troubleshooting.md)。
 
 ## 4. Agent 行为自律（执行远端任务时）
 
@@ -276,10 +382,10 @@ GLP1R「Agent 行为教训索引」五类失误全部与远端执行有关，每
 ```text
 <project>/runs/<batch_id>/
 ├── host_profile.txt     # 主机档案快照：nvidia-smi -L、驱动、CUDA、镜像 digest、挂载
-├── dispatch.log         # 派单命令原文、PID / unit 名、启动时间、日志路径、输出根
-├── smoke.md             # 冒烟记录：命令、速率、cuda 验证结果
+├── dispatch.log         # 派单命令原文、PID / unit 名、容器 ID / 作业 ID、启动时间、日志路径、输出根、锁定的 GPU UUID
+├── smoke.md             # 冒烟记录：命令、速率、cuda 验证结果、冷启动到首个 GPU 进程 / 首个产物的时间
 ├── verify.md            # 三验记录 + E1 矩阵对账 + E2 归属核验
-└── transfer.md          # 回传清单：文件数、字节数、完整性测试、ls -L 结果
+└── transfer.md          # 回传记录：必需产物档位、文件数、归档哈希、逐项 SHA-256 结果、accept_check 结论、ls -L 结果
 ```
 
 以上记录同时摘要点进项目 handoff 的对应轮次（跨会话的唯一真相源仍是 handoff）。
