@@ -57,8 +57,10 @@ S0 档案 → S1 传输 → S2 冒烟 → S3 派单 → S4 判活 → S5 判完�
 6. **总量验收禁令**——`find | wc -l` 出数 ≠ 在跑 ≠ 跑完，两类文件计数相等 ≠ 配对正确：E1 矩阵对账（应跑 × 实跑）+
    E2 归属核验（邻项目 3,575 cif 被算进来，GLP1R:716-720；三犯）；最终以 `requests.jsonl` / `evaluation.jsonl`
    逐项匹配（§2.4、§2.6）
-7. **回传收包必校验**——归档完整性测试 + **逐项 SHA-256 清单**都通过才确认回传；`tar | zstd` 管道退出码为 0、
-   `zstd -t` 通过都不代表包里文件齐（v0.9.26 复核）；软链实体化后 `ls -L`（半截残留误判，TNFR1:463）
+7. **回传收包必校验**——归档完整性测试 + **逐项 SHA-256 清单** + **清单 ↔ 哈希清单 ↔ 解包产物三方核对**都通过才
+   确认回传；`tar | zstd` 管道退出码为 0、`zstd -t` 通过都不代表包里文件齐（v0.9.26 复核），文件在清单里但缺哈希记录
+   `sha256sum -c` 也查不出（v0.9.27 复核）；软链在**源端**按实体入包 / 悬空即报错，收包产物里出现软链拒收
+   （半截残留误判，TNFR1:463）
 8. **跨会话以远端实测为准，让路必须有回执**——不信本地记忆（另一会话已装好、本会话重传 2.39 GB，
    GLP1R:593）；无回执 = 未移交（348 job 滞留两天，GLP1R:614-616）；状态快照保鲜期 ≤ 1 巡检周期
 
@@ -75,11 +77,11 @@ S0 档案 → S1 传输 → S2 冒烟 → S3 派单 → S4 判活 → S5 判完�
 | 两次 launch 间隔 | 等前一批占上显存（≥3 min）或合并为一次 | HER3:44 |
 | 判完成 | 逐作业产物实数 + 配对齐全 + 终结标记（`.out` STOP/Final、ALL_DONE）+ 按 `requests.jsonl` 逐项核对 | TNFR1:397；MD:396-409；v0.9.26 复核 |
 | 对账工具 | 一律 `find`（glob 层级笔误三犯） | GLP1R:745 |
-| 总量验收 | E1 矩阵对账 + E2 归属核验 + `accept_check.py` 按 `evaluation.jsonl` 逐项匹配 | GLP1R:716-720；v0.9.26 复核 |
+| 总量验收 | E1 矩阵对账 + E2 归属核验 + `accept_check.py` 逐项匹配（含**结构实际解析、PAE 维度 vs 结构 token 数、结果唯一认领**） | GLP1R:716-720；v0.9.26/27 复核 |
 | keepalive / watchdog | crontab `*/5` + `@reboot`；停滞阈值按冷启动校准；只处理本批登记的容器 ID，停止走 `docker stop` | TNFR1:403-405,419 |
 | 通道重试 | 失败风暴后静置 ≥60 s 再单发 | ignar:760 |
-| 回传打包 / 校验 | `pack_results.sh <need>`（summary / struct / ipsae 三档）+ `zstd -3 -T0`（3.48×）；`recv_check.sh`：`.part` → `zstd -t` → 逐项 SHA-256 | vnar-feature:1699；TNFR1:415；v0.9.26 复核 |
-| 清理 | 只按派单登记的容器 ID / unit / PID，先核对归属；`docker stop -t` 优先，kill 仅用于挂死 | TNFR1:401,431；v0.9.26 复核 |
+| 回传打包 / 校验 | `pack_results.sh <need>`（summary / struct / ipsae 三档，`tar -h` 落实体软链）+ `zstd -3 -T0`（3.48×）；`recv_check.sh`：`.part` → `zstd -t` → 逐项 SHA-256 → 三方核对 | vnar-feature:1699；TNFR1:415；v0.9.26/27 复核 |
+| 清理 | 验收**全绿**（含结构与 PAE 可用性、无归属冲突）才清远端原件；只按派单登记的容器 ID / unit / PID，`docker stop -t` 优先 | TNFR1:401,431；v0.9.26/27 复核 |
 
 ## 2. 详细操作
 
@@ -270,11 +272,13 @@ python3 skills/remote-compute/scripts/accept_check.py --scenario <scenarios/<id>
     --requests <plan>/evaluation.jsonl --root <unpack_root>
 ```
 
-退出码：`pack_results.sh` 2 用法 / 3 没有任何 summary / 4 配对产物不全；`recv_check.sh` 2 前提不满足 / 3 包截断或损坏 /
-4 解包失败 / 5 逐项 SHA-256 不符（缺文件或字节不符）；`accept_check.py` 1 不通过 / 2 输入错误。
+退出码：`pack_results.sh` 2 用法 / 3 没有任何 summary / 4 配对产物不全 / 6 悬空软链；`recv_check.sh` 2 前提不满足 /
+3 包截断或损坏 / 4 解包失败 / 5 逐项不符（SHA-256 不符、**清单 ↔ 哈希清单覆盖不一致、解包出现清单外文件或软链**）；
+`accept_check.py` 1 不通过 / 2 输入错误。
 
-- **改过这三个脚本就跑回归**：`python3 skills/remote-compute/scripts/selftest_rc.py`（合成数据：逐项验收 / 打包收包 /
-  端到端三组，CI 同跑）；本机有 Docker 时加 `--docker <含 python3 的镜像>` 复现 §2.7 的 `docker stop` 语义
+- **改过这三个脚本就跑回归**：`python3 skills/remote-compute/scripts/selftest_rc.py`（合成数据：逐项验收 31 项 /
+  打包收包 33 项 / 端到端 11 项，CI 同跑）；本机有 Docker 时加 `--docker <含 python3 的镜像>` 复现 §2.7 的
+  `docker stop` 语义（8 项）
 
 - **为什么不能只看 `zstd -t`**：`tar … | zstd` 管道里 `tar` 因清单文件缺失报错时，管道退出码和 `zstd -t` 仍都是 0，
   包里却少文件（v0.9.26 复核，本地可复现）。所以打包端 `set -euo pipefail` + 清单内每个文件先过 `sha256sum`；本地
@@ -284,14 +288,26 @@ python3 skills/remote-compute/scripts/accept_check.py --scenario <scenarios/<id>
 - **布局适配**：`pack_results.sh` 的文件名模式按 mol1 / opendde 布局写（`<job>_summary_confidence_sample_<n>.json`）；
   AF3 等布局（场景 `results.layout` / `full_data_glob` 不同）先改脚本顶部的模式再用。`accept_check.py` 走核心的
   布局解析，不限布局
-- **只做 ipTM 汇总才用精简包**（`summary` 档 + `accept_check.py --summary-only`）。做 ipSAE、或 `requests.jsonl` 标了
+- **可用性核对（不止「文件在、哈希对」）**：`accept_check.py` **实际解析结构**（复用核心 geometry 的 Biopython 入口：
+  空 CIF / 截断 / 写坏 → 「结构不可用」——这类文件打包收包哈希全过，到几何 / ipSAE 才炸），并把 PAE 方阵维度与
+  **结构的 token 数**（全链聚合物残基总数）核对——2×2 占位矩阵能过「有效方阵」，ipSAE 一算就报错，验收就拦。
+  这两项 + 逐项配对**决定该批能否作为清理依据**（§2.7）
+- **一份物理结果只认领一次**：同一结果文件被清单里两行（同名同 seed 的 s05 + s1 是典型，合并历史清单时出现）同时
+  认领时，明确报「归属冲突」，不再两边都算通过。同名同 seed 的多行若五元组相同（历史复跑）仍只算一份；
+  历史复用行带登记 `result_path`，不参与认领。冲突未解决前不登记、不清理
+- **收包三方核对**（`recv_check.sh` 转正前）：① `filelist.txt` ↔ 哈希清单——清单里每个文件有且只有一条哈希记录、
+  哈希记录不超出清单（`sha256sum -c` 只核对哈希清单里有的条目，缺行的文件查不出）；② 解包产物 ↔ 清单——不得出现
+  清单外文件（防夹带）；③ 解包产物不得含软链
+- **软链在源端处理**：`pack_results.sh` 发现清单里的软链一律按实体入包（`tar -h`，哈希与归档同样跟随软链、两端一致）；
+  悬空软链明确报错（退出码 6）——不再拖到收包端才暴露
+- **只做 ipTM 汇总才用精简包**（`summary` 档 + `accept_check.py --summary-only`，同时跳过结构 / PAE 维度核对）。
+  做 ipSAE、或 `requests.jsonl` 标了
   `pae_required`，必须用 `ipsae` 档——`pack_results.sh` 在打包前逐份核对配对的 full_data，缺了直接拒绝（退出码 4）。
   冒烟 job 也能这样在**放量前**发现"运行端没带 PAE 开关"
 - **验收用 `evaluation.jsonl`，不是 `requests.jsonl`**：后者只有新提交作业，会漏掉历史复用的 seed。`accept_check.py`
   报「缺结构」= 同一样本编号的 CIF 不在（核心不拿别的样本顶替）；「缺 PAE」逐清单行判定依据（清单行 `pae_required` /
   场景 ipSAE 线 / `--require-pae`）；「额外」默认不通过（`--allow-extra` 放行，仍列出）。它只做体检，登记级核验仍由
-  `cache --requests` 执行
-- **瘦身**：只收必需产物清单里的层，排除巨型中间文件（全 PAE 矩阵：151 候选 28 GB → 3.9 GB；`zstd -3 -T0` 3.48×）；
+  `cache --requests` 执行- **瘦身**：只收必需产物清单里的层，排除巨型中间文件（全 PAE 矩阵：151 候选 28 GB → 3.9 GB；`zstd -3 -T0` 3.48×）；
   `tar --exclude` 的通配符跨 `/` 会误杀 seed 级 summary（已两次），用精确清单不用 exclude
 - **中转慢就绕开**：内网推到中转节点 + 手动拉；GB 级先解决网络（SFTP 分块不可行）
 - **解包根用新目录**：与旧包混层会让逐项验收把旧结果算成本批的；嵌套打包要二次解压
@@ -328,7 +344,10 @@ ps -o pid,user,etime,cmd -p <PID> && kill <PID>
 - **杀 GPU 进程前先查身份**：曾误杀外部 cryoSPARC 致其需重启
 - **容器产物常是 root 属主**：合并 / 删除需 `sudo chown` / `sudo mv`；不要 `2>/dev/null` 吞权限错误（造成"全 FAIL 假象"）
 - **半截输出 / 空壳目录 / 中断日志先清再重启**，重跑目录用 `_retry_` 不覆盖；传输残留与部署中间产物及时删并留清单
-- 清理前确认产物已回传并通过 §2.6 验收；清理后记一行（清了什么 / 留了什么）；`.ship/` 是打包清单，验收后可随远端中间产物一起清
+- 清理的验收门槛 = §2.6 **全绿**：逐项配对齐全 + 结构实际解析通过 + PAE 维度与结构 token 数一致 + 无归属冲突 +
+  收包三方核对通过。哈希对、文件在都不够——结构不可用 / 维度不符的批次清了原件就只能整批重算；
+  「归属冲突」未解决前同样不清理
+- 清理前确认产物已回传并通过上述验收；清理后记一行（清了什么 / 留了什么）；`.ship/` 是打包清单，验收后可随远端中间产物一起清
 
 ## 3. 高频坑速查
 
@@ -351,8 +370,13 @@ ps -o pid,user,etime,cmd -p <PID> && kill <PID>
 | cif 与 summary 数量相等仍配不上 | 按总数对账，没有逐项匹配 | `accept_check.py` 按 `evaluation.jsonl` 列缺失 / 额外 |
 | 一清理，同项目另一批也没了 | 按名字前缀批量 `docker kill` | 按登记的容器 ID 逐个 `docker stop` |
 | `docker stop` 每次都等满宽限期 | 引擎不是 PID 1 且没 `--init`，SIGTERM 被包装层挡住 | 入口用 `exec <engine>` 或 `--init` |
+| 文件在、哈希对，下游却解析不了结构 | 空 CIF / 截断文件能过打包收包哈希 | `accept_check.py` 实际解析结构（结构不可用类） |
+| ipSAE 一算就报维度错 | PAE 是合法方阵但维度 ≠ 结构 token 数 | `accept_check.py` 按 token 数核对维度 |
+| 一个作业报 2/2 通过但包里只有一份结果 | 同名同 seed 被两个协议的清单行认领 | 每份结果只认领一次，其余报「归属冲突」 |
+| 收包转正了，但清单里有文件没有哈希记录 | `sha256sum -c` 只核对哈希清单里有的条目 | `recv_check.sh` 三方核对（清单 ↔ 哈希 ↔ 解包产物） |
+| 收包端 SHA-256 失败，源头是软链 | 源端 CIF 是软链、目标没随包 | 打包端 `tar -h` 落实体；悬空软链退出码 6 |
 
-完整排错索引（118 条，含 v0.9.26 复核新增；引擎相关症状给指路）见 [references/troubleshooting.md](references/troubleshooting.md)。
+完整排错索引（127 条，含 v0.9.26 / v0.9.27 复核新增；引擎相关症状给指路）见 [references/troubleshooting.md](references/troubleshooting.md)。
 
 ## 4. Agent 行为自律（执行远端任务时）
 

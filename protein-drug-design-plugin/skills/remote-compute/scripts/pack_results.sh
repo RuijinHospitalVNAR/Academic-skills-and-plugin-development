@@ -13,9 +13,13 @@
 # 选项:
 #   --check         只核对不打包（冒烟后 / 回传前跑，不传数据）
 #   --allow-partial 明知不全仍打包（排错用；缺口由本地 accept_check.py 逐项列出）
-# 退出码: 0 成功 / 2 用法错误 / 3 清单为空 / 4 配对产物不全 / 其它 = sha256sum·tar·zstd 失败
+# 退出码: 0 成功 / 2 用法错误 / 3 清单为空 / 4 配对产物不全 / 6 悬空软链（目标缺失或不是常规文件）/
+#         其它 = sha256sum·tar·zstd 失败
 # 适配 mol1 / opendde 布局（<job>_summary_confidence_sample_<n>.json）；af3 等布局先按场景 results.* 改下方模式。
-# PAE 的**内容**有效性（JSON 可解析 + 有效方阵）不在这里验——由本地 accept_check.py 与 cache 登记核验。
+# 打包用 tar -h：清单里的软链按实体入包（目标必须是可读的常规文件，悬空软链明确报错）——
+# 软链问题在源端解决，不拖到收包端才暴露。
+# PAE 的**内容**有效性、结构可解析性、PAE 维度与结构 token 数的一致性不在这里验——由本地
+# accept_check.py 实际解析核对（§2.6），全绿后才能清理远端原件。
 set -euo pipefail
 
 ROOT="${1:?用法: bash -s -- <out_root> <summary|struct|ipsae> [--check | --allow-partial]}"
@@ -32,6 +36,30 @@ esac
 
 # 清单在输出根内生成、成员是相对路径：绝对路径清单会让归档带进宿主机的目录层级
 build_list() { find . \( "${PATTERNS[@]}" \) ! -path './.ship/*' | sort; }
+
+# 软链核对（在配对核对之前）：软链必须有可解析的常规文件目标，否则收包端 SHA-256 必失败
+check_symlinks() {
+  local bad=0 n_link=0 s tgt
+  while IFS= read -r s; do
+    [ -L "$s" ] || continue
+    tgt=$(readlink "$s" 2>/dev/null || echo "?")
+    if [ -f "$s" ]; then
+      n_link=$((n_link + 1))
+      [ "$n_link" -le 20 ] && echo "  软链按实体入包: $s -> $tgt" >&2
+    else
+      bad=$((bad + 1))
+      [ "$bad" -le 20 ] && echo "  悬空软链（目标缺失或不是常规文件）: $s -> $tgt" >&2
+    fi
+  done
+  if [ "$bad" -gt 0 ]; then
+    echo "清单含 $bad 个悬空软链：先在源端落实体（cp -L 到同名路径）或删掉软链再打包。" \
+         "悬空软链随包只会让收包端 SHA-256 失败" >&2
+    return 6
+  fi
+  if [ "$n_link" -gt 0 ]; then
+    echo "清单含 $n_link 个软链，将按实体（tar -h）打包" >&2
+  fi
+}
 
 # 逐份 summary 核对配对产物：同样本编号的 cif / full_data 必须在同目录（不拿别的样本顶替）
 check_pairs() {
@@ -66,6 +94,7 @@ check_pairs() {
 if [ "$MODE" = "--check" ]; then
   LIST=$(build_list) || true
   [ -n "$LIST" ] || { echo "清单为空: $ROOT 下没有匹配的结果文件" >&2; exit 3; }
+  check_symlinks <<< "$LIST"
   check_pairs <<< "$LIST"
   echo "配对齐全（$NEED）：$(printf '%s\n' "$LIST" | wc -l) 个文件已就位"
   exit 0
@@ -74,10 +103,12 @@ fi
 mkdir -p .ship
 build_list > .ship/filelist.txt
 [ -s .ship/filelist.txt ] || { echo "清单为空: $ROOT 下没有匹配的结果文件" >&2; exit 3; }
+check_symlinks < .ship/filelist.txt
 if [ "$MODE" != "--allow-partial" ]; then
   check_pairs < .ship/filelist.txt
 fi
 # 逐项 SHA-256：清单里任一文件缺失 / 不可读 → sha256sum 非零 → 本脚本非零退出。
 # 哈希先于打包计算：仍在写入的文件会让本地逐项核对失败（写入中的文件不算完成）
 xargs -d '\n' -a .ship/filelist.txt sha256sum > .ship/filelist.sha256
-tar -cf - --no-recursion -T .ship/filelist.txt ./.ship/filelist.txt ./.ship/filelist.sha256 | zstd -3 -T0 -q
+# tar -h：软链按实体入包，收包端解出的就是常规文件（sha256sum 与 tar -h 同样跟随软链，两端一致）
+tar -chf - --no-recursion -T .ship/filelist.txt ./.ship/filelist.txt ./.ship/filelist.sha256 | zstd -3 -T0 -q

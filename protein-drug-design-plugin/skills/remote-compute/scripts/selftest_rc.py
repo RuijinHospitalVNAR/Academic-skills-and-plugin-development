@@ -7,15 +7,19 @@
   python3 skills/remote-compute/scripts/selftest_rc.py --docker <含 python3 的镜像>  # 加跑 D 组
 
 分组:
-  A  accept_check.py                按清单逐项验收：缺 PAE / 缺结构 / 缺失 / 空壳 / 额外 / 多条 / 精简包 /
-                                    同五元组多行 / 缺 seed 的旧清单
-  B  pack_results.sh + recv_check.sh  必需产物配对核对、相对路径清单、pipefail、.part、逐项 SHA-256
+  A  accept_check.py                按清单逐项验收：缺失 / 空壳 / 额外 / 多条 / 缺结构 / **结构不可用
+                                    （实际解析，空 CIF 拦下）** / 缺 PAE（逐清单行依据）/**PAE 维度不符
+                                    （2×2 占位矩阵 vs 结构 token 数）** / **归属冲突（一份结果被两个协议
+                                    认领）** / 精简包 / 同五元组多行 / 缺 seed 的旧清单
+  B  pack_results.sh + recv_check.sh  必需产物配对核对、相对路径清单、pipefail、.part、逐项 SHA-256、
+                                    **收包三方核对（清单 ↔ 哈希清单 ↔ 解包产物：缺哈希行 / 夹带都拦）**、
+                                    **软链在源端处理（可解析 → tar -h 实体入包；悬空 → 明确报错）**
                                     （截断 / 篡改 / 缺成员都确认不了）
   C  端到端                          schedule → 合成引擎输出 → 打包 → 收包 → 验收 → cache 登记 → label；
                                     并复现 v0.9.26 旧示例（只收 cif + summary）被 cache 拒登
   D  docker stop 语义（可选）        SIGTERM 是否送得到引擎取决于容器入口写法（需本机 Docker + 含 python3 的镜像）
-依赖: bash、tar、zstd、sha256sum；同插件 protein-design-workflow/core（≥ v0.9.17）及其运行依赖。
-退出码: 0 全部通过 / 1 有失败 / 2 环境或参数错误。只写临时目录。
+依赖: bash、tar、zstd、sha256sum；同插件 protein-design-workflow/core（≥ v0.9.17）及其运行依赖
+      （结构解析需 biopython）。退出码: 0 全部通过 / 1 有失败 / 2 环境或参数错误。只写临时目录。
 """
 from __future__ import annotations
 
@@ -43,7 +47,8 @@ PACK = os.path.join(HERE, "pack_results.sh")
 RECV = os.path.join(HERE, "recv_check.sh")
 ACCEPT = os.path.join(HERE, "accept_check.py")
 CHAINS = {"A": 30, "B": 30}
-GOOD_PAE = {"token_pair_pae": [[0.1, 0.2], [0.3, 0.4]]}
+TOK = {"A": 2, "B": 2}            # A 组用小结构：4 token → PAE 须为 4×4（维度核对）
+GOOD_PAE = {"token_pair_pae": [[0.1, 0.2], [0.3, 0.4]]}   # B 组用：打包收包不解析内容
 
 TALLY: Dict[str, List[int]] = {}
 FAILS: List[str] = []
@@ -77,7 +82,7 @@ def pack(root: str, need: str, *mode: str, out: str = None, script: str = PACK):
         third: Any = out
     else:
         third = r.stdout.decode()
-    return r.returncode, r.stderr.decode()[-500:], third
+    return r.returncode, r.stderr.decode()[-600:], third
 
 
 def recv(part: str, dest: str):
@@ -91,10 +96,11 @@ def members(archive: str) -> List[str]:
     return [m for m in t.stdout.decode().split("\n") if m]
 
 
-def repack(root: str, out: str) -> None:
-    """按 pack_results.sh 同一条命令重新封包（清单 / 哈希由调用方动过）——伪造篡改包、缺成员包"""
+def repack(root: str, out: str, *extra_members: str) -> None:
+    """按打包命令重新封包，**故意不带 -h**（伪造外来 / 被动过的归档：软链保持软链、可夹带成员）"""
+    members = ["./.ship/filelist.txt", "./.ship/filelist.sha256", *extra_members]
     cmd = (f"cd {json.dumps(root)} && tar -cf - --no-recursion -T .ship/filelist.txt "
-           f"./.ship/filelist.txt ./.ship/filelist.sha256 | zstd -3 -q > {json.dumps(out)}")
+           + " ".join(json.dumps(m) for m in members) + f" | zstd -3 -q > {json.dumps(out)}")
     subprocess.run(["bash", "-c", cmd], capture_output=True, check=True)
 
 
@@ -111,7 +117,8 @@ def group_accept(tmp: str) -> None:
         d["gates"] = {"s05": gate, "s1": {"source": "s00"}}
         return _write_scene(tmp, d, name=name)
 
-    def result(root, job: str, seed: int, cif: bool = False, pae: str = None, summary_body: Any = None) -> None:
+    def result(root, job: str, seed: int, cif: bool = False, pae: str = None,
+               summary_body: Any = None, cif_body: str = None) -> None:
         dd = pdir(root, job, seed)
         body = {"iptm": 0.9} if summary_body is None else summary_body
         name = f"{job}_summary_confidence_sample_0.json"
@@ -119,12 +126,20 @@ def group_accept(tmp: str) -> None:
             (dd / name).write_text("{truncated")
         else:
             (dd / name).write_text(json.dumps(body))
-        if cif:
-            (dd / f"{job}_sample_0.cif").write_text("data_x\n")  # 验收只查存在，不解析结构
+        cp = dd / f"{job}_sample_0.cif"
+        if cif_body == "EMPTY":
+            cp.write_text("")                       # 空 CIF：能过打包 / 收包，下游解析必炸
+        elif cif_body == "GARBAGE":
+            cp.write_text("this is not a cif at all\n")
+        elif cif:
+            _write_mmcif(str(cp), TOK)              # 真实 mmCIF（Biopython 可解析，4 token）
+        fd = dd / f"{job}_full_data_sample_0.json"
         if pae == "good":
-            (dd / f"{job}_full_data_sample_0.json").write_text(json.dumps(GOOD_PAE))
+            _write_full_data(str(fd), TOK, 0.3, 4.0)          # 4×4，与结构 token 数一致
+        elif pae == "small":
+            _write_full_data(str(fd), {"A": 1, "B": 1}, 0.3, 4.0)   # 2×2 合法方阵，维度对不上
         elif pae == "junk":
-            (dd / f"{job}_full_data_sample_0.json").write_text("{}")
+            fd.write_text("{}")
 
     def manifest(path: str, rows: List[Dict[str, Any]]) -> None:
         with open(path, "w") as fh:
@@ -137,15 +152,17 @@ def group_accept(tmp: str) -> None:
                             "--set", f"SELFTEST_TMP={tmp}", "--json", *extra], capture_output=True, text=True)
         return r.returncode, (json.loads(r.stdout) if r.stdout.strip().startswith("{") else None), r.stderr[-300:]
 
-    # A1 缺 PAE / 缺结构 / 缺失 / 空壳 / 额外 / 多条结果
+    # A1 缺失 / 空壳 / 缺结构 / **结构不可用** / 缺 PAE / **PAE 维度不符** / 额外 / 多条结果
     s_a = scene("rc-accept-a")
     root_a = pathlib.Path(tmp, "rootA")
-    result(root_a, "jobA", 1000, cif=True, pae="good")       # 清单 pae_required → 齐
+    result(root_a, "jobA", 1000, cif=True, pae="good")       # 清单 pae_required → 全部可用
     result(root_a, "jobA", 1001, cif=True)                   # pae_required 但无 full_data → 缺 PAE
     result(root_a, "jobA", 1002)                             # 只有 summary → 缺结构
     # jobA seed 1003：目录都不建 → 缺失
     result(root_a, "jobA", 1004, summary_body="TRUNC")       # 空壳 → 不可解析 + 缺失
     result(root_a, "jobA", 1006, cif=True)                   # 未要求 PAE → 齐（不该被误报缺 PAE）
+    result(root_a, "jobA", 1007, cif=True, cif_body="EMPTY")     # 空 CIF → 结构不可用（新查实际解析）
+    result(root_a, "jobA", 1008, cif=True, pae="small")          # 2×2 PAE + 4 token 结构 → 维度不符
     result(root_a, "jobA", 1009, cif=True)                   # 清单外 → 额外
     result(pathlib.Path(tmp, "rootA", "dup"), "jobA", 1000, cif=True, pae="good")  # 同 (job, seed) 第二份 → 多条
     pathlib.Path(root_a, "other", "seed_1", "predictions").mkdir(parents=True)
@@ -157,13 +174,22 @@ def group_accept(tmp: str) -> None:
                     {"job_name": "jobA", "seed": 1003, "reused": False},
                     {"job_name": "jobA", "seed": 1004, "reused": False},
                     {"job_name": "jobA", "seed": 1005, "reused": True},
-                    {"job_name": "jobA", "seed": 1006, "reused": False}])
+                    {"job_name": "jobA", "seed": 1006, "reused": False},
+                    {"job_name": "jobA", "seed": 1007, "reused": False},
+                    {"job_name": "jobA", "seed": 1008, "reused": False, "pae_required": True}])
     rc, j, err = run(s_a, ev_a, str(root_a))
-    check(g, "缺 PAE / 缺结构 / 缺失时不通过（退出码 1）", rc == 1, (rc, err))
+    check(g, "不可用结果存在时不通过（退出码 1）", rc == 1, (rc, err))
     check(g, "缺失 = {1003, 1004}（空壳按缺失计）", bool(j) and {x[3] for x in j["missing"]} == {1003, 1004}, j and j["missing"])
     check(g, "缺结构 = {1002}", bool(j) and [x[3] for x in j["no_structure"]] == [1002], j and j["no_structure"])
+    check(g, "结构不可用 = {1007}（空 CIF 实际解析拦下）",
+          bool(j) and [x["tag"][3] for x in j["bad_structure"]] == [1007]
+          and j["bad_structure"][0]["structure"].endswith("jobA_sample_0.cif"), j and j["bad_structure"])
     check(g, "缺 PAE = {1001}，依据只有本行的 pae_required",
           bool(j) and [x[0][3] for x in j["no_pae"]] == [1001] and j["no_pae"][0][1] == ["清单行 pae_required"], j and j["no_pae"])
+    check(g, "PAE 维度不符 = {1008}（矩阵 2×2 vs 结构 4 token）",
+          bool(j) and [x["tag"][3] for x in j["pae_dim_mismatch"]] == [1008]
+          and j["pae_dim_mismatch"][0]["matrix"] == [2, 2] and j["pae_dim_mismatch"][0]["tokens"] == 4, j and j["pae_dim_mismatch"])
+    check(g, "归属冲突 = []（本组无双协议认领）", bool(j) and j["conflicts"] == [], j and j["conflicts"])
     check(g, "未要求 PAE 的 1006 不被误报", bool(j) and 1006 not in {x[0][3] for x in j["no_pae"]}, j and j["no_pae"])
     check(g, "历史复用 1005 不计缺失", bool(j) and 1005 not in {x[3] for x in j["missing"]})
     check(g, "额外 = 清单外 1009 + 异物空壳（期望作业的空壳不算额外）",
@@ -171,7 +197,29 @@ def group_accept(tmp: str) -> None:
           and not any("seed_1004" in p for p in j["extra"]), j and j["extra"])
     check(g, "多条结果 = 1000（两份）", bool(j) and [x[0][3] for x in j["multiple"]] == [1000], j and j["multiple"])
     check(g, "不可解析 = 期望空壳 + 异物空壳", bool(j) and len(j["unparseable"]) == 2, j and j["unparseable"])
-    check(g, "n_new=6 / n_reused=1", bool(j) and j["n_new"] == 6 and j["n_reused"] == 1, j and (j["n_new"], j["n_reused"]))
+    check(g, "n_new=8 / n_reused=1 / n_ok=2（1000 与 1006 完全可用）",
+          bool(j) and j["n_new"] == 8 and j["n_reused"] == 1 and j["n_ok"] == 2, j and (j["n_new"], j["n_reused"], j["n_ok"]))
+
+    # A1b **归属冲突**：同名同 seed 的 s05 + s1 两行，包里只有一份结果——报冲突而不是 2/2
+    root_c2 = pathlib.Path(tmp, "rootConf")
+    result(root_c2, "jobA", 1010, cif=True)
+    ev_c2 = str(pathlib.Path(tmp, "evConf.jsonl"))
+    manifest(ev_c2, [{"job_name": "jobA", "seed": 1010, "reused": False},
+                     {"job_name": "jobA", "seed": 1010, "reused": False, "protocol": "s1"}])
+    rc, j, err = run(s_a, ev_c2, str(root_c2))
+    check(g, "双协议认领同一结果 → 不通过（退出码 1）", rc == 1, (rc, err))
+    check(g, "归属冲突 = 1 项，claimed_by 是先认领的 s05 行",
+          bool(j) and len(j["conflicts"]) == 1
+          and j["conflicts"][0]["claimed_by"] == ["primary", "s05", "jobA", 1010, 0]
+          and j["conflicts"][0]["tag"] == ["primary", "s1", "jobA", 1010, 0]
+          and j["conflicts"][0]["path"].endswith("seed_1010/predictions/jobA_summary_confidence_sample_0.json"),
+          j and j["conflicts"])
+    check(g, "冲突行不计入配对齐全（n_ok=1 / n_new=2，不是 2/2）",
+          bool(j) and j["n_ok"] == 1 and j["n_new"] == 2, j and (j["n_ok"], j["n_new"]))
+    r = subprocess.run([sys.executable, ACCEPT, "--scenario", s_a, "--requests", ev_c2, "--root", str(root_c2),
+                        "--set", f"SELFTEST_TMP={tmp}"], capture_output=True, text=True)
+    check(g, "文本输出点名归属冲突 + 冲突未解决前不要登记 / 清理",
+          r.returncode == 1 and "[归属冲突]" in r.stdout and "不要登记 / 清理" in r.stdout, r.stdout[-500:])
 
     # A2 齐全包通过；额外默认阻断、--allow-extra 放行
     root_b = pathlib.Path(tmp, "rootB")
@@ -181,7 +229,7 @@ def group_accept(tmp: str) -> None:
     manifest(ev_b, [{"job_name": "jobB", "seed": 2000, "pae_required": True},
                     {"job_name": "jobB", "seed": 2001, "pae_required": True}])
     rc, j, err = run(s_a, ev_b, str(root_b))
-    check(g, "齐全 → 退出码 0，配对 2/2", rc == 0 and j["n_ok"] == 2, (rc, err, j))
+    check(g, "齐全（结构可解析 + PAE 维度一致）→ 退出码 0，配对 2/2", rc == 0 and j["n_ok"] == 2, (rc, err, j))
     result(root_b, "jobB", 2099, cif=True)
     rc, j, err = run(s_a, ev_b, str(root_b))
     check(g, "出现清单外结果 → 退出码 1 且列入额外", rc == 1 and len(j["extra"]) == 1, (rc, j and j["extra"]))
@@ -230,7 +278,7 @@ def group_accept(tmp: str) -> None:
     check(g, "旧清单缺 seed → 退出码 2 + 提示重新登记",
           r.returncode == 2 and "重新 cache 登记" in r.stderr, (r.returncode, r.stderr[-200:]))
 
-    # A6 精简包（只做 ipTM 汇总）
+    # A6 精简包（只做 ipTM 汇总）：跳过结构 / PAE 维度核对
     root_f = pathlib.Path(tmp, "rootF")
     result(root_f, "jobF", 5000)
     result(root_f, "jobF", 5001)
@@ -243,18 +291,18 @@ def group_accept(tmp: str) -> None:
     rc, j, err = run(s_a, ev_f, str(root_f), "--summary-only", "--require-pae")
     check(g, "--summary-only 不放宽 PAE：--require-pae 仍报缺 PAE 2 项", rc == 1 and len(j["no_pae"]) == 2, (rc, j and j["no_pae"]))
 
-    # A7 同一五元组多行（历史复跑登记了两批）：包里一份即齐；PAE 依据取并集
-    root_g = pathlib.Path(tmp, "rootG")
-    result(root_g, "jobG", 6000, cif=True)
+    # A7 同一五元组多行（历史复跑登记了两批）：包里一份即齐、不算冲突；PAE 依据取并集
+    root_g2 = pathlib.Path(tmp, "rootG")
+    result(root_g2, "jobG", 6000, cif=True)
     ev_g = str(pathlib.Path(tmp, "evG.jsonl"))
     manifest(ev_g, [{"job_name": "jobG", "seed": 6000, "fingerprint": "aaaa"},
                     {"job_name": "jobG", "seed": 6000, "fingerprint": "bbbb", "pae_required": True,
                      "pae_run_flag": "--need_atom_confidence true"}])
-    rc, j, err = run(s_a, ev_g, str(root_g))
-    check(g, "同五元组多行：新提交计 1 项；任一行要求 PAE 即缺 PAE（依据并集）",
-          rc == 1 and j["n_new"] == 1 and j["no_pae"][0][1] == ["清单行 pae_required"], (rc, j))
-    r = subprocess.run([sys.executable, ACCEPT, "--scenario", s_a, "--requests", ev_g, "--root", str(root_g),
-                       "--set", f"SELFTEST_TMP={tmp}"], capture_output=True, text=True)
+    rc, j, err = run(s_a, ev_g, str(root_g2))
+    check(g, "同五元组多行：新提交计 1 项、无冲突；任一行要求 PAE 即缺 PAE（依据并集）",
+          rc == 1 and j["n_new"] == 1 and j["conflicts"] == [] and j["no_pae"][0][1] == ["清单行 pae_required"], (rc, j))
+    r = subprocess.run([sys.executable, ACCEPT, "--scenario", s_a, "--requests", ev_g, "--root", str(root_g2),
+                        "--set", f"SELFTEST_TMP={tmp}"], capture_output=True, text=True)
     check(g, "文本输出给出重跑开关",
           r.returncode == 1 and "运行端带了 PAE 开关（--need_atom_confidence true）" in r.stdout, r.stdout[-400:])
 
@@ -281,7 +329,7 @@ def group_archive(tmp: str) -> None:
     pathlib.Path(out1, "ERR", "jobX.txt").write_text("boom")
     pathlib.Path(out1, ".ship").mkdir(exist_ok=True)
     pathlib.Path(out1, ".ship", "filelist.txt").write_text("stale\n")      # 上一次打包残留
-    n_files = 4 * 3                                                    # 4 份 summary × (summary + cif + full_data)
+    n_files = 4 * 3                                                       # 4 份 summary × (summary + cif + full_data)
     rc, err, so = pack(str(out1), "ipsae", "--check")
     check(g, "--check ipsae → 0 且报配对齐全（不写 .ship）",
           rc == 0 and "配对齐全" in so and open(os.path.join(out1, ".ship", "filelist.txt")).read() == "stale\n", (rc, err, so))
@@ -395,7 +443,7 @@ def group_archive(tmp: str) -> None:
     # B10 pipefail：文件在算完哈希后、打包前消失 → tar|zstd 管道非零（旧示例此处返回 0）
     victim_rel = "./primary_out/g0/jobA/seed_1000/predictions/jobA_full_data_sample_0.json"
     src = open(PACK).read()
-    hooked = src.replace("tar -cf - --no-recursion", f"rm -f {victim_rel}\ntar -cf - --no-recursion")
+    hooked = src.replace("tar -chf - --no-recursion", f"rm -f {victim_rel}\ntar -chf - --no-recursion")
     assert hooked != src
     hp = os.path.join(tmp, "pack_hooked.sh")
     open(hp, "w").write(hooked)
@@ -409,6 +457,87 @@ def group_archive(tmp: str) -> None:
     r_old = subprocess.run(f"tar -C {out_old} -cf - -T {old_list} | zstd -3 -T0 -q > {tmp}/old.tar.zst; echo $?",
                            shell=True, capture_output=True, text=True)
     check(g, "对照：旧示例管道退出码 = 0（吞掉缺失）", r_old.stdout.strip() == "0", r_old.stdout)
+
+    # B11 收包三方核对：文件在清单里、但哈希清单缺它的记录 → sha256sum -c 查不出，覆盖核对拦下
+    dest_cov = str(pathlib.Path(tmp, "unpack_cov_src"))
+    good4 = os.path.join(tmp, "good4.tar.zst.part")
+    shutil.copyfile(final, good4)
+    subprocess.run(["bash", RECV, good4, dest_cov], capture_output=True)
+    hpath = os.path.join(dest_cov, ".ship", "filelist.sha256")
+    keep = [l for l in open(hpath).read().split("\n") if l.strip() and "jobB_full_data_sample_1.json" not in l]
+    open(hpath, "w").write("\n".join(keep) + "\n")
+    cov = os.path.join(tmp, "cov.tar.zst.part")
+    repack(dest_cov, cov)
+    rc, msg = recv(cov, str(pathlib.Path(tmp, "unpack_cov")))
+    check(g, "清单有行、哈希清单缺行 → 5（覆盖不一致），.part 保留",
+          rc == 5 and ("覆盖不一致" in msg or "只在清单" in msg) and os.path.exists(cov), (rc, msg))
+
+    # B12 收包三方核对：解包出现清单外的文件（夹带）→ 拦下
+    dest_x = str(pathlib.Path(tmp, "unpack_extra_src"))
+    good5 = os.path.join(tmp, "good5.tar.zst.part")
+    shutil.copyfile(final, good5)
+    subprocess.run(["bash", RECV, good5, dest_x], capture_output=True)
+    stray_rel = "./primary_out/g0/jobA/seed_1000/predictions/stray_injected.txt"
+    pathlib.Path(dest_x, *stray_rel.strip("./").split("/")).write_text("smuggled")
+    smuggle = os.path.join(tmp, "smuggle.tar.zst.part")
+    subprocess.run(["bash", "-c",
+                    f"cd {json.dumps(dest_x)} && tar -chf - --no-recursion -T .ship/filelist.txt "
+                    f"./.ship/filelist.txt ./.ship/filelist.sha256 {json.dumps(stray_rel)} | zstd -3 -q > {json.dumps(smuggle)}"],
+                   capture_output=True, check=True)
+    rc, msg = recv(smuggle, str(pathlib.Path(tmp, "unpack_extra")))
+    check(g, "解包出现清单外文件 → 5（夹带），.part 保留",
+          rc == 5 and "清单外的文件" in msg and os.path.exists(smuggle), (rc, msg))
+
+    # B13 软链（可解析）：打包端按实体入包（tar -h），收包端正常转正
+    out_l = pathlib.Path(tmp, "out_link")
+    for job, seed in (("jobL", 7000), ("jobL", 7001)):
+        put(pdir(out_l, job, seed), job)
+    dd0 = pdir(out_l, "jobL", 7000)
+    (dd0 / "cif_store_7000.cif").write_text("data_real\n")          # 实体存在、不匹配清单模式
+    (dd0 / "jobL_sample_0.cif").unlink()
+    (dd0 / "jobL_sample_0.cif").symlink_to(dd0 / "cif_store_7000.cif")
+    rc, err, _ = pack(str(out_l), "ipsae", "--check")
+    check(g, "可解析软链：--check → 0 并说明按实体入包", rc == 0 and "软链按实体入包" in err, (rc, err))
+    linkp = os.path.join(tmp, "link.tar.zst.part")
+    rc, err, _ = pack(str(out_l), "ipsae", out=linkp)
+    check(g, "可解析软链：打包 → 0（tar -h）", rc == 0, (rc, err))
+    rc, msg = recv(linkp, str(pathlib.Path(tmp, "unpack_link")))
+    check(g, "可解析软链：收包 → 0 转正（解出的是实体文件）",
+          rc == 0 and not any(p.is_symlink() for p in pathlib.Path(tmp, "unpack_link").rglob("*") if ".ship" not in str(p)),
+          (rc, msg))
+
+    # B14 悬空软链：打包端明确报错（退出码 6），不再拖到收包端才暴露
+    out_d = pathlib.Path(tmp, "out_dangling")
+    for job, seed in (("jobM", 8000), ("jobM", 8001)):
+        put(pdir(out_d, job, seed), job)
+    dd1 = pdir(out_d, "jobM", 8000)
+    (dd1 / "jobM_sample_0.cif").unlink()
+    (dd1 / "jobM_sample_0.cif").symlink_to(dd1 / "gone_target.cif")   # 目标不存在
+    rc, err, _ = pack(str(out_d), "ipsae", "--check")
+    check(g, "悬空软链：--check → 6 并点名软链", rc == 6 and "悬空软链" in err and "jobM_sample_0.cif" in err, (rc, err))
+    dang = os.path.join(tmp, "dang.tar.zst.part")
+    rc, err, _ = pack(str(out_d), "ipsae", out=dang)
+    check(g, "悬空软链：打包 → 6 且不产出归档字节", rc == 6 and os.path.getsize(dang) == 0, (rc, err))
+
+    # B15 收包拒软链：外来归档（不带 -h）里混进软链成员 → 三方核对第③项拦下
+    dest_s = pathlib.Path(tmp, "unpack_sym_src")
+    good6 = os.path.join(tmp, "good6.tar.zst.part")
+    shutil.copyfile(final, good6)
+    subprocess.run(["bash", RECV, good6, str(dest_s)], capture_output=True)
+    real_cif = dest_s / "primary_out" / "g0" / "jobA" / "seed_1000" / "predictions" / "jobA_sample_0.cif"
+    sym_cif = dest_s / "primary_out" / "g0" / "jobB" / "seed_2000" / "predictions" / "jobB_sample_0.cif"
+    sym_cif.unlink()
+    sym_cif.symlink_to(real_cif)                                    # 软链目标也在包里（哈希核对能过）
+    real_txt = real_cif.read_text()
+    fl = dest_s / ".ship" / "filelist.txt"
+    hs = dest_s / ".ship" / "filelist.sha256"
+    # 哈希清单保持原样（软链读取内容与打包时一致）；filelist 不变；仅归档不带 -h → 软链保持软链
+    repack(str(dest_s), os.path.join(tmp, "sym.tar.zst.part"))
+    assert real_cif.read_text() == real_txt
+    rc, msg = recv(os.path.join(tmp, "sym.tar.zst.part"), str(pathlib.Path(tmp, "unpack_sym")))
+    check(g, "外来包含软链成员 → 5（解包存在软链），.part 保留",
+          rc == 5 and "软链" in msg, (rc, msg))
+    _ = (fl, hs)
 
 
 # ===================================================================== C. 端到端
@@ -458,7 +587,8 @@ def group_e2e(tmp: str) -> None:
     subprocess.run(f"find {slim} \\( -name '*_sample_*.cif' -o -name '*summary_confidence_sample_*.json' \\) > {old_list}",
                    shell=True, check=True)
     old = os.path.join(tmp, "old.tar.zst")
-    subprocess.run(f"tar -C {slim} -cf - -T {old_list} | zstd -3 -T0 -q > {old}", shell=True, check=True, capture_output=True)
+    subprocess.run(f"tar -C {slim} -cf - -T {old_list} | zstd -3 -T0 -q > {old}", shell=True, check=True,
+                   capture_output=True)
     unpack_old = str(pathlib.Path(tmp, "unpack_old"))
     os.makedirs(unpack_old)
     subprocess.run(f"zstd -dc {old} | tar -xf - -C {unpack_old}", shell=True, check=True)
@@ -489,7 +619,9 @@ def group_e2e(tmp: str) -> None:
     rc, msg = recv(part, unpack)
     check(g, "新流程 c：recv_check → 0，.part 转正", rc == 0 and os.path.exists(part[:-5]) and not os.path.exists(part), (rc, msg))
     rc, j, err = accept(plan["evaluation"], unpack)
-    check(g, "新流程 d：accept_check → 0，逐项配对 5/5", rc == 0 and j["n_new"] == 5 and j["n_ok"] == 5 and j["passed"], (rc, j, err))
+    check(g, "新流程 d：accept_check → 0，逐项配对 5/5（结构解析 + PAE 维度通过、无冲突）",
+          rc == 0 and j["n_new"] == 5 and j["n_ok"] == 5 and j["passed"]
+          and j["bad_structure"] == [] and j["pae_dim_mismatch"] == [] and j["conflicts"] == [], (rc, j, err))
     reg = identity.register(scn, os.path.join(tmp, "cache_new"), engine_key="primary", protocol="s05",
                             results_glob=os.path.join(unpack, "**", "*summary_confidence_sample_0.json"),
                             requests=[plan["requests"]])
@@ -572,8 +704,8 @@ def main() -> int:
         return 2
 
     tmp = tempfile.mkdtemp(prefix="rc_selftest_")
+    titles = {"A": "accept_check.py 逐项验收", "B": "pack_results.sh + recv_check.sh", "C": "端到端"}
     try:
-        titles = {"A": "accept_check.py 逐项验收", "B": "pack_results.sh + recv_check.sh", "C": "端到端"}
         for title, fn in (("A", group_accept), ("B", group_archive), ("C", group_e2e)):
             print(f"[{title}] {titles[title]}")
             fn(tmp)
