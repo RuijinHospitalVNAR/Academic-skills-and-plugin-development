@@ -1563,6 +1563,27 @@ def _test_ipsae() -> None:
         _expect_error(labeling.label, scn, thr, [pat], needle="variant", what="非法 ipSAE 口径")
         scn.data["geometry"]["ipsae"]["variant"] = "max"  # 恢复，供后续用例使用
 
+        # f2) S1 第三列 s1_ipsae（v0.9.29 形态 A）：复用 S0.5 引擎 × 体系线判三态；未设线 / PENDING /
+        #     INCOMPLETE 留空；DROP 构成晋级否决——双轴（ipTM）过门也拦（解体型 ipTM 可以很高）
+        mk("cIPDROP", 3.0, seeds=(1000, 1001, 1002))   # ipSAE(max) ≈ 0.149 < 弃置线 0.2；ipTM 0.9
+        thr_s1 = dict(thr, thresholds={**thr["thresholds"],
+                                       "s1_pool_floor": {"value": 0.1},
+                                       "s1_axis2_highconf": {"value": 0.1}},
+                      protocol={"name": "s05", "seeds": [1000, 1001, 1002]})
+        rows_s1 = {r["candidate"]: r for r in labeling.label(scn, thr_s1, [pat])}
+        v = rows_s1["cIPDROP"]
+        assert v["s1_ipsae"] == "DROP" and v["s1_in_pool"] is True and v["s1_axis2_highconf"] is True, v
+        assert v["s05"] == "DROP" and "弃置线" in v["reason"], v      # S0.5 标签同样被 ipSAE 轴压住
+        assert rows_s1["cOK"]["s1_ipsae"] == "PASS" and rows_s1["cOK"]["s1_in_pool"] is True, rows_s1["cOK"]
+        assert rows["cOK"]["s1_ipsae"] is None and rows["cOK"]["s1_in_pool"] is None, rows["cOK"]  # 阈值表无 S1 门 → 列留空
+        assert rows["cNOPAE"]["s1_ipsae"] is None and rows["cNOPAE"]["s1_in_pool"] is None, rows["cNOPAE"]
+        assert off["cOK"]["s1_ipsae"] is None, off["cOK"]            # 无 ipSAE 线的引擎 × 体系：列留空
+        csv_s1 = os.path.join(tmp, "labels_s1.csv")
+        labeling.label(scn, thr_s1, [pat], csv_path=csv_s1)
+        assert "s1_ipsae" in open(csv_s1, encoding="utf-8").readline(), open(csv_s1, encoding="utf-8").readline()
+        s1sum = labeling.summarize_labels(list(rows_s1.values()))
+        assert set(s1sum["s1_ipsae_veto"]) == {"cIPDROP", "cLOW"}, s1sum  # 两者的 median_ipsae 都在弃置线下
+
         # g) geometry：min_ipsae 判门（缺 PAE → INCOMPLETE，不静默放行）；variant 决定口径；只报告不判门
         def geo_scene(criteria: Dict[str, Any], ipsae_cfg: Dict[str, Any], name: str) -> Scenario:
             dd = _synthetic_scenario_dict()

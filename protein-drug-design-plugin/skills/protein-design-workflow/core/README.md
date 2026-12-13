@@ -191,8 +191,9 @@ label 的「缺 PAE 不静默放行」（见上文 ipSAE 一节）。**schedule 
 - **清单即预期结果集合**：已排期但没有任何结果文件 → `INCOMPLETE`（「已排期但无结果文件」）；排了多个 seed
   只返回一部分 → **`PENDING`**（补跑未齐，不下结论；`missing_seeds` 列出缺的 seed）；有结果但读数非有限 →
   `INCOMPLETE`。首轮单 seed 分诊（预期 1、返回 1）保留原 `LOW_SEEDS` 口径。整批没有匹配结果时命令返回 1，
-  `--csv` 只写表头覆盖旧文件。seed 数 <3 标 `LOW_SEEDS`。**`PENDING` / `INCOMPLETE` 行的 `s1_in_pool` 与
-  `s1_axis2_highconf` 一律为空**——下游若只筛这两列，不会把未完成或无法判定的候选提前推进；`median_iptm`
+  `--csv` 只写表头覆盖旧文件。seed 数 <3 标 `LOW_SEEDS`。**`PENDING` / `INCOMPLETE` 行的 `s1_in_pool` /
+  `s1_axis2_highconf` / `s1_ipsae` 一律为空**——下游若只筛这三列，不会把未完成或无法判定的候选提前推进；
+  `median_iptm`
   保留供查看。
 - **结果归属按引擎 / 协议 / 作业名 / seed 四重核对**：结果目录解析出的 job 名必须在清单中且引擎、协议一致，
   **目录里的 seed 必须等于清单中该作业的 seed**。放错目录的结果（如把 seed 1001 的输出塞进 seed 1000 的
@@ -287,12 +288,17 @@ ipTM 是叠合后的界面位置置信度；ipSAE（Dunbrack Lab）直接用 PAE
   候选会被判成「全部到齐」的 PASS（正确行为：缺结果记录照常合成，候选级 PENDING）。**seed 子集评估的
   预期记账**（v0.9.23）：expected 按所选子集记（`n_expected_seeds` = 子集大小），「本轮未选择」的 seed
   与「已选择但未返回」在 reason 里分开表述——2/2 的子集不再误报 2/5 PENDING；**S1 晋级信号保留完整批次
-  要求**：子集评估保留 s05 标签（便于小规模分诊）但 `s1_in_pool` / `s1_axis2_highconf` 留空，不会凭
+  要求**：子集评估保留 s05 标签（便于小规模分诊）但 `s1_in_pool` / `s1_axis2_highconf` / `s1_ipsae` 留空，不会凭
   2/5 的子集把候选推进 S1。
   登记与解析都可能以相对路径形式出现，路径比较前统一规范化——同一文件不再因写法不同被误报
   「与登记不一致」。
 - **缺 PAE 不静默放行**：第二轴启用后，一份可计算的 ipSAE 读数都没有（引擎没输出 full_data）→ `INCOMPLETE`；
   部分 seed 缺读数 → 用其余 seed 判定，`ipsae_missing_seeds` 与 `reason` 注明（可判 seed <3 同样标 `LOW_SEEDS`）。
+- **S1 第三列 `s1_ipsae`**（v0.9.29 形态 A）：复用场景 `gates.s05.ipsae` 的「引擎 × 体系」线判三态
+  PASS / REVIEW / DROP——不再需要单独的 S1 ipSAE 标定；阈值表**不含** `s1_pool_floor` / `s1_axis2_highconf`
+  任一门时列留空（阈值表无 S1 门 = 不评估 S1，与既有口径一致）。**晋级口径 = `s1_in_pool` 且
+  `s1_axis2_highconf` 且 `s1_ipsae ≠ DROP`**——ipSAE 弃置级即使 ipTM 双轴过门也否决晋级
+  （解体型 ipTM 可以很高，ipSAE 才看界面特异性）；`summarize_labels` 的 `s1_ipsae_veto` 列出被否决候选。
   只报告模式下缺 PAE 是预期情形，仅留空、不告警。
 - **PAE 文件定位不猜**（`results.full_data_path`）：缺省由 summary 文件名推得（`summary_confidence` →
   `full_data`）；带样本编号的记录只认自己的 full_data，本样本缺了就是缺，**不拿同目录别的样本的 PAE 顶替**；

@@ -460,7 +460,13 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
           engine_key: str = "primary", csv_path: Optional[str] = None,
           metric: str = "iptm", requests: Optional[List[str]] = None,
           allow_unaccepted: bool = False, protocol: Optional[str] = None) -> List[Dict[str, Any]]:
-    """返回按「候选 × 输入版本」聚合的标签行。缺结果/部分完成/缺有限读数 → 明确状态，不静默放行。"""
+    """返回按「候选 × 输入版本」聚合的标签行。缺结果/部分完成/缺有限读数 → 明确状态，不静默放行。
+
+    S1 晋级三列（v0.9.29 形态 A）：`s1_in_pool` / `s1_axis2_highconf`（ipTM 双轴布尔）之外新增
+    `s1_ipsae` 三态列——复用场景 gates.s05.ipsae 的「引擎 × 体系」线判 PASS / REVIEW / DROP；
+    未设线的引擎 × 体系、以及 PENDING / INCOMPLETE / seed 子集 / 混旧登记行一律留空 None。
+    晋级口径 = 前两列都真 且 s1_ipsae ≠ DROP（ipSAE 弃置级即使 ipTM 双轴过门也否决晋级）。
+    """
     protocol = protocol or (thresholds.get("protocol") or {}).get("name")
     if not protocol:
         raise ValueError("阈值表缺 protocol.name，且未指定 --protocol")
@@ -717,14 +723,15 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
             if missing_files:
                 reason += f"；缺 seed {missing_files}（已排期未返回）"
             row.update({**ip_cols, "median_iptm": None, "s05_iptm": None, "ipsae": None, "s05": INCOMPLETE,
-                        "s1_in_pool": None, "s1_axis2_highconf": None, "status": INCOMPLETE,
+                        "s1_in_pool": None, "s1_axis2_highconf": None, "s1_ipsae": None, "status": INCOMPLETE,
                         "reason": reason + notes})
         else:
             med = R.median_of_seed_medians(seed_readings)
             gates = {"s1_in_pool": (med >= floor) if floor is not None else None,
-                     "s1_axis2_highconf": (med >= axis2) if axis2 is not None else None}
-            # PENDING / INCOMPLETE 不给 S1 晋级信号：下游若只筛 s1_* 两列，不能提前推进未完成/无法判定的候选
-            no_gates = {"s1_in_pool": None, "s1_axis2_highconf": None}
+                     "s1_axis2_highconf": (med >= axis2) if axis2 is not None else None,
+                     "s1_ipsae": None}  # 终判分支按 ipSAE 轴三态填（形态 A：S1 第三列）
+            # PENDING / INCOMPLETE 不给 S1 晋级信号：下游若只筛 s1_* 列，不能提前推进未完成/无法判定的候选
+            no_gates = {"s1_in_pool": None, "s1_axis2_highconf": None, "s1_ipsae": None}
             if subset_active:
                 # seed 子集（v0.9.23 P2）：完整批次的晋级判定须覆盖全部计划 seed——子集评估保留
                 # s05 标签（便于小规模分诊），但 S1 晋级列留空，不会凭 2/5 的子集把候选推进 S1
@@ -764,6 +771,13 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
                 if axis_on:
                     ip_state = "DROP" if (i_d is not None and med_ip < i_d) else (
                         "REVIEW" if (i_r is not None and med_ip < i_r) else "PASS")
+                    # S1 第三列（v0.9.29 形态 A）：复用本引擎 × 体系的 ipSAE 线判三态。
+                    # 只在 S1 被评估（阈值表带 s1_pool_floor / s1_axis2_highconf 任一门）时输出——
+                    # 与「阈值表不含 S1 门则 s1_* 为空」的既有口径一致。
+                    # 晋级口径 = s1_in_pool 且 s1_axis2_highconf 且 s1_ipsae ≠ DROP——ipSAE 弃置级
+                    # 即使双轴（ipTM）过门也否决晋级（解体型 ipTM 可以很高，ipSAE 才看界面特异性）
+                    if floor is not None or axis2 is not None:
+                        gates["s1_ipsae"] = ip_state
                 state = _worse(iptm_state, ip_state)
                 reason = "seed 数 <3，标签不可靠" if len(vals) < 3 else ""
                 if ip_state in ("DROP", "REVIEW") and _AXIS_RANK[ip_state] < _AXIS_RANK[iptm_state]:
@@ -798,7 +812,7 @@ def _write_csv(path: str, rows: List[Dict[str, Any]]) -> None:
               "n_expected_seeds", "n_readings", "n_bad_readings", "n_misplaced", "n_unregistered", "missing_seeds",
               "median_iptm", "median_ipsae", "ipsae_variant", "median_ipsae_max", "median_ipsae_asym",
               "median_ipsae_min", "s05_iptm", "ipsae", "n_ipsae_seeds", "ipsae_missing_seeds",
-              "s05", "s1_in_pool", "s1_axis2_highconf", "status", "reason", "jobs"]
+              "s05", "s1_in_pool", "s1_axis2_highconf", "s1_ipsae", "status", "reason", "jobs"]
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with open(path, "w", newline="", encoding="utf-8") as fh:
         w = csv.DictWriter(fh, fieldnames=fields, extrasaction="ignore")
@@ -821,6 +835,7 @@ def summarize_labels(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     ip_down = [r["candidate"] for r in rows
                if r.get("ipsae") in ("DROP", "REVIEW")
                and _AXIS_RANK[r["ipsae"]] < _AXIS_RANK.get(r.get("s05_iptm"), len(_AXIS_RANK))]
+    s1_veto = [r["candidate"] for r in rows if r.get("s1_ipsae") == "DROP"]
     versions: Dict[str, set] = collections.defaultdict(set)
     for r in rows:
         if r.get("base_fingerprint"):
@@ -831,4 +846,5 @@ def summarize_labels(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
             "low_seed_jobs": low, "incomplete_jobs": incomplete, "pending_jobs": pending,
             "no_result_jobs": no_result, "misplaced_jobs": misplaced, "unregistered_jobs": unregistered,
             "ipsae_missing_jobs": ip_missing, "ipsae_downgraded": ip_down,
+            "s1_ipsae_veto": s1_veto,
             "multi_version_candidates": multi}

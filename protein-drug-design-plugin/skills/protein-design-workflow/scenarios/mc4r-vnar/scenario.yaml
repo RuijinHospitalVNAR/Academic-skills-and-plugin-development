@@ -248,7 +248,10 @@ gates:
       #   补跑步骤见 README「在 Mol-1 上启用 ipSAE」；定线后写 primary.binary。
       # orthogonal.ternary：只报告不判门——pN162 对照插入正构口袋（与设计的口沿表位不同），且无同型阴性的三元 PAE 数据。
   s1: {pool_floor: 0.441, axis2_highconf: 0.725, axis2_frac_min: 0.5, source: s00,
-       note: 轴二 = 主导簇内 ipTM ≥ 轴二门的单元占比 ≥ 0.5 判高置信（0.5 为结构参考，待校准）}
+       note: 轴二 = 主导簇内 ipTM ≥ 轴二门的单元占比 ≥ 0.5 判高置信（0.5 为结构参考，待校准）。
+            ipSAE 一票否决（v0.9.29 s1_ipsae 列）：复用 gates.s05.ipsae 的引擎 × 体系线——OD 批
+            （orthogonal.binary 0.150/0.453）自动生效；Mol-1 批在 gates.s05.ipsae.primary.binary
+            定线（见 README「在 Mol-1 上启用 ipSAE」）前该列留空、不否决}
   s3:
     pair_gate: null
     joint_assembly_frac_min: null

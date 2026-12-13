@@ -248,8 +248,12 @@ def cmd_label(a) -> int:
     if s.get("ipsae_missing_jobs"):
         print(f"⚠️ {len(s['ipsae_missing_jobs'])} 个候选有 seed 缺 ipSAE 读数（引擎未输出 full_data PAE，"
               f"或官方 ipsae.py 计算失败；原因见 ipsae_missing_seeds 列）: {s['ipsae_missing_jobs'][:8]}")
+    if s.get("s1_ipsae_veto"):
+        print(f"⚠️ {len(s['s1_ipsae_veto'])} 个候选 ipSAE 达弃置级（s1_ipsae=DROP）——即使 s1_in_pool / "
+              f"s1_axis2_highconf 双轴过门也不晋级: {s['s1_ipsae_veto'][:8]}")
     if s["pending_jobs"] or s["incomplete_jobs"]:
-        print("  （PENDING / INCOMPLETE 的候选 s1_in_pool 与 s1_axis2_highconf 均为空，不会被当作晋级信号）")
+        print("  （PENDING / INCOMPLETE 的候选 s1_in_pool / s1_axis2_highconf / s1_ipsae 均为空，"
+              "不会被当作晋级信号）")
     if a.csv:
         print("->", a.csv + ("" if rows else "（本轮无行，已写为仅表头；旧文件不会残留）"))
     if not rows:
