@@ -322,6 +322,8 @@
                     "variant": {"type": "string", "enum": ["max", "asym", "min"], "default": "max",
                                 "description": "本线的标定口径；必须与 geometry.ipsae.variant 一致，否则该线不生效（数值不可比）"},
                     "source": {"type": "string", "enum": ["s00", "manual"], "default": "manual"},
+                    "status": {"type": "string",
+                               "description": "线的证据状态（v0.9.30）：缺省 = 已定；provisional_discard / provisional = 暂定（如弃置线对背景池组成敏感、尚无实验回验）——数值照常生效，但文档与下游须标注「暂定」，S1 否决策略应取较宽档（drop 或 off）"},
                     "note": {"type": "string"}
                   }
                 }
@@ -338,6 +340,8 @@
             "pool_floor": {"type": ["number", "null"]},
             "axis2_highconf": {"type": ["number", "null"]},
             "axis2_frac_min": {"type": ["number", "null"], "description": "轴二判高置信所需的单元占比下限"},
+            "ipsae_veto": {"type": "string", "enum": ["drop", "review", "off"],
+                            "description": "S1 晋级的 ipSAE 否决策略（v0.9.30）：drop = 仅弃置级否决（默认）；review = 弃置级与复核级都否决；off = 不否决（s1_ipsae 仍计算并列出，供复核）；未设线的引擎 × 体系与 PENDING / INCOMPLETE 行不受任何策略影响（列留空）"},
             "source": {"type": "string", "enum": ["s00", "manual", "unset"], "default": "unset"},
             "note": {"type": "string"}
           }

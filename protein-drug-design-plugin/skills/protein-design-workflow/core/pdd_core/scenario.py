@@ -154,6 +154,16 @@ class Scenario:
             if eff_variant != "max":
                 errs.append(f"gates.s05: 不分引擎 / 体系的 ipSAE 简写线按 max 口径标定，而场景 "
                             f"geometry.ipsae.variant={eff_variant}——请改写为 gates.s05.ipsae 嵌套形式并标明口径")
+        # S1 ipSAE 否决策略（v0.9.30）：非 off 时至少要有一个引擎 × 体系设了线，否则策略空转——
+        # 典型成因：场景换了 geometry.ipsae.variant，全部线因口径不一致失效（上面已报）
+        veto = (d.get("gates", {}).get("s1") or {}).get("ipsae_veto")
+        if veto is not None and veto != "off":
+            has_line = bool((dv is not None or rv is not None)) or any(
+                (node or {}).get("discard") is not None or (node or {}).get("review") is not None
+                for per_asm in (g05.get("ipsae") or {}).values() for node in (per_asm or {}).values())
+            if not has_line:
+                errs.append(f"gates.s1.ipsae_veto={veto!r} 但 gates.s05 没有任何 ipSAE 线——否决策略空转；"
+                            "先定线（或把 ipsae_veto 设为 off）")
         # 调度策略只选择子集，不改变原协议的种子身份；近门 / 晋级只能是 ipTM 轴的门（ipSAE 不驱动补种子）
         from .calibration import SCHEDULING_GATE_KEYS
         for pname, cfg in (d.get("scheduling", {}).get("protocols", {}) or {}).items():

@@ -232,6 +232,7 @@ gates:
           review: 0.453
           variant: max        # 本线按 max 口径标定；与 geometry.ipsae.variant 不一致的线不生效（validate 拒绝）
           source: manual
+          status: provisional_discard    # v0.9.30 复核：复核线 0.453 稳定（换背景池仅 −5.8%）；弃置线对背景池组成敏感 → 暂定
           note: >
             2026-12-10 派生（官方 ipsae.py，PAE cutoff 10 / 距离 cutoff 10，口径 max = 双向取大）。
             规则与 S0.0 的 ipTM 线相同：弃置线 = 背景 P50–P60 中点，复核线 = 背景 P75–P85 中点，统计单位 = 设计
@@ -243,15 +244,23 @@ gates:
             按此线的池内分布：RFD4 池 弃置 43.5% / 复核 32.6% / PASS 23.9%；S1 池 83.3% / 5.6% / 11.1%
             （PASS = c0062 0.658、c0077 0.518）。设计级 Spearman(ipTM, ipSAE) = 0.977：两轴大体同向，
             第二轴的增量在 ipTM 过复核线而界面置信度不足的少数候选（如 RFD4 c10 / c14 / c38：ipTM 0.69–0.70、ipSAE 0.38–0.45）。
+            **⚠️ 循环论证（v0.9.30 复核）**：S1 池 18 个设计**同时参与定线与效果评价**（上面「按此线的池内分布」），
+            其 15/18 贴零又把合并背景的 P50–P60 拉低——这是合并线（0.150）比 RFD4-only 线（0.236）低 36.4% 的主因。
+            弃置线因此**只作暂定的宽松线**；复核线 0.453 两种背景池下稳定（−5.8%），可用。
+            **证据边界**：本线只经预测读数内部验证（对照分离 + 池内分布），**尚无实验阳性 / 阴性结合数据**验证
+            其灵敏度 / 特异度；「ipSAE 否决能否提高命中率」要等分歧候选（尤其 ipTM 高 / ipSAE 低）的实验结果。
+            **实验回验后必做**：区分表达失败 / 结合阴性 / 功能阴性，分别评价 ipTM、ipSAE-max、ipSAE-min 与联合判据；
+            按设计家族划分验证集（近重复序列会高估）。
             ⚠️ 只适用于 OpenDDE 二元结果；Mol-1 与三元复合物的 PAE 分布不同，不得套用。改线须人工更新本文件。
       # primary（Mol-1）：历史批次（背景 4 层 6100 份 summary + 15 份对照）全部没有 full_data PAE → 未标定、不启用。
       #   补跑步骤见 README「在 Mol-1 上启用 ipSAE」；定线后写 primary.binary。
       # orthogonal.ternary：只报告不判门——pN162 对照插入正构口袋（与设计的口沿表位不同），且无同型阴性的三元 PAE 数据。
-  s1: {pool_floor: 0.441, axis2_highconf: 0.725, axis2_frac_min: 0.5, source: s00,
+  s1: {pool_floor: 0.441, axis2_highconf: 0.725, axis2_frac_min: 0.5, ipsae_veto: drop, source: s00,
        note: 轴二 = 主导簇内 ipTM ≥ 轴二门的单元占比 ≥ 0.5 判高置信（0.5 为结构参考，待校准）。
-            ipSAE 一票否决（v0.9.29 s1_ipsae 列）：复用 gates.s05.ipsae 的引擎 × 体系线——OD 批
-            （orthogonal.binary 0.150/0.453）自动生效；Mol-1 批在 gates.s05.ipsae.primary.binary
-            定线（见 README「在 Mol-1 上启用 ipSAE」）前该列留空、不否决}
+            ipsae_veto=drop（v0.9.30，可配置）：s1_ipsae 达弃置级才否决晋级，复核级只进 s1_ipsae_review 留痕——
+            因弃置线 0.150 为**暂定**（见 gates.s05.ipsae.orthogonal.binary.note），且尚无实验数据证明否决提高命中率；
+            实验回验后可按需收紧为 review（复核级也否决）或放宽为 off。线复用 gates.s05.ipsae 的引擎 × 体系线：
+            OD 批（orthogonal.binary）自动生效；Mol-1 批在 primary.binary 定线（README「在 Mol-1 上启用 ipSAE」）前该列留空。}
   s3:
     pair_gate: null
     joint_assembly_frac_min: null

@@ -297,8 +297,14 @@ ipTM 是叠合后的界面位置置信度；ipSAE（Dunbrack Lab）直接用 PAE
 - **S1 第三列 `s1_ipsae`**（v0.9.29 形态 A）：复用场景 `gates.s05.ipsae` 的「引擎 × 体系」线判三态
   PASS / REVIEW / DROP——不再需要单独的 S1 ipSAE 标定；阈值表**不含** `s1_pool_floor` / `s1_axis2_highconf`
   任一门时列留空（阈值表无 S1 门 = 不评估 S1，与既有口径一致）。**晋级口径 = `s1_in_pool` 且
-  `s1_axis2_highconf` 且 `s1_ipsae ≠ DROP`**——ipSAE 弃置级即使 ipTM 双轴过门也否决晋级
-  （解体型 ipTM 可以很高，ipSAE 才看界面特异性）；`summarize_labels` 的 `s1_ipsae_veto` 列出被否决候选。
+  `s1_axis2_highconf` 且 `s1_ipsae` 未被策略否决**；`summarize_labels` 的 `s1_ipsae_veto` 列出被否决候选。
+- **否决策略 `gates.s1.ipsae_veto`**（v0.9.30，可配置）：`drop`（默认）= 仅弃置级否决，复核级进
+  `s1_ipsae_review` 留痕；`review` = 弃置级与复核级都否决；`off` = 不否决（`s1_ipsae` 仍计算并列出）。
+  **无论策略如何，`s1_ipsae` 非 PASS 的候选都有记录**（veto 或 review 二者之一）——ipTM / ipSAE 分歧候选
+  是最有信息量的实验对象。未设线的引擎 × 体系与 PENDING / INCOMPLETE 行不受任何策略影响（列留空）；
+  validate 拒绝「非 off 但没有任何 ipSAE 线」的空转配置。**线本身的证据状态**用线节点的 `status`
+  标注（如 `provisional_discard`）：数值照常生效，但暂定线配的否决策略应取宽档（drop / off），
+  待实验回验后再收紧。
   只报告模式下缺 PAE 是预期情形，仅留空、不告警。
 - **PAE 文件定位不猜**（`results.full_data_path`）：缺省由 summary 文件名推得（`summary_confidence` →
   `full_data`）；带样本编号的记录只认自己的 full_data，本样本缺了就是缺，**不拿同目录别的样本的 PAE 顶替**；

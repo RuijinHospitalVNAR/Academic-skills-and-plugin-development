@@ -249,8 +249,11 @@ def cmd_label(a) -> int:
         print(f"⚠️ {len(s['ipsae_missing_jobs'])} 个候选有 seed 缺 ipSAE 读数（引擎未输出 full_data PAE，"
               f"或官方 ipsae.py 计算失败；原因见 ipsae_missing_seeds 列）: {s['ipsae_missing_jobs'][:8]}")
     if s.get("s1_ipsae_veto"):
-        print(f"⚠️ {len(s['s1_ipsae_veto'])} 个候选 ipSAE 达弃置级（s1_ipsae=DROP）——即使 s1_in_pool / "
-              f"s1_axis2_highconf 双轴过门也不晋级: {s['s1_ipsae_veto'][:8]}")
+        print(f"⚠️ {len(s['s1_ipsae_veto'])} 个候选被 ipSAE 否决晋级（策略 {s.get('s1_ipsae_veto_policy')}）："
+              f"s1_ipsae 达到策略阈值——即使 s1_in_pool / s1_axis2_highconf 双轴过门也不晋级: {s['s1_ipsae_veto'][:8]}")
+    if s.get("s1_ipsae_review"):
+        print(f"  ℹ️ {len(s['s1_ipsae_review'])} 个候选 s1_ipsae 非 PASS 但未被否决（按策略留作复核记录；"
+              f"ipTM / ipSAE 分歧候选优先送实验）: {s['s1_ipsae_review'][:8]}")
     if s["pending_jobs"] or s["incomplete_jobs"]:
         print("  （PENDING / INCOMPLETE 的候选 s1_in_pool / s1_axis2_highconf / s1_ipsae 均为空，"
               "不会被当作晋级信号）")

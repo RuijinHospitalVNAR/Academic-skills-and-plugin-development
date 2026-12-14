@@ -499,6 +499,9 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
     floor_raw, axis2_raw = t.get("s1_pool_floor", {}).get("value"), t.get("s1_axis2_highconf", {}).get("value")
     floor = finite(floor_raw, "s1_pool_floor") if floor_raw is not None else None
     axis2 = finite(axis2_raw, "s1_axis2_highconf") if axis2_raw is not None else None
+    # S1 ipSAE 否决策略（v0.9.30）：drop = 仅弃置级否决（默认）；review = 弃置级与复核级都否决；
+    # off = 不否决（s1_ipsae 仍计算并列出，供复核）。未设线的引擎 × 体系与 PENDING / INCOMPLETE 不受影响。
+    ipsae_veto = scn.get("gates", "s1", "ipsae_veto", default="drop") or "drop"
     # 显式传入清单文件（哪怕为空）= 清单模式；省略 = 按作业名的兼容口径
     use_manifest = bool(requests)
     job_map = load_request_map(requests) if use_manifest else {}
@@ -793,8 +796,10 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
                     reason += (f"{'；' if reason else ''}ipSAE：seed {partial_skips} 有旧登记（登记时无 PAE/结构）"
                                f"的复跑结果未参与，按已核验读数判定")
                 low = len(vals) < 3 or (axis_on and n_ip_seeds < 3)
+                # 否决策略随行输出（v0.9.30）：summarize 从行里读策略——rows 不带场景对象
                 row.update({**ip_cols, "median_iptm": round(med, 6), "s05_iptm": iptm_state, "ipsae": ip_state,
-                            "s05": state, **gates, "status": "LOW_SEEDS" if low else "OK",
+                            "s05": state, **gates, "s1_ipsae_veto_policy": ipsae_veto,
+                            "status": "LOW_SEEDS" if low else "OK",
                             "reason": reason + notes})
         rows.append(row)
     if csv_path:
@@ -820,6 +825,15 @@ def _write_csv(path: str, rows: List[Dict[str, Any]]) -> None:
         w.writerows(sorted(rows, key=_sort_key))
 
 
+def _s1_ipsae_vetoed(state: Optional[str], policy: str) -> bool:
+    """S1 晋级的 ipSAE 否决判定（v0.9.30）：drop = 仅弃置级；review = 弃置级 + 复核级；off = 不否决。"""
+    if state == "DROP":
+        return policy in ("drop", "review")
+    if state == "REVIEW":
+        return policy == "review"
+    return False
+
+
 def summarize_labels(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     import collections
     c = collections.Counter(r["s05"] for r in rows)
@@ -835,7 +849,16 @@ def summarize_labels(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     ip_down = [r["candidate"] for r in rows
                if r.get("ipsae") in ("DROP", "REVIEW")
                and _AXIS_RANK[r["ipsae"]] < _AXIS_RANK.get(r.get("s05_iptm"), len(_AXIS_RANK))]
-    s1_veto = [r["candidate"] for r in rows if r.get("s1_ipsae") == "DROP"]
+    # S1 ipSAE 否决记录（v0.9.30）：veto = 按生效策略被否决的候选；review = s1_ipsae 非 PASS 但未被否决
+    # 的候选（review 策略下的复核级、或 off 策略下的全部非 PASS）——无论策略如何都留痕，供实验优先排序。
+    # 策略由 label() 写进每行（rows 不带场景对象）；缺字段的旧行按默认 drop
+    s1_veto, s1_ip_review = [], []
+    policies = {r.get("s1_ipsae_veto_policy") or "drop" for r in rows}
+    for r in rows:
+        if _s1_ipsae_vetoed(r.get("s1_ipsae"), r.get("s1_ipsae_veto_policy") or "drop"):
+            s1_veto.append(r["candidate"])
+        elif r.get("s1_ipsae") in ("DROP", "REVIEW"):
+            s1_ip_review.append(r["candidate"])
     versions: Dict[str, set] = collections.defaultdict(set)
     for r in rows:
         if r.get("base_fingerprint"):
@@ -846,5 +869,6 @@ def summarize_labels(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
             "low_seed_jobs": low, "incomplete_jobs": incomplete, "pending_jobs": pending,
             "no_result_jobs": no_result, "misplaced_jobs": misplaced, "unregistered_jobs": unregistered,
             "ipsae_missing_jobs": ip_missing, "ipsae_downgraded": ip_down,
-            "s1_ipsae_veto": s1_veto,
+            "s1_ipsae_veto": s1_veto, "s1_ipsae_review": s1_ip_review,
+            "s1_ipsae_veto_policy": sorted(policies)[0] if len(policies) == 1 else sorted(policies),
             "multi_version_candidates": multi}

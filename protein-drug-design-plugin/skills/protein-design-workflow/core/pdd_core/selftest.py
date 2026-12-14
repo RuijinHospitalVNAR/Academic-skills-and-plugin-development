@@ -1583,6 +1583,37 @@ def _test_ipsae() -> None:
         assert "s1_ipsae" in open(csv_s1, encoding="utf-8").readline(), open(csv_s1, encoding="utf-8").readline()
         s1sum = labeling.summarize_labels(list(rows_s1.values()))
         assert set(s1sum["s1_ipsae_veto"]) == {"cIPDROP", "cLOW"}, s1sum  # 两者的 median_ipsae 都在弃置线下
+        assert s1sum["s1_ipsae_veto_policy"] == "drop" and s1sum["s1_ipsae_review"] == ["cMID"], s1sum
+
+        # f3) 否决策略 gates.s1.ipsae_veto（v0.9.30）：review = 复核级也否决；off = 不否决但留复核记录；
+        #     策略随行输出；validate 拒绝「非 off 但没有任何 ipSAE 线」的空转配置
+        assert rows_s1["cMID"]["s1_ipsae"] == "REVIEW", rows_s1["cMID"]      # 0.2 ≤ ipSAE < 0.45
+        for policy, veto, review in (("review", {"cIPDROP", "cLOW", "cMID"}, []),
+                                     ("off", set(), ["cIPDROP", "cLOW", "cMID"]),
+                                     ("drop", {"cIPDROP", "cLOW"}, ["cMID"])):
+            scn.data["gates"]["s1"]["ipsae_veto"] = policy
+            rr = {r["candidate"]: r for r in labeling.label(scn, thr_s1, [pat])}
+            assert rr["cIPDROP"]["s1_ipsae_veto_policy"] == policy, rr["cIPDROP"]
+            ss = labeling.summarize_labels(list(rr.values()))
+            assert set(ss["s1_ipsae_veto"]) == veto and ss["s1_ipsae_review"] == review, (policy, ss)
+        scn.data["gates"]["s1"]["ipsae_veto"] = "bogus"
+        try:
+            Scenario.load(_write_scene(tmp, scn.data, name="ipsae-demo"), overrides={"SELFTEST_TMP": tmp})
+            raise AssertionError("非法 ipsae_veto 应被 schema 拒绝")
+        except ScenarioError as e:
+            assert "ipsae_veto" in str(e), e
+        scn.data["gates"]["s1"]["ipsae_veto"] = "review"
+        scn.data["gates"]["s05"].pop("ipsae_discard")     # f 块场景用简写线；全部线撤掉
+        scn.data["gates"]["s05"].pop("ipsae_review")
+        try:
+            Scenario.load(_write_scene(tmp, scn.data, name="ipsae-demo"), overrides={"SELFTEST_TMP": tmp})
+            raise AssertionError("无任何 ipSAE 线却设非 off 策略应被 validate 拒绝")
+        except ScenarioError as e:
+            assert "空转" in str(e), e
+        # 语义校验（Scenario.load 已过 schema）：空转检查落在 validate 的语义层——用 validate 入口复核一次
+        scn.data["gates"]["s05"].update({"ipsae_discard": 0.2, "ipsae_review": 0.25})
+        scn.data["gates"]["s1"].pop("ipsae_veto")
+        scn = Scenario.load(_write_scene(tmp, scn.data, name="ipsae-demo"), overrides={"SELFTEST_TMP": tmp})
 
         # g) geometry：min_ipsae 判门（缺 PAE → INCOMPLETE，不静默放行）；variant 决定口径；只报告不判门
         def geo_scene(criteria: Dict[str, Any], ipsae_cfg: Dict[str, Any], name: str) -> Scenario:

@@ -99,7 +99,7 @@ description: 蛋白质药物设计端到端工作流编排器。Use when 用户�
 | S0 生成 | **二元** (binder+受体) | boltzgen/AnewOmni（VHH/VNAR 既有路线，aneomini/boltzgen 战役实证）；RFD4 beam search（新增可选；配置与候选池规则见 [scenarios/mc4r-vnar/playbook.md](scenarios/mc4r-vnar/playbook.md) §5.8 与 [scenario.yaml](scenarios/mc4r-vnar/scenario.yaml)） | — (三元生成归因混淆+成本 1.6×, 禁) |
 | S0.5 triage | 二元 | **Mol-1 单引擎** (Ab/Ag 主场), 5s×1 (sample=1, ICC 实证伪重复) | ipTM<弃置线弃; 弃置线-复核线间触发 25s×1 复核。**两线由 S0.0 靶点阈值表给出**（v3 的 0.4/0.65 系 OD 标度仅作结构参考） |
 | S0.8 精修（**12-07 用户定稿：移到 S0.5 之后、S1 之前**） | 二元 | **RFD4 partial diffusion**（重跑比例 0.1–0.2，每亲本 3–4 个子代；仅对 S0.5 未弃置的亲本） | **家族 = 亲本 + 全部子代为筛选单位**；子代按同协议复评；原始设计与子代在 S1 用**同一套预声明的门**；S1 每家族只出 1 个代表（子代须 > 亲本 + 噪声阈值且 Mol-1/OD 双引擎同向才替换亲本）。原先放在全部筛选之后 → 无验证基准、无横向对比；**试点不做（12-07 用户决定）**；评估与衔接规则见 [scenarios/mc4r-vnar/playbook.md](scenarios/mc4r-vnar/playbook.md) §5.9 |
-| S1 双轴 | 二元 | **Mol-1+OD 各 100s×1** (OD 免模板 AB 正交) | 姿态 dominant + gate v2 (§5)。**聚类池下限与轴二高置信门由 S0.0 阈值表给出**（v3 的 0.40/0.65 系 AF3 标度仅作结构参考）；**ipSAE 一票否决**（v0.9.29 `s1_ipsae` 第三列：复用 S0.5 引擎 × 体系线判三态，DROP 级即使双轴过门也不晋级；解体型 ipTM 可以很高） |
+| S1 双轴 | 二元 | **Mol-1+OD 各 100s×1** (OD 免模板 AB 正交) | 姿态 dominant + gate v2 (§5)。**聚类池下限与轴二高置信门由 S0.0 阈值表给出**（v3 的 0.40/0.65 系 AF3 标度仅作结构参考）；**ipSAE 否决（可配置，v0.9.30）**：`s1_ipsae` 第三列复用 S0.5 引擎 × 体系线判三态，`gates.s1.ipsae_veto` = drop（默认，仅弃置级否决）/ review / off；非 PASS 候选无论策略都留痕 |
 | S2 sanity | 二元 | — | 能量伪影只 flag 不排序 (dG>+20 REU); binder↔Gs 冲突预检 |
 | S3 三元效能 | 5 链 (+Gα/Gβ/Gγ) | **Mol-1 ≥50s×1 主读 (⚠️ 初期与 OD 20s×1 双读并行, 'AF3 唯一可读 de novo' 结论对 Mol-1 未验证)** | **gate = 联合组装占比** (pair(A-B) 与 pair(R-Gα) 门由 S0.0/对照面板给出; BC-only=伪影)。⚠️ 确认 Mol-1 summary 有无 chain_pair_iptm, 无则从 PAE 算 |
 | S3.5 消融探查（可选） | 二元仅非活性模板 | 25s×1 | **单向 assay**：通过=强内在激活证据；失败不结论（α-MSH 也坍缩 0/125） |
@@ -178,8 +178,10 @@ AF3 日常不再使用 (CC-BY-NC 合规考虑 + Mol-1 实测更强)。**唯一�
 **读数聚合与调度共用「同 seed 先取中位，再对 seed 取中位」**：重复运行次数只记录、不参与晋级/近门判断。
 **清单即预期结果集合**：已排期无结果 → INCOMPLETE；排了多个 seed 只回一部分 → **PENDING**（补跑未齐，
 不下结论；`PENDING`/`INCOMPLETE` 行的 `s1_in_pool`/`s1_axis2_highconf`/`s1_ipsae` 一律为空，不被当作晋级信号；
-S1 晋级口径 = 双轴过门 **且 `s1_ipsae ≠ DROP`**（v0.9.29 形态 A：第三列复用场景 `gates.s05.ipsae` 的
-引擎 × 体系线判三态，无需单独标定；阈值表无 S1 门时整组留空）；
+S1 晋级口径 = 双轴过门 **且 `s1_ipsae` 未被策略否决**（`gates.s1.ipsae_veto`：drop 默认 = 仅弃置级否决，
+review = 复核级也否决，off = 不否决；v0.9.29 形态 A 的第三列复用场景 `gates.s05.ipsae` 的引擎 × 体系线判三态，
+无需单独标定；阈值表无 S1 门时整组留空）。**暂定线**（线节点 `status: provisional*`，如尚未经实验回验的
+ipSAE 弃置线）只配宽档策略——ipTM / ipSAE 分歧候选优先送实验，用实验区分度再决定收紧；
 首轮单 seed 分诊保留）；整批无结果 rc=1 且旧 CSV/旧几何报告被空表覆盖。
 **打标/几何传 `evaluation.jsonl`，不传 `requests.jsonl`**：`schedule` 产出两份清单——`requests.jsonl` 只有
 新提交作业（派单 + `cache` 登记用），`evaluation.jsonl` 含**已复用的历史作业 + 新提交作业**。补种子轮只拿

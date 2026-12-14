@@ -139,7 +139,7 @@ calibration:
   background: {dedup_by: binder_sequence, duplicate_policy: pool_seeds, strata: [keep6e, drop6e, a1_top3, s30_rollout]}
 gates:
   s05: {discard: 0.501, review: 0.682, source: s00}
-  s1:  {pool_floor: 0.441, axis2_highconf: 0.725, axis2_frac_min: 0.5, source: s00}
+  s1:  {pool_floor: 0.441, axis2_highconf: 0.725, axis2_frac_min: 0.5, ipsae_veto: drop, source: s00}   # ipsae_veto: drop(默认) | review | off
   # ipSAE 第二轴：按「引擎 × 体系」分别标定；没写的组合不启用（只报告）
   s05.ipsae.orthogonal.binary: {discard: 0.150, review: 0.453, source: manual}   # OD 二元；Mol-1 与三元未设线
 geometry:
@@ -170,7 +170,7 @@ refinement: {enabled: true, position: after_s05, partial_t: [0.1, 0.2], children
 | 旧口径阈值（keep_first/stratum） | 0.499 / 0.680 / 0.440 / 0.722；n=687 | 官方脚本重跑，与核心逐值对拍 |
 | 对照 | 阳性 pN162 0.8967；阴性 CD3E 0.2085、ALCAM 0.1337；分离度 +0.429 通过 | Mol-1 5 seeds |
 | 轴二门 | 背景项 0.725；阳性项 0.797 **不可用**（阳性是 VHH 且结合模式不同 → 不同型） | §7.6 同型铁律 |
-| ipSAE 第二轴（OD 二元，口径 max） | 弃置 0.150 / 复核 0.453：背景 P50 0.113 / P60 0.186 / P75 0.386 / P85 0.519（n=64 设计 = RFD4 复核池 46 + S1 100s 池 18，设计级取 seed 中位）；只用 RFD4 池为 0.236 / 0.481 | 官方 ipsae.py；对照 pN162 0.544、ALCAM 0.039、CD3E 0.030、Nb35 0.017（各 5 seeds）；设计级 Spearman(ipTM, ipSAE)=0.977 |
+| ipSAE 第二轴（OD 二元，口径 max） | 弃置 **0.150（暂定）** / 复核 0.453：背景 P50 0.113 / P60 0.186 / P75 0.386 / P85 0.519（n=64 设计 = RFD4 复核池 46 + S1 100s 池 18，设计级取 seed 中位）；只用 RFD4 池为 0.236 / 0.481 | 官方 ipsae.py；对照 pN162 0.544、ALCAM 0.039、CD3E 0.030、Nb35 0.017（各 5 seeds）；设计级 Spearman(ipTM, ipSAE)=0.977。**v0.9.30 复核**：弃置线对背景池组成敏感（RFD4-only → 合并 −36.4%），且 S1 池 18 设计同时参与定线与效果评价（循环）；复核线稳定（−5.8%）。两条线均**未经实验结合数据验证**；S1 否决策略因此取 `drop`（可配置），实验回验后按需调整 |
 | 三元 ipSAE 参考值（只报告，**不是门线**；口径 asym = binder→受体） | pN162 0.662、α-MSH 0.388、setmelanotide 0.351、SHU9119 0.021（配体对照 ipTM 却都在 0.93–0.95）；RFD4 三元 c35 0.735 / c44 0.589 / c34 0.191；早期设计集 19 个三元作业全部 0.000（ipTM 0.59–0.67） | OD 三元：对照 5 seeds、RFD4 各 20 seeds、设计集 99 份；三元无同型阴性 → 不设门 |
 | 引擎跨运行不可复现 | 同一序列+受体+MSA+seed 在不同 job 读数不同（例：seed 87231 → 0.3733 / 0.3940 / 0.3689）；运行间 SD 中位 0.0121 | 6e 与 step30_arms 对拍 |
 | OD 三元真 pN162（5 seeds × 5 samples，有效 seed n=5） | 受体叠合 RMSD 1.32 Å；**binder CA RMSD 中位 9.56 Å（6.8–10.9）**；接触复现 25/32（recall 0.78，指 32 个实验接触残基中复现 25 个，与样本数无关）；链间最小重原子距中位 1.50 Å（0.71–2.03） | 核心 `geometry` |

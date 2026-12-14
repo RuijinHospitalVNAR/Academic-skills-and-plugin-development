@@ -1,6 +1,6 @@
 name: core-selftest
 
-# 核心自检进 CI：证明「核心不含场景值」「新增场景只靠配置即可跑通」，并锁定 v0.9.29 的回归用例：
+# 核心自检进 CI：证明「核心不含场景值」「新增场景只靠配置即可跑通」，并锁定 v0.9.30 的回归用例：
 #   [2] 非法配置拒绝 19 项（含协议 samples>1：固定 s×1；含 ipSAE 线的引擎 / 体系 / 线序与「调度只看 ipTM 轴」）；
 #       [2b] 四个场景协议全部 s×1，且 scenario.yaml 全部可被 YAML 解析（行内映射下不能再跟真实键）
 #   [6] 去重 / 缓存复用 / 补种子 / 缓存归属（一果多指纹、同名多输入、计划后改输入、相对/绝对路径）/
@@ -16,8 +16,10 @@ name: core-selftest
 #       缺 PAE → INCOMPLETE、部分 seed 缺读数按其余 seed 判并注明、阈值表线优先于场景 gates；geometry 判据
 #       （min_ipsae / variant 口径 / 只报告不判门）；full_data 定位不拿别的样本顶替；
 #       门线按「引擎 × 体系」解析（不跨引擎、不跨体系）；调度近门引用 ipSAE 线被拒；
-#       S1 第三列 s1_ipsae（v0.9.29 形态 A：复用引擎 × 体系线三态，DROP 否决双轴过门；
-#       阈值表无 S1 门 / 未设线 / PENDING / INCOMPLETE 留空；CSV 表头；veto 汇总）；
+#       S1 第三列 s1_ipsae（v0.9.29 形态 A：复用引擎 × 体系线三态；阈值表无 S1 门 / 未设线 / PENDING /
+#       INCOMPLETE 留空；CSV 表头）；否决策略 gates.s1.ipsae_veto（v0.9.30：drop 默认仅弃置级、review 复核级
+#       也否决、off 不否决——非 PASS 候选无论策略都进 veto / review 留痕；非法策略被 schema 拒；
+#       非 off 但无任何 ipSAE 线的空转配置被 validate 拒）；
 #       PAE 政策（pae_required_min_seeds：≥阈值协议的请求行标注 pae_required；cache 登记缺 PAE 拒绝；
 #       inputs_glob 只计数；未达阈值不启用）；阈值表携带 ipSAE 线被拒（线只属于场景 gates，引擎 × 体系 × 口径绑定）；
 #       min 口径与口径列；PAE 覆盖下限（覆盖不足 → INCOMPLETE 无 S1 信号；显式 null = 默认 0.6）；历史复用连同
