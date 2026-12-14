@@ -71,8 +71,11 @@ python3 $CORE/pdd.py label --scenario $S --thresholds <面板目录>/s00_thresho
 #    → labels.csv 的 median_ipsae 留空、标签与以前完全一致；换了带 PAE 的新结果才会自动填上
 
 # 3b) ipSAE 第二轴：OpenDDE 二元结果（--engine orthogonal 时自动启用 gates.s05.ipsae.orthogonal.binary 的线）
+#    ⚠️ 正式筛选必须传 --requests <plan>/evaluation.jsonl（v0.9.31 P1）：兼容口径只按发现的文件计数、
+#       不知道哪些计划 seed 尚未返回——同一份 1/100 的结果，不传清单会显示 LOW_SEEDS + S1 双轴 True，
+#       传清单才是 PENDING + 三列留空。历史结果没有清单时只能当探索性报告（CLI 会打「完整性未核实」）
 python3 $CORE/pdd.py label --scenario $S --engine orthogonal --protocol s1 --thresholds <OD 的阈值表> \
-       --results '<OD 二元结果 glob>' --csv labels_od.csv
+       --results '<OD 二元结果 glob>' --requests <plan>/evaluation.jsonl --csv labels_od.csv
 # 输出多出 median_ipsae / ipsae_variant / median_ipsae_max / median_ipsae_asym / median_ipsae_min /
 #    n_ipsae_seeds / ipsae_missing_seeds；s05 = ipTM 轴与 ipSAE 轴中较差者
 # ⚠️ 复核两方向分歧大的候选：看 median_ipsae_min 与 min−max 差值（min 低 = binder 与受体对界面的自信程度不对称）；

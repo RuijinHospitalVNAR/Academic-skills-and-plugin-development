@@ -154,6 +154,12 @@ class Scenario:
             if eff_variant != "max":
                 errs.append(f"gates.s05: 不分引擎 / 体系的 ipSAE 简写线按 max 口径标定，而场景 "
                             f"geometry.ipsae.variant={eff_variant}——请改写为 gates.s05.ipsae 嵌套形式并标明口径")
+            # 简写线在多引擎 / 多体系场景会被**全部**组合读到同一条线（v0.9.31 P2）：PAE 分布跨引擎、
+            # 跨体系不可比（OD 二元的线曾泄漏给 Mol-1 三元）——这样的场景必须逐组合写明归属
+            n_eng, n_asm = len(engine_names), len(d.get("assemblies") or {})
+            if n_eng > 1 or n_asm > 1:
+                errs.append(f"gates.s05: 不分引擎 / 体系的 ipSAE 简写线在 {n_eng} 个引擎 × {n_asm} 个体系的场景里"
+                            "会被全部组合读到同一条线——请改写为 gates.s05.ipsae.<engine>.<assembly> 明确归属")
         # S1 ipSAE 否决策略（v0.9.30）：非 off 时至少要有一个引擎 × 体系设了线，否则策略空转——
         # 典型成因：场景换了 geometry.ipsae.variant，全部线因口径不一致失效（上面已报）
         veto = (d.get("gates", {}).get("s1") or {}).get("ipsae_veto")

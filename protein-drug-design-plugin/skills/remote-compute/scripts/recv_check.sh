@@ -68,4 +68,4 @@ N=$(wc -l < "$DEST/.ship/filelist.txt")
 sha256sum "$PART" | sed "s|  .*|  $(basename "$FINAL")|" > "$FINAL.sha256"
 mv "$PART" "$FINAL"
 echo "回传确认: $FINAL（$N 个结果文件，解包于 $DEST；归档哈希见 $FINAL.sha256）"
-echo "下一步: accept_check.py 按清单逐项验收（含结构与 PAE 可用性），全绿后再 cache 登记 / 清理远端原件"
+echo "下一步: accept_check.py --need <打包档位> 按清单逐项验收（含结构与 PAE 可用性），全绿后再 cache 登记 / 清理远端原件"

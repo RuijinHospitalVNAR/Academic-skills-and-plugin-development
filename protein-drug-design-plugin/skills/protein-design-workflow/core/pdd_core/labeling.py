@@ -720,6 +720,9 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
                                "n_readings": n_readings, "n_bad_readings": n_bad,
                                "n_misplaced": n_misplaced, "n_unregistered": n_unregistered,
                                "missing_seeds": _seeds_text(missing_files),
+                               # 否决策略随**每一行**输出（含 PENDING / INCOMPLETE 行）：summarize 从行里读策略，
+                               # 只在终判分支写会让未判行的缺字段被当成默认 drop、汇总出两种策略
+                               "s1_ipsae_veto_policy": ipsae_veto,
                                "jobs": ";".join(sorted(jobs_of.get(key, set())))}
         if not vals:
             reason = NO_RESULT if (n_readings == 0 and base_fp is not None) else "无非有限读数"
@@ -777,9 +780,10 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
                     # S1 第三列（v0.9.29 形态 A）：复用本引擎 × 体系的 ipSAE 线判三态。
                     # 只在 S1 被评估（阈值表带 s1_pool_floor / s1_axis2_highconf 任一门）时输出——
                     # 与「阈值表不含 S1 门则 s1_* 为空」的既有口径一致。
-                    # 晋级口径 = s1_in_pool 且 s1_axis2_highconf 且 s1_ipsae ≠ DROP——ipSAE 弃置级
-                    # 即使双轴（ipTM）过门也否决晋级（解体型 ipTM 可以很高，ipSAE 才看界面特异性）
-                    if floor is not None or axis2 is not None:
+                    # 三列同一口径（v0.9.31 P1）：seed 子集 / 未确认旧登记已把前两列清空，第三列同样留空——
+                    # 否则下游只筛 s1_ipsae 会把未确认完整的候选当成晋级信号。
+                    # 晋级口径 = s1_in_pool 且 s1_axis2_highconf 且 s1_ipsae 未被策略否决
+                    if not (subset_active or n_unconfirmed) and (floor is not None or axis2 is not None):
                         gates["s1_ipsae"] = ip_state
                 state = _worse(iptm_state, ip_state)
                 reason = "seed 数 <3，标签不可靠" if len(vals) < 3 else ""
@@ -796,9 +800,8 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
                     reason += (f"{'；' if reason else ''}ipSAE：seed {partial_skips} 有旧登记（登记时无 PAE/结构）"
                                f"的复跑结果未参与，按已核验读数判定")
                 low = len(vals) < 3 or (axis_on and n_ip_seeds < 3)
-                # 否决策略随行输出（v0.9.30）：summarize 从行里读策略——rows 不带场景对象
                 row.update({**ip_cols, "median_iptm": round(med, 6), "s05_iptm": iptm_state, "ipsae": ip_state,
-                            "s05": state, **gates, "s1_ipsae_veto_policy": ipsae_veto,
+                            "s05": state, **gates,
                             "status": "LOW_SEEDS" if low else "OK",
                             "reason": reason + notes})
         rows.append(row)
@@ -851,24 +854,34 @@ def summarize_labels(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
                and _AXIS_RANK[r["ipsae"]] < _AXIS_RANK.get(r.get("s05_iptm"), len(_AXIS_RANK))]
     # S1 ipSAE 否决记录（v0.9.30）：veto = 按生效策略被否决的候选；review = s1_ipsae 非 PASS 但未被否决
     # 的候选（review 策略下的复核级、或 off 策略下的全部非 PASS）——无论策略如何都留痕，供实验优先排序。
-    # 策略由 label() 写进每行（rows 不带场景对象）；缺字段的旧行按默认 drop
-    s1_veto, s1_ip_review = [], []
-    policies = {r.get("s1_ipsae_veto_policy") or "drop" for r in rows}
-    for r in rows:
-        if _s1_ipsae_vetoed(r.get("s1_ipsae"), r.get("s1_ipsae_veto_policy") or "drop"):
-            s1_veto.append(r["candidate"])
-        elif r.get("s1_ipsae") in ("DROP", "REVIEW"):
-            s1_ip_review.append(r["candidate"])
+    # 策略由 label() 写进每行（rows 不带场景对象）；缺字段的旧行按默认 drop。
+    # 「新增淘汰」单列（v0.9.31）：veto 里只有**前两列原本都过门**的才算 ipSAE 带来的新增淘汰——
+    # 前两列本就失败 / 留空的 DROP 不在此列，不得把「本来就不过」算成 ipSAE 的功劳或代价。
+    # 多版本候选带版本标识（candidate@指纹前 8 位），同一候选的不同输入版本不混为一个名字
     versions: Dict[str, set] = collections.defaultdict(set)
     for r in rows:
         if r.get("base_fingerprint"):
             versions[r["candidate"]].add(r["base_fingerprint"])
+
+    def _tag(r: Dict[str, Any]) -> str:
+        fp = r.get("base_fingerprint")
+        return f"{r['candidate']}@{fp[:8]}" if fp and len(versions[r["candidate"]]) > 1 else r["candidate"]
+
+    s1_veto, s1_newly, s1_ip_review = [], [], []
+    policies = {r.get("s1_ipsae_veto_policy") or "drop" for r in rows}
+    for r in rows:
+        if _s1_ipsae_vetoed(r.get("s1_ipsae"), r.get("s1_ipsae_veto_policy") or "drop"):
+            s1_veto.append(_tag(r))
+            if r.get("s1_in_pool") is True and r.get("s1_axis2_highconf") is True:
+                s1_newly.append(_tag(r))
+        elif r.get("s1_ipsae") in ("DROP", "REVIEW"):
+            s1_ip_review.append(_tag(r))
     multi = {cand: sorted(v) for cand, v in versions.items() if len(v) > 1}
     return {"n": len(rows), "DROP": c["DROP"], "REVIEW": c["REVIEW"], "PASS": c["PASS"],
             "PENDING": c[PENDING], "INCOMPLETE": c[INCOMPLETE],
             "low_seed_jobs": low, "incomplete_jobs": incomplete, "pending_jobs": pending,
             "no_result_jobs": no_result, "misplaced_jobs": misplaced, "unregistered_jobs": unregistered,
             "ipsae_missing_jobs": ip_missing, "ipsae_downgraded": ip_down,
-            "s1_ipsae_veto": s1_veto, "s1_ipsae_review": s1_ip_review,
+            "s1_ipsae_veto": s1_veto, "s1_ipsae_newly_vetoed": s1_newly, "s1_ipsae_review": s1_ip_review,
             "s1_ipsae_veto_policy": sorted(policies)[0] if len(policies) == 1 else sorted(policies),
             "multi_version_candidates": multi}

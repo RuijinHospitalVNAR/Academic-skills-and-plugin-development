@@ -267,17 +267,19 @@ ssh -i <DEPLOY_KEY_PATH> -p <REMOTE_PORT> <USER>@<REMOTE_HOST> \
 # ② 本机收包：zstd -t → 解包 → 逐项 SHA-256 核对，全部通过 .part 才转正为 results.tar.zst
 bash skills/remote-compute/scripts/recv_check.sh results.tar.zst.part <unpack_root>
 
-# ③ 按清单逐项验收（引擎 × 协议 × 作业 × seed × sample）：列缺失 / 额外 / 缺结构 / 缺 PAE；通过后再 cache 登记
+# ③ 按清单逐项验收（引擎 × 协议 × 作业 × seed × sample）：列缺失 / 额外 / 缺结构 / 结构不可用 / 缺 PAE /
+#    PAE 维度 / 原子数组 / 归属冲突；--need 与打包档位一致；通过后再 cache 登记
 python3 skills/remote-compute/scripts/accept_check.py --scenario <scenarios/<id>/> \
-    --requests <plan>/evaluation.jsonl --root <unpack_root>
+    --requests <plan>/evaluation.jsonl --root <unpack_root> --need <need>
 ```
 
 退出码：`pack_results.sh` 2 用法 / 3 没有任何 summary / 4 配对产物不全 / 6 悬空软链；`recv_check.sh` 2 前提不满足 /
 3 包截断或损坏 / 4 解包失败 / 5 逐项不符（SHA-256 不符、**清单 ↔ 哈希清单覆盖不一致、解包出现清单外文件或软链**）；
-`accept_check.py` 1 不通过 / 2 输入错误。
+`accept_check.py` 1 不通过 / 2 输入错误（含**空评估清单**——空输入下任何包都会 0/0 通过，那是输入错误不是验收通过；
+非空清单全部 `reused=True` 才是「全部复用」：通过但注明「无新结果可验」，夹带照拦）。
 
-- **改过这三个脚本就跑回归**：`python3 skills/remote-compute/scripts/selftest_rc.py`（合成数据：逐项验收 31 项 /
-  打包收包 33 项 / 端到端 11 项，CI 同跑）；本机有 Docker 时加 `--docker <含 python3 的镜像>` 复现 §2.7 的
+- **改过这三个脚本就跑回归**：`python3 skills/remote-compute/scripts/selftest_rc.py`（合成数据：逐项验收 40 项 /
+  打包收包 34 项 / 端到端 11 项，CI 同跑）；本机有 Docker 时加 `--docker <含 python3 的镜像>` 复现 §2.7 的
   `docker stop` 语义（8 项）
 
 - **为什么不能只看 `zstd -t`**：`tar … | zstd` 管道里 `tar` 因清单文件缺失报错时，管道退出码和 `zstd -t` 仍都是 0，
@@ -289,9 +291,17 @@ python3 skills/remote-compute/scripts/accept_check.py --scenario <scenarios/<id>
   AF3 等布局（场景 `results.layout` / `full_data_glob` 不同）先改脚本顶部的模式再用。`accept_check.py` 走核心的
   布局解析，不限布局
 - **可用性核对（不止「文件在、哈希对」）**：`accept_check.py` **实际解析结构**（复用核心 geometry 的 Biopython 入口：
-  空 CIF / 截断 / 写坏 → 「结构不可用」——这类文件打包收包哈希全过，到几何 / ipSAE 才炸），并把 PAE 方阵维度与
-  **结构的 token 数**（全链聚合物残基总数）核对——2×2 占位矩阵能过「有效方阵」，ipSAE 一算就报错，验收就拦。
-  这两项 + 逐项配对**决定该批能否作为清理依据**（§2.7）
+  空 CIF / 截断 / 写坏 → 「结构不可用」——这类文件打包收包哈希全过，到几何 / ipSAE 才炸），**核对体系声明的链
+  全部在**（链 id 错位 / 缺链的 CIF 能过解析与 token 计数，到 ipSAE 按链对取读数才报错），并把 PAE 方阵维度与
+  **结构的 token 数**、`atom_plddt` 长度与**结构原子数**核对——2×2 占位矩阵 / 截短的原子数组都能过「有效方阵」，
+  ipSAE 一算就报错，验收就拦。**这两项只要包里带了 full_data 就查，不受「要不要 PAE」门控**；JSON 的
+  `checks_executed` / `checks_skipped` 列出实际执行与按档位跳过的检查，「验收通过」可被追问。
+  这些 + 逐项配对**决定该批能否作为清理依据**（§2.7）
+- **打包档位透传**：`accept_check.py --need <need>` 用 `pack_results.sh` 同一个档位——`summary` ≙ `--summary-only`
+  （跳结构 / 维度），`ipsae` ≙ `--require-pae`。不传档位时按清单行 / 场景线判定要不要 PAE，但**带了 full_data 的
+  错维度照样点名**（没人要求 PAE 时它只是不该出现在包里的坏文件）
+- **结构只认本作业的文件**：目录里混入别作业的同编号 CIF（共用目录 / 拷错位置）→ 核心 `scan_records` 不认领、
+  按缺结构报；打包端的配对核对同样只认 `<job>_sample_<n>.cif`——两头都不拿别家文件顶替
 - **一份物理结果只认领一次**：同一结果文件被清单里两行（同名同 seed 的 s05 + s1 是典型，合并历史清单时出现）同时
   认领时，明确报「归属冲突」，不再两边都算通过。同名同 seed 的多行若五元组相同（历史复跑）仍只算一份；
   历史复用行带登记 `result_path`，不参与认领。冲突未解决前不登记、不清理
@@ -375,8 +385,12 @@ ps -o pid,user,etime,cmd -p <PID> && kill <PID>
 | 一个作业报 2/2 通过但包里只有一份结果 | 同名同 seed 被两个协议的清单行认领 | 每份结果只认领一次，其余报「归属冲突」 |
 | 收包转正了，但清单里有文件没有哈希记录 | `sha256sum -c` 只核对哈希清单里有的条目 | `recv_check.sh` 三方核对（清单 ↔ 哈希 ↔ 解包产物） |
 | 收包端 SHA-256 失败，源头是软链 | 源端 CIF 是软链、目标没随包 | 打包端 `tar -h` 落实体；悬空软链退出码 6 |
+| 验收 0/0 通过，结果明明在 | 评估清单是空文件 | 空清单 = 输入错误（退出码 2）；传 schedule 产出的 evaluation.jsonl |
+| 验收通过，下游用了别的作业的 CIF | 同目录混入别作业的同编号 CIF | 只认 `<job>_sample_<n>.cif`；对不出唯一一份按缺结构报 |
+| 验收通过，ipSAE 报链对 / 原子数组错 | CIF 链 id 错位或 `atom_plddt` 截短 | 验收核对必需链 + `atom_plddt` 长度 = 结构原子数 |
+| 没人要求 PAE，错维度却默认通过 | 维度核对被「要不要 PAE」门控 | 带了 full_data 就查；`--need` 透传档位；看 `checks_executed` |
 
-完整排错索引（127 条，含 v0.9.26 / v0.9.27 复核新增；引擎相关症状给指路）见 [references/troubleshooting.md](references/troubleshooting.md)。
+完整排错索引（135 条，含 v0.9.26 / 27 / 29 复核新增；引擎相关症状给指路）见 [references/troubleshooting.md](references/troubleshooting.md)。
 
 ## 4. Agent 行为自律（执行远端任务时）
 

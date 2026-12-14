@@ -215,6 +215,12 @@ def cmd_label(a) -> int:
     unit = "候选×输入版本（按 --requests 归并首轮+补跑）" if a.requests else "作业名（未给 --requests 的兼容口径）"
     print(f"{s['n']} 个{unit}: DROP {s['DROP']} / REVIEW {s['REVIEW']} / PASS {s['PASS']} / "
           f"PENDING {s['PENDING']} / INCOMPLETE {s['INCOMPLETE']}")
+    if not a.requests:
+        # v0.9.31 P1：兼容口径按发现的文件计数，不知道哪些计划 seed 尚未返回——S1 三列只反映「已到的」
+        print("⚠️ 未提供 --requests：按作业名兼容口径，**完整性未核实**——s1_in_pool / s1_axis2_highconf / "
+              "s1_ipsae 只反映已发现的结果文件，不知道哪些计划 seed 尚未返回（1/100 也会显示 LOW_SEEDS + "
+              "双轴 True）。正式晋级须传 evaluation.jsonl 重新打标（未返回的 seed 会让三列留空），"
+              "或提供独立的完整性证据；不要把协议总 seed 数硬套到按需补跑的批次")
     # 统计与核验同口径（v0.9.21/22）：只统计 / 核验本次选中的引擎、协议与 seed（与 label 的读取范围一致）
     proto_seeds = (thr.get("protocol") or {}).get("seeds")
     n_reused_files = len(labeling.reused_result_inputs(a.requests or [], engine_key=a.engine,
@@ -249,8 +255,11 @@ def cmd_label(a) -> int:
         print(f"⚠️ {len(s['ipsae_missing_jobs'])} 个候选有 seed 缺 ipSAE 读数（引擎未输出 full_data PAE，"
               f"或官方 ipsae.py 计算失败；原因见 ipsae_missing_seeds 列）: {s['ipsae_missing_jobs'][:8]}")
     if s.get("s1_ipsae_veto"):
+        newly = s.get("s1_ipsae_newly_vetoed", [])
         print(f"⚠️ {len(s['s1_ipsae_veto'])} 个候选被 ipSAE 否决晋级（策略 {s.get('s1_ipsae_veto_policy')}）："
-              f"s1_ipsae 达到策略阈值——即使 s1_in_pool / s1_axis2_highconf 双轴过门也不晋级: {s['s1_ipsae_veto'][:8]}")
+              f"即使 s1_in_pool / s1_axis2_highconf 双轴过门也不晋级: {s['s1_ipsae_veto'][:8]}")
+        print(f"  其中 {len(newly)} 个属于**新增淘汰**（前两列原本都过门、仅因 ipSAE 被否决）——评价 ipSAE "
+              f"增量价值只看这一组: {newly[:8]}")
     if s.get("s1_ipsae_review"):
         print(f"  ℹ️ {len(s['s1_ipsae_review'])} 个候选 s1_ipsae 非 PASS 但未被否决（按策略留作复核记录；"
               f"ipTM / ipSAE 分歧候选优先送实验）: {s['s1_ipsae_review'][:8]}")

@@ -306,6 +306,67 @@ def group_accept(tmp: str) -> None:
     check(g, "文本输出给出重跑开关",
           r.returncode == 1 and "运行端带了 PAE 开关（--need_atom_confidence true）" in r.stdout, r.stdout[-400:])
 
+    # A8 空清单 ≠ 全部复用（v0.9.31 P1）：空 evaluation.jsonl 下任何包都会 0/0 通过——改为输入错误；
+    #    非空清单全部 reused=True 才是「全部复用」：通过但明确说明「无新结果可验」
+    ev_empty = str(pathlib.Path(tmp, "evEmpty.jsonl"))
+    open(ev_empty, "w").close()
+    rc, j, err = run(s_a, ev_empty, str(root_b))
+    check(g, "空评估清单 → 退出码 2（不是 0/0 通过）", rc == 2 and j is None and "评估清单为空" in err, (rc, err))
+    ev_allreused = str(pathlib.Path(tmp, "evAllReused.jsonl"))
+    manifest(ev_allreused, [{"job_name": "jobD", "seed": 4000, "reused": True}])   # rootD2 只有 jobD 4000，无夹带
+    rc, j, err = run(s_a, ev_allreused, str(root_d2))
+    check(g, "全部复用的非空清单 → 通过且 all_reused=True、n_new=0",
+          rc == 0 and j["all_reused"] is True and j["n_new"] == 0, (rc, j, err))
+    r = subprocess.run([sys.executable, ACCEPT, "--scenario", s_a, "--requests", ev_allreused, "--root", str(root_d2),
+                        "--set", f"SELFTEST_TMP={tmp}"], capture_output=True, text=True)
+    check(g, "全部复用的文本输出明确「无新结果可验」", "全部为历史复用" in r.stdout, r.stdout[-300:])
+    # 全部复用 + 包里有清单外结果 → 仍按夹带拦（「无新结果」不等于不查夹带）
+    rc, j, err = run(s_a, ev_allreused, str(root_b))
+    check(g, "全部复用但包里有清单外结果 → 不通过（夹带照拦）", rc == 1 and len(j["extra"]) == 3, (rc, j and j["extra"]))
+
+    # A9 必需链（v0.9.31 P1）：CIF 可解析、token 数对、PAE 维度对，但体系声明的链缺一条 → 结构不可用
+    root_i = pathlib.Path(tmp, "rootI")
+    result(root_i, "jobI", 7100, cif=True, pae="good")
+    cp = root_i / "primary_out" / "g0" / "jobI" / "seed_7100" / "predictions" / "jobI_sample_0.cif"
+    cp.write_text(cp.read_text().replace(" B ", " C "))        # 链 B 改名 C：体系需要 {A, B}，结构里是 {A, C}
+    ev_i = str(pathlib.Path(tmp, "evI.jsonl"))
+    manifest(ev_i, [{"job_name": "jobI", "seed": 7100, "pae_required": True}])
+    rc, j, err = run(s_a, ev_i, str(root_i))
+    check(g, "缺必需链 → 结构不可用（why 点名缺的链），不通过",
+          rc == 1 and len(j["bad_structure"]) == 1 and "缺必需链 ['B']" in j["bad_structure"][0]["why"], (rc, j and j["bad_structure"]))
+
+    # A10 原子数组截短（v0.9.31 P1）：方阵维度对、链齐，但 atom_plddt 比结构原子数短 → 官方 ipsae.py 必报错
+    root_j = pathlib.Path(tmp, "rootJ")
+    result(root_j, "jobJ", 7200, cif=True, pae="good")
+    fp = root_j / "primary_out" / "g0" / "jobJ" / "seed_7200" / "predictions" / "jobJ_full_data_sample_0.json"
+    d_json = json.loads(fp.read_text())
+    d_json["atom_plddt"] = d_json["atom_plddt"][:-3]
+    fp.write_text(json.dumps(d_json))
+    ev_j = str(pathlib.Path(tmp, "evJ.jsonl"))
+    manifest(ev_j, [{"job_name": "jobJ", "seed": 7200, "pae_required": True}])
+    rc, j, err = run(s_a, ev_j, str(root_j))
+    check(g, "atom_plddt 截短 → PAE 原子数组不符，不通过",
+          rc == 1 and len(j["pae_atoms_mismatch"]) == 1 and j["pae_atoms_mismatch"][0]["structure_atoms"] > 0
+          and j["pae_atoms_mismatch"][0]["n_atoms"] == j["pae_atoms_mismatch"][0]["structure_atoms"] - 3, (rc, j, err))
+
+    # A11 档位透传（v0.9.31 P2）：清单 / 场景都没要求 PAE 时，错维度的 full_data 不能默认通过；
+    #     --need summary = 精简包（跳结构 / 维度）；--need ipsae = 要求 PAE；checks_executed 列出实际执行项
+    root_k = pathlib.Path(tmp, "rootK")
+    result(root_k, "jobK", 7300, cif=True, pae="small")        # 2×2 合法方阵 vs 4 token：没有任何依据要求 PAE
+    ev_k = str(pathlib.Path(tmp, "evK.jsonl"))
+    manifest(ev_k, [{"job_name": "jobK", "seed": 7300}])
+    rc, j, err = run(s_a, ev_k, str(root_k))
+    check(g, "无任何依据要求 PAE：包里带了错维度 full_data 仍被点名（不默认通过）",
+          rc == 1 and len(j["pae_dim_mismatch"]) == 1 and "PAE 方阵合法" in " ".join(j["checks_executed"]), (rc, j, err))
+    rc, j, err = run(s_a, ev_k, str(root_k), "--need", "summary")
+    check(g, "--need summary → 跳过结构 / 维度核对（精简包口径）通过，checks_skipped 列明",
+          rc == 0 and j["need"] == "summary" and any("PAE 维度" in s for s in j["checks_skipped"]), (rc, j, err))
+    result(root_k, "jobK", 7301, cif=True)                      # 没有 full_data 的新结果
+    manifest(ev_k, [{"job_name": "jobK", "seed": 7300}, {"job_name": "jobK", "seed": 7301}])
+    rc, j, err = run(s_a, ev_k, str(root_k), "--need", "ipsae")
+    check(g, "--need ipsae → 等同 --require-pae：缺 full_data 的结果报缺 PAE",
+          rc == 1 and {x[0][3] for x in j["no_pae"]} == {7301} and "--require-pae" in j["no_pae"][0][1], (rc, j and j["no_pae"]))
+
 
 # ===================================================================== B. pack / recv
 def group_archive(tmp: str) -> None:
@@ -358,7 +419,12 @@ def group_archive(tmp: str) -> None:
     (d3 / "jobC_summary_confidence_sample_0.json").write_text('{"iptm": 0.9}')
     (d3 / "jobC_sample_1.cif").write_text("data_x\n")
     rc, err, _ = pack(str(d3.parents[3]), "struct", "--check")
-    check(g, "样本编号错位：--check struct → 4，点名缺 cif(_sample_0)", rc == 4 and "cif(_sample_0)" in err, (rc, err))
+    check(g, "样本编号错位：--check struct → 4，点名缺 jobC_sample_0.cif",
+          rc == 4 and "缺 jobC_sample_0.cif" in err, (rc, err))
+    # B3b 别作业的同编号 CIF 顶替（v0.9.31）：目录里只有 jobOTHER_sample_0.cif → 配对核对不当成自家的
+    os.rename(d3 / "jobC_sample_1.cif", d3 / "jobOTHER_sample_0.cif")
+    rc, err, _ = pack(str(d3.parents[3]), "struct", "--check")
+    check(g, "别作业同编号 CIF：--check struct → 4（不拿别家文件顶替）", rc == 4 and "缺 jobC_sample_0.cif" in err, (rc, err))
 
     # B4 正常打包 + 收包
     good = os.path.join(tmp, "good.tar.zst.part")

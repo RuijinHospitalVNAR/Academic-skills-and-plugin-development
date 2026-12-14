@@ -220,7 +220,9 @@ label 的「缺 PAE 不静默放行」（见上文 ipSAE 一节）。**schedule 
   同一个 `predictions/` 目录，文件名带 `_sample_N`。目录里存在带样本编号的结构时，**只认与本样本编号一致的
   CIF**；找不到就把 `structure` 留空——该样本进入 INCOMPLETE（`missing` 注明「缺本样本的结构文件」），
   **不会把 sample 0 的 CIF 分配给 sample 1**。目录本身是单样本（AF3 的 `seed-<s>_sample-<n>/`，CIF 文件名
-  不带编号）时直接取。有 summary 但缺结构的记录一律保留，不静默跳过；`--all-samples` 的分析因此不会再被
+  不带编号）时直接取。**同编号 CIF 只认本作业的文件**（v0.9.31）：带作业名的布局（mol1 / opendde）要求 CIF
+  文件名前缀 = 本作业名——目录里混入的别作业同编号 CIF（共用目录 / 拷错位置）不认领，对不出唯一一份
+  （真重复）留空；「别拿别的样本顶替」与「别拿别的作业顶替」是同一条原则。有 summary 但缺结构的记录一律保留，不静默跳过；`--all-samples` 的分析因此不会再被
   「只有 sample 0 有 CIF」的情形污染。
 - 「已启用且对该角色适用」的判据缺读数才算 INCOMPLETE；显式关闭（null）、仅报告、参照类判据不在
   `applies_to` 内的指标不参与判定。
@@ -294,10 +296,19 @@ ipTM 是叠合后的界面位置置信度；ipSAE（Dunbrack Lab）直接用 PAE
   「与登记不一致」。
 - **缺 PAE 不静默放行**：第二轴启用后，一份可计算的 ipSAE 读数都没有（引擎没输出 full_data）→ `INCOMPLETE`；
   部分 seed 缺读数 → 用其余 seed 判定，`ipsae_missing_seeds` 与 `reason` 注明（可判 seed <3 同样标 `LOW_SEEDS`）。
-- **S1 第三列 `s1_ipsae`**（v0.9.29 形态 A）：复用场景 `gates.s05.ipsae` 的「引擎 × 体系」线判三态
-  PASS / REVIEW / DROP——不再需要单独的 S1 ipSAE 标定；阈值表**不含** `s1_pool_floor` / `s1_axis2_highconf`
-  任一门时列留空（阈值表无 S1 门 = 不评估 S1，与既有口径一致）。**晋级口径 = `s1_in_pool` 且
-  `s1_axis2_highconf` 且 `s1_ipsae` 未被策略否决**；`summarize_labels` 的 `s1_ipsae_veto` 列出被否决候选。
+- **S1 第三列 `s1_ipsae`**（v0.9.29 形态 A）：复用场景 `gates.s05.ipsae` 的同引擎、同体系、同口径既有门线
+  判三态 PASS / REVIEW / DROP（当前复用既有线，**独立验证待完成**）；阈值表**不含** `s1_pool_floor` /
+  `s1_axis2_highconf` 任一门时列留空（阈值表无 S1 门 = 不评估 S1，与既有口径一致）。
+  **三列同一留空口径**（v0.9.31 P1）：seed 子集 / 未确认旧登记 / PENDING / INCOMPLETE 行三列**全空**
+  （修复前终判分支只看「有没有 S1 门」，把 ip_state 写回第三列——前两列空、第三列 PASS）。
+  **晋级口径 = `s1_in_pool` 且 `s1_axis2_highconf` 且 `s1_ipsae` 未被策略否决**。
+  **前两列是候选级预筛**：同一个候选级 ipTM 中位数分别对两个门值比较，不是结构分析规范 §5 gate v2 的
+  「主导簇收敛 + 簇内高置信占比」双轴本身——正式双轴若在外部脚本计算，须按（候选, base_fingerprint,
+  引擎, 协议, 体系）关联，未关联的候选保留待判。
+- **汇总口径**（v0.9.31）：`s1_ipsae_veto` = 按策略被否决的全部候选；`s1_ipsae_newly_vetoed` = 其中
+  **前两列原本都过门**的（评价 ipSAE 的增量价值只看这一组——前两列本就失败的 DROP 不算 ipSAE 的功劳或代价）；
+  `s1_ipsae_review` = 非 PASS 但未被否决的（REVIEW 不触发自动否决，报告与 PASS 分开）。多版本候选带
+  版本标识 `candidate@指纹前 8 位`。
 - **否决策略 `gates.s1.ipsae_veto`**（v0.9.30，可配置）：`drop`（默认）= 仅弃置级否决，复核级进
   `s1_ipsae_review` 留痕；`review` = 弃置级与复核级都否决；`off` = 不否决（`s1_ipsae` 仍计算并列出）。
   **无论策略如何，`s1_ipsae` 非 PASS 的候选都有记录**（veto 或 review 二者之一）——ipTM / ipSAE 分歧候选

@@ -909,6 +909,24 @@ def _test_multi_seed_history() -> None:
         assert ixx[1]["structure"] is None, ixx
         assert ixx[10]["structure"] and ixx[10]["structure"].endswith("jobIX_sample_10.cif"), ixx
         assert R._sample_index("a_sample_10.cif") == 10 and R._sample_index("a_model.cif") is None
+        # ---- v0.9.31 P1：同编号 CIF 混入别的作业（共用目录 / 拷错位置）----
+        # ① 目录里只有「别的作业」的同编号 CIF、本作业的 CIF 不在 → 不拿别家文件顶替（修复前：sorted 首个）
+        os.remove(os.path.join(ms_dir, "jobIX_sample_10.cif"))
+        open(os.path.join(ms_dir, "jobOTHER_sample_10.cif"), "w").close()
+        ix2 = {r["sample"]: r for r in R.scan_records(os.path.join(tmp, "idx_out"), od, sample=None)
+               if r["job"] == "jobIX"}
+        assert ix2[10]["structure"] is None, ix2[10]
+        # ② 本作业与别作业的同编号 CIF 都在 → 按作业名前缀精确认领本作业那份
+        open(os.path.join(ms_dir, "jobIX_sample_10.cif"), "w").close()
+        ix3 = {r["sample"]: r for r in R.scan_records(os.path.join(tmp, "idx_out"), od, sample=None)
+               if r["job"] == "jobIX"}
+        assert ix3[10]["structure"] and ix3[10]["structure"].endswith("jobIX_sample_10.cif"), ix3[10]
+        # ③ 两份都带本作业前缀（真重复）→ 歧义不猜
+        os.remove(os.path.join(ms_dir, "jobOTHER_sample_10.cif"))
+        open(os.path.join(ms_dir, "jobIX_sample_10_copy.cif"), "w").close()   # 编号 10、前缀同为 jobIX_
+        ix4 = {r["sample"]: r for r in R.scan_records(os.path.join(tmp, "idx_out"), od, sample=None)
+               if r["job"] == "jobIX"}
+        assert ix4[10]["structure"] is None, ix4[10]
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -1584,18 +1602,31 @@ def _test_ipsae() -> None:
         s1sum = labeling.summarize_labels(list(rows_s1.values()))
         assert set(s1sum["s1_ipsae_veto"]) == {"cIPDROP", "cLOW"}, s1sum  # 两者的 median_ipsae 都在弃置线下
         assert s1sum["s1_ipsae_veto_policy"] == "drop" and s1sum["s1_ipsae_review"] == ["cMID"], s1sum
+        # 「新增淘汰」口径（v0.9.31）：只收前两列原本都过门的——前两列本就失败的 DROP 不算 ipSAE 的增量
+        assert set(s1sum["s1_ipsae_newly_vetoed"]) == {"cIPDROP", "cLOW"}, s1sum
+        mk("cBOTHFAIL", 3.0, seeds=(1000, 1001, 1002))                   # ipSAE 弃置级 + ipTM 也低
+        for s in (1000, 1001, 1002):
+            p = os.path.join(out, "primary_out", "shard_g0", "cBOTHFAIL", f"seed_{s}", "predictions",
+                             "cBOTHFAIL_summary_confidence_sample_0.json")
+            json.dump({"iptm": 0.05}, open(p, "w"))
+        rows_s1 = {r["candidate"]: r for r in labeling.label(scn, thr_s1, [pat])}
+        bf = rows_s1["cBOTHFAIL"]
+        assert bf["s1_in_pool"] is False and bf["s1_axis2_highconf"] is False and bf["s1_ipsae"] == "DROP", bf
+        s1sum = labeling.summarize_labels(list(rows_s1.values()))
+        assert "cBOTHFAIL" in s1sum["s1_ipsae_veto"] and "cBOTHFAIL" not in s1sum["s1_ipsae_newly_vetoed"], s1sum
 
         # f3) 否决策略 gates.s1.ipsae_veto（v0.9.30）：review = 复核级也否决；off = 不否决但留复核记录；
         #     策略随行输出；validate 拒绝「非 off 但没有任何 ipSAE 线」的空转配置
         assert rows_s1["cMID"]["s1_ipsae"] == "REVIEW", rows_s1["cMID"]      # 0.2 ≤ ipSAE < 0.45
-        for policy, veto, review in (("review", {"cIPDROP", "cLOW", "cMID"}, []),
-                                     ("off", set(), ["cIPDROP", "cLOW", "cMID"]),
-                                     ("drop", {"cIPDROP", "cLOW"}, ["cMID"])):
+        for policy, veto, review in (("review", {"cIPDROP", "cLOW", "cMID", "cBOTHFAIL"}, []),
+                                     ("off", set(), ["cBOTHFAIL", "cIPDROP", "cLOW", "cMID"]),
+                                     ("drop", {"cIPDROP", "cLOW", "cBOTHFAIL"}, ["cMID"])):
             scn.data["gates"]["s1"]["ipsae_veto"] = policy
             rr = {r["candidate"]: r for r in labeling.label(scn, thr_s1, [pat])}
             assert rr["cIPDROP"]["s1_ipsae_veto_policy"] == policy, rr["cIPDROP"]
             ss = labeling.summarize_labels(list(rr.values()))
             assert set(ss["s1_ipsae_veto"]) == veto and ss["s1_ipsae_review"] == review, (policy, ss)
+            assert ss["s1_ipsae_veto_policy"] == policy, ss    # 策略对全部行一致（含 INCOMPLETE 行）
         scn.data["gates"]["s1"]["ipsae_veto"] = "bogus"
         try:
             Scenario.load(_write_scene(tmp, scn.data, name="ipsae-demo"), overrides={"SELFTEST_TMP": tmp})
@@ -1614,6 +1645,31 @@ def _test_ipsae() -> None:
         scn.data["gates"]["s05"].update({"ipsae_discard": 0.2, "ipsae_review": 0.25})
         scn.data["gates"]["s1"].pop("ipsae_veto")
         scn = Scenario.load(_write_scene(tmp, scn.data, name="ipsae-demo"), overrides={"SELFTEST_TMP": tmp})
+
+        # f4) 未确认旧登记 + S1 门（v0.9.31 P1）：4 条新结果齐、1 条旧复用记录对应文件缺失（未确认）→
+        #     三列全空、不进 veto / review 汇总（修复前：前两列空、第三列照写 PASS / DROP）
+        for s in (1000, 1001, 1002, 1003):
+            mk("cUNC", 0.3, seeds=(s,))
+        ev_unc = os.path.join(tmp, "ev_unc.jsonl")
+        new_rows = [{"job_name": "cUNC", "id": "cUNC", "protocol": "s05", "engine_key": "primary",
+                     "assembly": "binary", "seed": s, "reused": False} for s in (1000, 1001, 1002, 1003)]
+        legacy_row = {"job_name": "cUNC_old", "id": "cUNC", "protocol": "s05", "engine_key": "primary",
+                      "assembly": "binary", "reused": True, "result_path": os.path.join(tmp, "ghost_unc.json")}
+        with open(ev_unc, "w", encoding="utf-8") as fh:
+            for r in new_rows + [legacy_row]:
+                fh.write(json.dumps(r) + "\n")
+        thr_unc = dict(thr_s1, protocol={"name": "s05", "seeds": [1000, 1001, 1002, 1003]})
+        unc = labeling.label(scn, thr_unc, [pat], requests=[ev_unc])[0]
+        assert unc["n_readings"] == 4 and unc["s05"] == "PASS" and unc["ipsae"] == "PASS", unc   # 分诊列保留
+        assert unc["s1_in_pool"] is None and unc["s1_axis2_highconf"] is None and unc["s1_ipsae"] is None, unc
+        unc_sum = labeling.summarize_labels([unc])
+        assert unc_sum["s1_ipsae_veto"] == [] and unc_sum["s1_ipsae_review"] == [], unc_sum
+        # 对照：去掉旧记录 → 三列恢复（证明留空来自未确认旧记录，而非别的原因）
+        with open(ev_unc, "w", encoding="utf-8") as fh:
+            for r in new_rows:
+                fh.write(json.dumps(r) + "\n")
+        unc2 = labeling.label(scn, thr_unc, [pat], requests=[ev_unc])[0]
+        assert unc2["s1_in_pool"] is True and unc2["s1_ipsae"] == "PASS", unc2
 
         # g) geometry：min_ipsae 判门（缺 PAE → INCOMPLETE，不静默放行）；variant 决定口径；只报告不判门
         def geo_scene(criteria: Dict[str, Any], ipsae_cfg: Dict[str, Any], name: str) -> Scenario:
@@ -2300,6 +2356,16 @@ def _test_ipsae() -> None:
         assert u_row["s05"] == "PASS" and u_row["s1_in_pool"] is None \
             and u_row["s1_axis2_highconf"] is None, u_row           # 子集不给 S1 晋级信号
         assert "仅评估 seed 子集" in u_row["reason"] and "未选择、非缺失" in u_row["reason"], u_row["reason"]
+        # v0.9.31 P1 回归：阈值表**带 S1 门**时，子集的第三列同样留空——修复前终判分支只看「有没有 S1 门」
+        # 又把 ip_state 写回 s1_ipsae（前两列空、第三列 PASS），只筛 s1_ipsae 的下游会把子集当晋级信号
+        thr_u_s1 = dict(thr_u, thresholds={**thr_u["thresholds"],
+                                           "s1_pool_floor": {"value": 0.1}, "s1_axis2_highconf": {"value": 0.1}})
+        u_s1 = next(r for r in labeling.label(scn_p2, thr_u_s1, glob_o[:1], requests=[ev_s05, ev_s1], protocol="s05")
+                    if r["protocol"] == "s05")
+        assert u_s1["s1_in_pool"] is None and u_s1["s1_axis2_highconf"] is None and u_s1["s1_ipsae"] is None, u_s1
+        assert u_s1["s05"] == "PASS" and u_s1["ipsae"] == "PASS", u_s1     # 普通 ipsae / s05 保留供分诊
+        u_sum = labeling.summarize_labels([u_s1])
+        assert u_sum["s1_ipsae_veto"] == [] and u_sum["s1_ipsae_review"] == [], u_sum
         # 子集评估不被子集外的损坏打断（此行在修复前会抛「内容已改变」）
         recs_u = geometry.collect_records(scn_p2, os.path.join(tmp, "rerun_a"), engine_key="primary",
                                           requests=[ev_s05, ev_s1], allowed_seeds=[1000, 1001],
@@ -2646,6 +2712,14 @@ def run(verbose: bool = True) -> int:
         "ipSAE 弃置线不小于复核线": lambda d: d["gates"]["s05"].update(
             {"ipsae": {"primary": {"binary": {"discard": 0.6, "review": 0.5}}}}),
         "ipSAE 简写弃置线不小于复核线": lambda d: d["gates"]["s05"].update({"ipsae_discard": 0.6, "ipsae_review": 0.5}),
+        # v0.9.31 P2：多引擎 / 多体系场景用简写线 → 全部组合读到同一条线（修复前通过校验）
+        "ipSAE 简写线用于多引擎场景": lambda d: (
+            d["engines"].update({"orthogonal": {**d["engines"]["primary"], "name": "DemoEngine2", "dialect": "opendde"}}),
+            d["gates"]["s05"].update({"ipsae_discard": 0.2, "ipsae_review": 0.3})),
+        "ipSAE 简写线用于多体系场景": lambda d: (
+            d["assemblies"].update({"ternary": {"chains": d["assemblies"]["binary"]["chains"] + [
+                {"id": "C", "role": "effector", "source": "target"}]}}),
+            d["gates"]["s05"].update({"ipsae_discard": 0.2, "ipsae_review": 0.3})),
     }
     import yaml
     bad_root = tempfile.mkdtemp(prefix="pdd_bad_")

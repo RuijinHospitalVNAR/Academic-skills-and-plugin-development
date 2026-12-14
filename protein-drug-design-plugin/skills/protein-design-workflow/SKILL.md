@@ -179,8 +179,12 @@ AF3 日常不再使用 (CC-BY-NC 合规考虑 + Mol-1 实测更强)。**唯一�
 **清单即预期结果集合**：已排期无结果 → INCOMPLETE；排了多个 seed 只回一部分 → **PENDING**（补跑未齐，
 不下结论；`PENDING`/`INCOMPLETE` 行的 `s1_in_pool`/`s1_axis2_highconf`/`s1_ipsae` 一律为空，不被当作晋级信号；
 S1 晋级口径 = 双轴过门 **且 `s1_ipsae` 未被策略否决**（`gates.s1.ipsae_veto`：drop 默认 = 仅弃置级否决，
-review = 复核级也否决，off = 不否决；v0.9.29 形态 A 的第三列复用场景 `gates.s05.ipsae` 的引擎 × 体系线判三态，
-无需单独标定；阈值表无 S1 门时整组留空）。**暂定线**（线节点 `status: provisional*`，如尚未经实验回验的
+review = 复核级也否决，off = 不否决；`s1_ipsae` 复用场景 `gates.s05.ipsae` 的同引擎、同体系、同口径既有门线
+判三态——**独立验证待完成**；阈值表无 S1 门时整组留空）。**两列 `s1_in_pool` / `s1_axis2_highconf` 是候选级
+预筛**（同一个候选级 ipTM 中位数分别对两个门值比较），不是 §5 gate v2 的「主导簇收敛 + 簇内高置信占比」
+双轴本身——正式双轴若在外部脚本计算，须按（候选, 输入版本 base_fingerprint, 引擎, 协议, 体系）关联，
+未关联的候选保留待判、不得凭预筛列晋级。**三列同一留空口径**：seed 子集 / 未确认旧登记 / PENDING / INCOMPLETE
+一律全空。**暂定线**（线节点 `status: provisional*`，如尚未经实验回验的
 ipSAE 弃置线）只配宽档策略——ipTM / ipSAE 分歧候选优先送实验，用实验区分度再决定收紧；
 首轮单 seed 分诊保留）；整批无结果 rc=1 且旧 CSV/旧几何报告被空表覆盖。
 **打标/几何传 `evaluation.jsonl`，不传 `requests.jsonl`**：`schedule` 产出两份清单——`requests.jsonl` 只有

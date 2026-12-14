@@ -61,16 +61,18 @@ check_symlinks() {
   fi
 }
 
-# 逐份 summary 核对配对产物：同样本编号的 cif / full_data 必须在同目录（不拿别的样本顶替）
+# 逐份 summary 核对配对产物：同样本编号的 cif / full_data 必须在**同目录**且**文件名带本作业名前缀**
+# （不拿别的样本、也不拿别的作业的文件顶替——与核心 scan_records / accept_check 的认领规则一致，v0.9.31）
 check_pairs() {
-  local n_bad=0 n_seen=0 s d sfx n miss
+  local n_bad=0 n_seen=0 s d sfx n miss job
   while IFS= read -r s; do
     case "$s" in *_summary_confidence_sample_*.json) ;; *) continue ;; esac   # 只以 summary 为基准逐份核对
     n_seen=$((n_seen + 1))
     d=$(dirname "$s"); sfx=${s#*_summary_confidence_sample_}; n=${sfx%.json}
+    job=${s##*/}; job=${job%_summary_confidence_sample_*}      # 作业名 = summary 文件名的前缀
     miss=""
     if [ "$NEED" != summary ]; then
-      compgen -G "$d/*_sample_$n.cif" >/dev/null || miss="$miss cif(_sample_$n)"
+      compgen -G "$d/${job}_sample_$n.cif" >/dev/null || miss="$miss ${job}_sample_$n.cif"
     fi
     if [ "$NEED" = ipsae ]; then
       compgen -G "$d/*full_data_sample_$n.json" >/dev/null || miss="$miss full_data(_sample_$n)"

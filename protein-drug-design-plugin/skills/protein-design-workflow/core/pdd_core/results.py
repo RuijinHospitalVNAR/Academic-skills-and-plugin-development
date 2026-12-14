@@ -152,6 +152,13 @@ def scan_records(root: str, engine: Dict[str, Any], allowed_seeds: Optional[Iter
             indexed = [(s, i) for s, i in indexed if i is not None]
             if smp is not None and indexed:
                 hit = [s for s, i in indexed if i == smp]
+                job_name = m.groupdict().get("job")
+                if job_name:
+                    # 带作业名的布局（mol1 / opendde：CIF = <job>_sample_N.cif）只认文件名前缀 = 本作业名的——
+                    # 目录里混入的**别作业**同编号 CIF（共用目录 / 拷错位置）不认领（v0.9.31 P1：修复前
+                    # 取 sorted 首个）；对不出唯一一份（没前缀 / 前缀相同的多份）→ 歧义不猜，留空
+                    exact = [s for s in hit if os.path.basename(s).startswith(job_name + "_")]
+                    hit = exact if len(exact) == 1 else []
                 struct = hit[0] if hit else None
             elif indexed:
                 struct = None  # summary 不带样本编号却面对多样本目录：无法确定对应哪个结构，不猜

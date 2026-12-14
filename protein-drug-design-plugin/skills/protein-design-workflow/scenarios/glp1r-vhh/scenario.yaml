@@ -288,9 +288,11 @@ geometry:
       当时没开 `--need_atom_confidence true`、没有 full_data → 这些结果 median_ipsae 留空、不影响判定。
       ⚠️ **绝对值跨引擎不可比**：同一个 WT（59-2）在 ESMFold2 基准 0.608、AF3 基准 0.526——门线必须按引擎各自标定。
       既有先例：C5 用 ipSAE > 0.1 剔除解体型（binder 飘离、ipSAE≈0）；C1 的 ipSAE 门曾因本库 full_data 缺失被撤。
-      要启用 S0.5 第二轴：先确认本批结果都带 PAE，再在 gates.s05 填 ipsae_discard / ipsae_review（source=manual）——
+      要启用 S0.5 第二轴：先确认本批结果都带 PAE，再在 gates.s05.ipsae.<engine>.<assembly> 逐组合填线
+      （source=manual，口径须与 variant 一致；本场景多体系，**不要**用不分引擎 / 体系的 ipsae_discard / ipsae_review
+      简写——v0.9.31 起简写在多引擎 / 多体系场景被 validate 拒绝）——
       任一轴越线即降级，缺 PAE 的候选会被判 INCOMPLETE（不静默放行）。设线后 S1 晋级同步获得 s1_ipsae 否决列
-      （v0.9.29：复用同一条引擎 × 体系线，阈值表需带 S1 门）。
+      （复用同引擎、同体系、同口径的既有门线；独立验证待完成。阈值表需带 S1 门）。
   notes: >
     本场景几何门**尚未标定**：仅启用口袋漂离判据（15 Å）。
     可用锚点：`pred/1-inputs/ref_6x18.pdb`（GLP-1 + GLP1R）与 `ref_5e94.pdb`（Fab + GLP1R）
