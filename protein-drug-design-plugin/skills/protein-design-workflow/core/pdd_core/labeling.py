@@ -98,15 +98,23 @@ def load_request_map(request_paths: List[str], scn: Optional[Scenario] = None
     **同一四元组的多行先核对体系与输入身份**（v0.9.34 P1-2）：体系不同或指纹不同一律拒绝（带清单文件名与
     行号），不再「主字段取第一行」——结果与行顺序、多份清单的传入顺序无关；体系与指纹都一致的多份历史
     测量照常全部保留。
+    **同一四元组不得同时出现「本轮新提交」与「历史复用」两种身份**（v0.9.35 P1-2）：归属有歧义（新结果与
+    登记路径无法区分）时拒绝并指出冲突行——修复前沿用首行的 `reused`，合并首轮与复用轮清单时标签随
+    `--requests` 顺序翻转（10 条读数 / 0.50 / REVIEW ↔ 5 条 / 0.90 / PASS）。指纹一条有一条无同样拒绝。
+    **明确被替代的旧作业从清单里整体移除**（v0.9.35 P2-§3）：补跑行 `superseded` 点名的旧作业名不再计入
+    预期集合、不再合成缺失记录（合并首轮与补跑轮清单时几何不再多报一条 seed 缺失）。
     """
     out: Dict[ManifestKey, Dict[str, Any]] = {}
     for req in _iter_requests(request_paths):
         name = req.get("job_name")
         if not name:
             raise ValueError(f"请求清单缺少 job_name: {req.get('id')!r}")
+        for key in ("id", "protocol", "engine_key"):       # 缺字段给明确诊断（不抛 KeyError）
+            if key not in req:
+                raise ValueError(f"清单行 {req.get('_line', '?')} 缺少 {key}（job_name={name!r}）")
         seed = _req_seed(req)
         mk = (req.get("engine_key"), req.get("protocol"), name, seed)
-        row = {"id": req["id"], "protocol": req["protocol"], "engine_key": req["engine_key"],
+        row = {"id": req["id"], "job_name": name, "protocol": req["protocol"], "engine_key": req["engine_key"],
                "assembly": _effective_assembly(scn, req), "fingerprint": req.get("fingerprint"),
                "base_fingerprint": req.get("base_fingerprint"), "seed": seed,
                "reused": bool(req.get("reused")),
@@ -118,16 +126,45 @@ def load_request_map(request_paths: List[str], scn: Optional[Scenario] = None
         if prev is None:
             out[mk] = {**row, "rows": [row]}
             continue
-        if prev.get("fingerprint") != row.get("fingerprint"):
+        prev_fp, row_fp = prev.get("fingerprint"), row.get("fingerprint")
+        if (prev_fp is None) != (row_fp is None):
+            raise ValueError(f"请求清单中作业 {name!r}（seed {seed}）的登记一条带输入指纹、一条不带，无法确认"
+                             f"来源，拒绝归并（{prev.get('_line')} 与 {row.get('_line')}）——"
+                             "旧式缺指纹记录与新版记录混用时无法核对归属；请用最新完整清单")
+        if prev_fp != row_fp:
             raise ValueError(f"请求清单中作业 {name!r}（seed {seed}）对应多个输入指纹，拒绝归并："
-                             f"{str(prev.get('fingerprint'))[:12]}… 与 {str(row.get('fingerprint'))[:12]}…"
+                             f"{str(prev_fp)[:12]}… 与 {str(row_fp)[:12]}…"
                              f"（{prev.get('_line')} 与 {row.get('_line')}）")
         if prev.get("assembly") is not None and row.get("assembly") is not None \
                 and prev["assembly"] != row["assembly"]:
             raise ValueError(f"请求清单中作业 {name!r}（seed {seed}）对应多个体系（{prev['assembly']!r} 与 "
                              f"{row['assembly']!r}），拒绝归并（{prev.get('_line')} 与 {row.get('_line')}）——"
                              "同一作业只能对应一个体系；合并清单前先核对同一作业的协议与体系")
+        if prev["reused"] != row["reused"]:
+            raise ValueError(f"请求清单中作业 {name!r}（seed {seed}）同时出现「本轮新提交」与「历史复用」两种"
+                             f"身份，拒绝归并（{prev.get('_line')} 与 {row.get('_line')}）——同一作业的归属有"
+                             "歧义（新结果与登记路径无法区分）；请使用覆盖本轮新提交与历史复用项的最新完整 "
+                             "evaluation.jsonl，不要合并首轮与复用轮清单")
         prev["rows"].append(row)
+    dropped = superseded_keys(out)
+    if dropped:
+        out = {k: v for k, v in out.items() if k not in dropped}
+    return out
+
+
+def superseded_keys(job_map: Dict[ManifestKey, Dict[str, Any]]) -> Set[ManifestKey]:
+    """明确被替代的旧作业（v0.9.35 P2-§3）：补跑行 `superseded` 里点名的 (引擎, 协议, 作业名, seed)。
+
+    这些键整体从清单里移除——不计入预期集合、不合成缺失记录、不按登记路径读取。作业名精确匹配，
+    同 seed 的**合法独立复跑**（另一个作业名）不受影响。
+    """
+    out: Set[ManifestKey] = set()
+    for meta in job_map.values():
+        for row in meta["rows"]:
+            for entry in row.get("superseded") or []:
+                name = entry.get("job_name") if isinstance(entry, dict) else None
+                if name and row.get("seed") is not None:
+                    out.add((meta["engine_key"], meta["protocol"], name, int(row["seed"])))
     return out
 
 

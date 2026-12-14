@@ -42,6 +42,11 @@
                体系不同或输入指纹不同同样退出码 2 并列出冲突行——修复前同一键取**最后一行的体系**: 先三元后二元
                5/5 通过、对调则 0/5, 验收与打标还能各自采用不同体系。现在结论与行顺序、多份清单的传入顺序无关;
                体系与指纹都一致的多份历史测量照常保留
+  * **同一键不得混用「本轮新提交」与「历史复用」两种身份(v0.9.35 P1-2)** = 归属有歧义(新结果与登记路径无法
+               区分)即退出码 2 并列出冲突行; 指纹一条有一条无同样拒绝——修复前沿用首行的 reused, 合并首轮与
+               复用轮清单时标签随 --requests 顺序翻转(10 条读数 / 0.50 / REVIEW ↔ 5 条 / 0.90 / PASS)。
+               请使用覆盖本轮新提交与历史复用项的最新完整 evaluation.jsonl; 不同协议、不同 seed 与多条合法
+               复用登记(指纹一致)的合并照常保留
   * 结构不可用 = CIF 在但解析失败 / 没有聚合物残基(空文件、截断、写坏的 CIF), **或体系声明的链缺了**
                (链 id 错位 / 缺链的 CIF 能过解析与 token 计数, 到 ipSAE 按链对取读数才报错)。**实际解析**
                (复用核心 geometry 的 Biopython MMCIFParser), 不只查存在性——空 CIF 能过打包收包,
@@ -299,6 +304,17 @@ def main() -> int:
         if len(fps) > 1:
             manifest_problems.append(f"同一作业 {tag[2]!r}（seed {tag[3]}，{tag[0]}/{tag[1]}）在清单里出现多个输入指纹 "
                                      f"（行: {lines_txt}）——归属不明，拒绝验收")
+        # v0.9.35 P1-2 / P2：同一键不得混用「本轮新提交」与「历史复用」两种身份（归属有歧义：新结果与登记路径
+        # 无法区分）；指纹一条有一条无同样拒绝——与核心 label / geometry 同一口径
+        if len({bool(r["reused"]) for r in group}) > 1:
+            manifest_problems.append(f"同一作业 {tag[2]!r}（seed {tag[3]}，{tag[0]}/{tag[1]}）在清单里同时出现"
+                                     f"「本轮新提交」与「历史复用」两种身份（行: {lines_txt}）——归属有歧义，"
+                                     "请使用覆盖本轮新提交与历史复用项的最新完整 evaluation.jsonl，不要合并"
+                                     "首轮与复用轮清单")
+        fps_all = [r.get("fingerprint") for r in group]
+        if any(f is None for f in fps_all) and any(f is not None for f in fps_all):
+            manifest_problems.append(f"同一作业 {tag[2]!r}（seed {tag[3]}，{tag[0]}/{tag[1]}）的登记一条带输入指纹、"
+                                     f"一条不带（行: {lines_txt}）——无法确认来源，拒绝验收")
     if manifest_problems:
         print("输入错误: 清单行无法验收:", file=sys.stderr)
         for p in manifest_problems[:12]:

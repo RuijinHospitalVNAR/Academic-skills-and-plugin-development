@@ -3002,6 +3002,209 @@ def _test_cli_cross_protocol() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+# ============================================================
+# 6e) 顺序无关：缓存顺序 / 清单顺序 / 被替代作业 / 异常登记诊断（v0.9.35）
+# ============================================================
+def _test_order_independence() -> None:
+    from . import identity, scheduling
+    tmp = tempfile.mkdtemp(prefix="pdd_order_")
+    try:
+        chains = {"A": 30, "B": 30}
+        seeds = [1000, 1001, 1002, 1003, 1004]
+
+        def scene(ipsae: bool) -> str:
+            """同一目录、同一 id（指纹含 scenario id），只切换 ipSAE 门（门不进指纹）"""
+            d = _synthetic_scenario_dict()
+            g = {"discard": 0.5, "review": 0.8, "source": "manual"}
+            if ipsae:
+                g["ipsae"] = {"primary": {"binary": {"discard": 0.2, "review": 0.45, "variant": "max"}}}
+            d["gates"] = {"s05": g, "s1": {"source": "s00"}}
+            return _write_scene(tmp, d, name="selftest-demo")
+
+        def result(root: str, job: str, seed: int, iptm: float, *, pae: bool = True, cif: bool = True) -> None:
+            dd = os.path.join(root, "primary_out", "g0", job, f"seed_{seed}", "predictions")
+            os.makedirs(dd, exist_ok=True)
+            with open(os.path.join(dd, f"{job}_summary_confidence_sample_0.json"), "w", encoding="utf-8") as fh:
+                json.dump({"iptm": iptm, "ptm": iptm}, fh)
+            if cif:
+                _write_mmcif(os.path.join(dd, f"{job}_sample_0.cif"), chains)
+            if pae:
+                _write_full_data(os.path.join(dd, f"{job}_full_data_sample_0.json"), chains, 0.3, 4.0)
+
+        def jsonl(path: str) -> List[Dict[str, Any]]:
+            with open(path, encoding="utf-8") as fh:
+                return [json.loads(line) for line in fh if line.strip()]
+
+        cand = os.path.join(tmp, "cand.csv")
+        with open(cand, "w", encoding="utf-8") as fh:
+            fh.write("id,sequence\nord,M" + "A" * 109 + "\n")
+        thr = {"scenario": "selftest-demo", "engine_key": "primary",
+               "protocol": {"name": "s05", "seeds": seeds}, "status": "ready", "accepted": True,
+               "thresholds": {"s05_discard": {"value": 0.5}, "s05_review": {"value": 0.8}}}
+
+        # ---- A：两份缓存指向同一 summary（路径与哈希都相同）；旧登记无原料、新登记有原料 ----
+        #      修复前「哪个缓存在前」决定复用哪条：旧在前 → 提示 5 个 seed 需补原料 / INCOMPLETE
+        scn_off = Scenario.load(scene(False), overrides={"SELFTEST_TMP": tmp})
+        plan = scheduling.plan(scn_off, cand, os.path.join(tmp, "plan"), protocol="s05")
+        rows = jsonl(plan["requests"])
+        assert len(rows) == 5, rows
+        root = os.path.join(tmp, "out")
+        for r in rows:
+            result(root, r["job_name"], r["seed"], 0.9, pae=False)       # 历史结果当时缺 full_data
+        glob = os.path.join(root, "**", "*summary_confidence_sample_0.json")
+        inputs = os.path.join(tmp, "inputs")
+        os.makedirs(inputs, exist_ok=True)
+        for r in rows:
+            shutil.copyfile(r["input"], os.path.join(inputs, os.path.basename(r["input"])))
+        old_cache = identity.register(scn_off, os.path.join(tmp, "cache_old"), engine_key="primary",
+                                      protocol="s05", results_glob=glob,
+                                      inputs_glob=os.path.join(inputs, "*.json"))["cache"]
+        for r in rows:                                                     # 恢复配套文件后重新登记（启用门）
+            dd = os.path.join(root, "primary_out", "g0", r["job_name"], f"seed_{r['seed']}", "predictions")
+            _write_full_data(os.path.join(dd, f"{r['job_name']}_full_data_sample_0.json"), chains, 0.3, 4.0)
+        scn_on = Scenario.load(scene(True), overrides={"SELFTEST_TMP": tmp})
+        new_cache = identity.register(scn_on, os.path.join(tmp, "cache_new"), engine_key="primary",
+                                      protocol="s05", results_glob=glob, requests=[plan["requests"]])["cache"]
+        merged = os.path.join(tmp, "merged.jsonl")
+        merged_rev = os.path.join(tmp, "merged_rev.jsonl")
+        with open(merged, "w", encoding="utf-8") as fh:
+            for src in (old_cache, new_cache):
+                fh.write(open(src, encoding="utf-8").read())
+        with open(merged_rev, "w", encoding="utf-8") as fh:
+            for src in (new_cache, old_cache):
+                fh.write(open(src, encoding="utf-8").read())
+        outcomes = []
+        for i, (tag, caches) in enumerate((("旧在前", [old_cache, new_cache]), ("新在前", [new_cache, old_cache]),
+                                           ("单文件旧在前", [merged]), ("单文件新在前", [merged_rev]))):
+            p = scheduling.plan(scn_on, cand, os.path.join(tmp, f"planA{i}"), protocol="s05", cache_paths=caches)
+            r0 = labeling.label(scn_on, thr, [glob], requests=[p["evaluation"]])[0]
+            outcomes.append((len(p["cache_audit"]), p["evaluation_reused_jobs"], p["submissions"],
+                             json.dumps(p.get("ipsae_rerun_seeds"), sort_keys=True),
+                             r0["status"], r0["s05"], r0["n_readings"]))
+        assert len(set(outcomes)) == 1, outcomes          # 体检结论 / 复用数 / 补跑数 / ipsae_rerun / 打标一致
+        assert outcomes[0][1] == 5 and outcomes[0][2] == 0 and outcomes[0][4] == "OK", outcomes
+
+        # ---- B：同一路径改写后重新登记 —— 两种顺序都必须给出同一结论 ----
+        for what in ("summary", "full_data", "cif"):
+            base = os.path.join(tmp, f"b_{what}")
+            shutil.copytree(root, base)
+            tgt = rows[0]
+            dd = os.path.join(base, "primary_out", "g0", tgt["job_name"], f"seed_{tgt['seed']}", "predictions")
+            bglob = os.path.join(base, "**", "*summary_confidence_sample_0.json")
+            c1 = identity.register(scn_on, os.path.join(tmp, f"c1_{what}"), engine_key="primary", protocol="s05",
+                                   results_glob=bglob, requests=[plan["requests"]])["cache"]
+            if what == "summary":
+                with open(os.path.join(dd, f"{tgt['job_name']}_summary_confidence_sample_0.json"), "w",
+                          encoding="utf-8") as fh:
+                    json.dump({"iptm": 0.5}, fh)
+            elif what == "full_data":
+                _write_full_data(os.path.join(dd, f"{tgt['job_name']}_full_data_sample_0.json"), chains, 0.9, 9.0)
+            else:
+                _write_mmcif(os.path.join(dd, f"{tgt['job_name']}_sample_0.cif"), {"A": 31, "B": 30})
+            c2 = identity.register(scn_on, os.path.join(tmp, f"c2_{what}"), engine_key="primary", protocol="s05",
+                                   results_glob=bglob, requests=[plan["requests"]])["cache"]
+            for i, caches in enumerate(([c1, c2], [c2, c1])):
+                out_dir = os.path.join(tmp, f"pb_{what}_{i}")
+                if what == "summary":
+                    _expect_error(scheduling.plan, scn_on, cand, out_dir, protocol="s05", cache_paths=caches,
+                                  needle="内容已改变", what=f"summary 改写（顺序 {i}）必须中止")
+                    continue
+                p = scheduling.plan(scn_on, cand, out_dir, protocol="s05", cache_paths=caches)
+                assert p["evaluation_reused_jobs"] == 4 and p["submissions"] == 1, (what, i, p)
+                assert p["cache_audit"] and "配套文件登记冲突" in p["cache_audit"][0]["reason"], p["cache_audit"]
+                assert p["cache_audit"][0]["cache"] in (c1, c2) and p["cache_audit"][0]["line"] >= 1
+
+        # ---- 清单顺序：同一作业同时出现「本轮新提交」与「历史复用」两种身份 → 双向都拒绝 ----
+        planA = scheduling.plan(scn_on, cand, os.path.join(tmp, "planM"), protocol="s05")
+        rootA = os.path.join(tmp, "outA")
+        for r in jsonl(planA["requests"]):
+            result(rootA, r["job_name"], r["seed"], 0.90)
+        globA = os.path.join(rootA, "**", "*summary_confidence_sample_0.json")
+        identity.register(scn_on, os.path.join(tmp, "cacheA"), engine_key="primary", protocol="s05",
+                          results_glob=globA, requests=[planA["requests"]])
+        planB = scheduling.plan(scn_on, cand, os.path.join(tmp, "planN"), protocol="s05",
+                                cache_paths=[os.path.join(tmp, "cacheA", "cache.jsonl")])
+        for tag, reqs in (("A→B", [planA["evaluation"], planB["evaluation"]]),
+                          ("B→A", [planB["evaluation"], planA["evaluation"]])):
+            _expect_error(labeling.load_request_map, reqs, scn_on, needle="两种", what=f"同键新增+复用（{tag}）")
+            _expect_error(geometry.collect_records, scn_on, rootA, requests=reqs, needle="两种",
+                          what=f"几何同键新增+复用（{tag}）")
+        # 单份最新清单不受影响；同一清单重复合并（多条合法复用登记）仍只计一次
+        r_single = labeling.label(scn_on, thr, [globA], requests=[planB["evaluation"]])[0]
+        assert r_single["n_seeds"] == 5 and r_single["n_readings"] == 5 and r_single["s05"] == "PASS", r_single
+        two_b = os.path.join(tmp, "two_b.jsonl")
+        with open(two_b, "w", encoding="utf-8") as fh:
+            fh.write(open(planB["evaluation"], encoding="utf-8").read() * 2)
+        r_two = labeling.label(scn_on, thr, [globA], requests=[two_b])[0]
+        assert r_two["n_readings"] == 5 and r_two["s05"] == "PASS", r_two
+
+        # ---- 异常登记：带文件名与行号的诊断，不抛 TypeError / KeyError；坏行进入隔离 ----
+        good = jsonl(os.path.join(tmp, "cacheA", "cache.jsonl"))
+        cases = (("null 哈希", lambda r: r.update(result_sha256=None), "result_sha256"),
+                 ("空哈希", lambda r: r.update(result_sha256=""), "哈希"),
+                 ("缓存 iptm 被改", lambda r: r.update(iptm=0.1), "iptm"),
+                 ("seed=null", lambda r: r.update(seed=None), "seed"),
+                 ("缺 job_name", lambda r: r.pop("job_name"), "job_name"),
+                 ("format_version=null", lambda r: r.update(format_version=None), "format_version"),
+                 ("result_path=null", lambda r: r.update(result_path=None), "result_path"),
+                 ("fingerprint=[]", lambda r: r.update(fingerprint=[]), "fingerprint"))
+        for i, (name, mutate, needle) in enumerate(cases):
+            path = os.path.join(tmp, f"bad_{i}.jsonl")
+            with open(path, "w", encoding="utf-8") as fh:
+                for k, r in enumerate(good):
+                    r2 = dict(r)
+                    if k < 3:
+                        mutate(r2)
+                    fh.write(json.dumps(r2, ensure_ascii=False) + "\n")
+            probs = identity.audit_cache([path])                    # 只读体检不抛异常
+            assert len(probs) == 3 and all(p["kind"] == "recoverable" and p["cache"] == path
+                                           for p in probs), (name, probs)
+            assert sorted(p["line"] for p in probs) == [1, 2, 3], (name, probs)   # 带缓存文件名与行号
+            assert any(needle in p["reason"] for p in probs), (name, probs)
+            p = scheduling.plan(scn_on, cand, os.path.join(tmp, f"pv_{i}"), protocol="s05", cache_paths=[path])
+            assert p["evaluation_reused_jobs"] == 2 and p["submissions"] == 3, (name, p)
+        # 指纹一条有一条无 → 无法确认来源，统一拒绝
+        mix = os.path.join(tmp, "mix.jsonl")
+        ev_rows = jsonl(planB["evaluation"])
+        with open(mix, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(ev_rows[0], ensure_ascii=False) + "\n")
+            r2 = dict(ev_rows[0])
+            r2.pop("fingerprint")
+            fh.write(json.dumps(r2, ensure_ascii=False) + "\n")
+        _expect_error(labeling.load_request_map, [mix], scn_on, needle="一条带输入指纹", what="指纹有无混用")
+
+        # ---- 被替代的旧作业从预期集合移除（§3）：旧作业行不再让几何多报一条缺失 ----
+        iso_plan = scheduling.plan(scn_on, cand, os.path.join(tmp, "iso_plan"), protocol="s05")
+        iso_rows = jsonl(iso_plan["requests"])
+        iso_root = os.path.join(tmp, "iso_out")
+        for r in iso_rows:
+            result(iso_root, r["job_name"], r["seed"], 0.9)
+        iso_cache = identity.register(scn_on, os.path.join(tmp, "iso_cache"), engine_key="primary", protocol="s05",
+                                      results_glob=os.path.join(iso_root, "**",
+                                                                "*summary_confidence_sample_0.json"),
+                                      requests=[iso_plan["requests"]])["cache"]
+        victim = iso_rows[0]
+        os.remove(os.path.join(iso_root, "primary_out", "g0", victim["job_name"], f"seed_{victim['seed']}",
+                               "predictions", f"{victim['job_name']}_full_data_sample_0.json"))
+        iso_plan2 = scheduling.plan(scn_on, cand, os.path.join(tmp, "iso_plan2"), protocol="s05",
+                                    cache_paths=[iso_cache])
+        assert iso_plan2["submissions"] == 1 and iso_plan2["resubmitted_jobs"] == 1, iso_plan2
+        first_only = os.path.join(tmp, "first_only.jsonl")
+        with open(first_only, "w", encoding="utf-8") as fh:
+            for r in jsonl(iso_plan["evaluation"]):
+                if r["job_name"] == victim["job_name"]:
+                    fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+        both = [first_only, iso_plan2["evaluation"]]
+        before = geometry.collect_records(scn_on, iso_root, requests=both)
+        assert len(before) == 5 and sum(1 for x in before if x["missing_result"]) == 1, before   # 只报缺 1 项
+        new_row = next(r for r in jsonl(iso_plan2["evaluation"]) if not r["reused"])
+        result(iso_root, new_row["job_name"], new_row["seed"], 0.1)
+        after = geometry.collect_records(scn_on, iso_root, requests=both)
+        assert len(after) == 5 and not any(x["missing_result"] for x in after), after
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def run(verbose: bool = True) -> int:
     fails: List[str] = []
 
@@ -3155,6 +3358,8 @@ def run(verbose: bool = True) -> int:
                         _test_evaluation_manifest),
                        ("[6d] 同名多 seed 历史作业可评估 / 历史复用只认已登记文件 / CIF 完整编号匹配",
                         _test_multi_seed_history),
+                       ("[6e] 顺序无关：缓存顺序 / 清单顺序 / 被替代作业 / 异常登记诊断",
+                        _test_order_independence),
                        ("[7] AF3 MSA 内联与路径 / 落盘校验 / 内容指纹 / 对照按协议取 seeds", _test_af3_msa),
                        ("[8] 几何四态判定（缺读数/解析失败 → INCOMPLETE；补跑未齐 → PENDING；按输入指纹分组）",
                         _test_geometry_states),

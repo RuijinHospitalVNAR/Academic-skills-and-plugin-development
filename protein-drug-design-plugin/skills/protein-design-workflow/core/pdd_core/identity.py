@@ -370,7 +370,7 @@ def register(scn: Scenario, out_dir: str, *, engine_key: str, protocol: str,
     return info
 
 
-_CACHE_REQUIRED = ("fingerprint", "base_fingerprint", "result_path", "result_sha256", "iptm", "seed")
+_CACHE_REQUIRED = ("fingerprint", "base_fingerprint", "result_path", "result_sha256", "iptm", "seed", "job_name")
 _SUMMARY_FILE_RE = re.compile(r"^(?P<job>.+)_summary_confidence_sample_(?P<sample>\d+)\.json$")
 
 
@@ -385,21 +385,64 @@ def _abs_or_none(path: Optional[str]) -> Optional[str]:
     return os.path.abspath(os.path.expanduser(path)) if path else None
 
 
-def _row_problem(row: Dict[str, Any], result: str,
-                 engines: Optional[Dict[str, Dict[str, Any]]]) -> Optional[tuple]:
+def _sha_ok(value: Any) -> bool:
+    """登记哈希必须是 64 位十六进制字符串——空串 / null / 别的类型一律不算（**不得跳过核验**，v0.9.35 P2）。"""
+    return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdefABCDEF" for c in value)
+
+
+def _safe_sha(path: str) -> Optional[str]:
+    try:
+        return file_sha256(path)
+    except OSError:
+        return None
+
+
+def _summary_iptm(path: str, engine: Optional[Dict[str, Any]]) -> tuple:
+    """已核验的 summary 里的实际 iptm 读数 → (值, 原因)；读不到 → (None, 原因)。"""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            summary = json.load(fh)
+    except (OSError, ValueError) as e:
+        return None, f"summary 不可解析（{e}）"
+    if not isinstance(summary, dict):
+        return None, "summary 不是 JSON 对象"
+    res = (engine or {}).get("results") or {}
+    metrics = R.extract_metrics(summary, res.get("metric_keys"))
+    if "iptm" not in metrics:
+        return None, "summary 里没有 iptm 读数"
+    try:
+        return finite(metrics["iptm"], "summary iptm"), None
+    except ValueError as e:
+        return None, str(e)
+
+
+def _row_problem(row: Dict[str, Any], result: str, engines: Optional[Dict[str, Dict[str, Any]]],
+                 summary_sha: Optional[str]) -> Optional[tuple]:
     """单条登记记录的**文件级**体检：None = 可用；否则 (kind, reason)，kind ∈ recoverable / fatal。
 
     - 结果文件缺失 → recoverable（该 seed 本轮按新提交处理）；
+    - 登记的 summary 哈希缺失 / 格式非法 → recoverable（无法核验，**不跳过核验**）；
     - 结果内容与登记哈希不符 → **fatal**（内容变化：无法判定哪一版有效，整批中止）；
+    - 缓存 iptm 与已核验的 summary 读数不一致 → recoverable（调度端不再用被改写的缓存值）；
     - summary 文件名作业名 ≠ 目录作业名 → recoverable；
     - 登记的 full_data / 结构：缺失、哈希变化（**不自动接受变化后的内容**）、full_data 无效 → recoverable；
     - 给了引擎配置时按**当前布局**重新解析：登记的结构 / full_data 必须是布局会认领的那一份
       （v0.9.32 登记的无编号 `other.cif` 这类旧记录在此被拦下，不再等到打标才发现不一致）。
     """
-    if not os.path.isfile(result):
+    if summary_sha is None:
         return "recoverable", "结果文件缺失"
-    if row.get("result_sha256") and file_sha256(result) != row["result_sha256"]:
+    reg = row.get("result_sha256")
+    if not _sha_ok(reg):
+        return "recoverable", "登记的 summary 哈希缺失或格式非法（无法核验，不跳过核验）"
+    if summary_sha != reg:
         return "fatal", f"缓存结果内容已改变: {result}"
+    engine = (engines or {}).get(row.get("engine_key"))
+    actual, why = _summary_iptm(result, engine)
+    if why is None:
+        if float(row["iptm"]) != actual:
+            return "recoverable", f"缓存 iptm {row['iptm']!r} 与已核验的 summary 读数 {actual} 不一致"
+    elif engine is not None:
+        return "recoverable", f"缓存 iptm 无法与已核验的 summary 核对: {why}"
     m = _SUMMARY_FILE_RE.match(os.path.basename(result))
     d = os.path.dirname(result)
     dir_job = os.path.basename(os.path.dirname(os.path.dirname(d)))  # <job>/seed_N/predictions/
@@ -410,19 +453,21 @@ def _row_problem(row: Dict[str, Any], result: str,
     if pae:
         if not os.path.isfile(pae):
             return "recoverable", "登记的 full_data 缺失"
-        if row.get("pae_sha256") and file_sha256(pae) != row["pae_sha256"]:
+        if row.get("pae_sha256") and _safe_sha(pae) != row["pae_sha256"]:
             return "recoverable", "登记的 full_data 内容已改变（哈希不符）"
-        why = full_data_problem(pae)
-        if why:
-            return "recoverable", f"登记的 full_data 无效: {why}"
+        why_fd = full_data_problem(pae)
+        if why_fd:
+            return "recoverable", f"登记的 full_data 无效: {why_fd}"
     if st:
         if not os.path.isfile(st):
             return "recoverable", "登记的结构文件缺失"
-        if row.get("structure_sha256") and file_sha256(st) != row["structure_sha256"]:
+        if row.get("structure_sha256") and _safe_sha(st) != row["structure_sha256"]:
             return "recoverable", "登记的结构内容已改变（哈希不符）"
-    engine = (engines or {}).get(row.get("engine_key"))
     if engine is not None:
-        recs = R.scan_records(result, engine, sample=0)
+        try:
+            recs = R.scan_records(result, engine, sample=0)
+        except Exception as e:  # noqa: BLE001
+            return "recoverable", f"按当前引擎布局解析失败: {str(e)[:60]}"
         if not recs:
             return "recoverable", "结果文件不符合当前引擎布局（按 results 布局扫描不到）"
         rec = recs[0]
@@ -438,25 +483,19 @@ def _row_problem(row: Dict[str, Any], result: str,
     return None
 
 
-def _scan_cache(paths: List[str], engines: Optional[Dict[str, Dict[str, Any]]] = None, *,
-                raise_fatal: bool = False) -> tuple:
-    """单趟只读扫描缓存：返回 (可用行按指纹分组, 问题列表)。
+def _read_cache_rows(paths: List[str]) -> tuple:
+    """逐行读缓存：返回 (结构完好的行条目, 结构问题列表)。
 
-    问题分两类（v0.9.34 P2）：
-      * `recoverable`——缺失 / 格式损坏 / 原料不可用：**只隔离这一条**，其余照常复用（本轮按新提交处理）；
-      * `fatal`——来源冲突（同一结果登记给多个输入指纹）与结果内容变化：**整批中止**（加载器照旧抛错）。
-    raise_fatal=True 时遇到 fatal 直接抛 ValueError（load_cache 口径）；False 时照实记进问题列表
-    （audit_cache 只读口径：读不到也报告，不抛异常）。
+    **类型异常一律转成带文件名与行号的诊断**（v0.9.35 P2）：`seed=null`、缺 `job_name`、
+    `format_version=null`、`result_path=null`、`fingerprint=[]` 这类损坏行不再让体检 / 调度抛
+    TypeError / KeyError，而是进入隔离逻辑。
     """
-    usable: Dict[str, List[Dict[str, Any]]] = {}
+    items: List[Dict[str, Any]] = []
     problems: List[Dict[str, Any]] = []
-    owner: Dict[str, str] = {}  # result_path → fingerprint
     for path in paths:
         try:
             fh = open(path, encoding="utf-8")
         except OSError as e:
-            if raise_fatal:
-                raise ValueError(f"缓存 {path}: 读不到: {e}") from e
             problems.append({**_cache_base(path, 0, {}), "kind": "fatal", "reason": f"缓存文件读不到: {e}"})
             continue
         with fh:
@@ -478,33 +517,126 @@ def _scan_cache(paths: List[str], engines: Optional[Dict[str, Dict[str, Any]]] =
                 if missing:
                     problems.append({**base, "kind": "recoverable", "reason": f"行缺少必需字段: {missing}"})
                     continue
+                bad: List[str] = []
+                for key in ("fingerprint", "base_fingerprint", "result_path", "job_name"):
+                    if not isinstance(row[key], str) or not row[key]:
+                        bad.append(f"{key}（{type(row[key]).__name__}）")
+                if not isinstance(row["result_sha256"], str):
+                    bad.append(f"result_sha256（{type(row['result_sha256']).__name__}）")
+                if isinstance(row["seed"], bool) or not isinstance(row["seed"], int):
+                    bad.append(f"seed（{type(row['seed']).__name__}）")
                 try:
                     finite(row["iptm"], "iptm")
                 except ValueError as e:
-                    problems.append({**base, "kind": "recoverable", "reason": f"登记的 iptm 不可用: {e}"})
+                    bad.append(f"iptm（{e}）")
+                fv: Optional[int]
+                try:
+                    fv = int(row.get("format_version", 1))
+                except (TypeError, ValueError):
+                    bad.append(f"format_version（{type(row.get('format_version')).__name__}）")
+                    fv = None
+                if bad:
+                    problems.append({**base, "kind": "recoverable", "reason": f"字段类型非法: {bad}"})
                     continue
-                if int(row.get("format_version", 1)) != FORMAT_VERSION:
+                if fv != FORMAT_VERSION:
                     continue  # 旧规则指纹：不可能匹配，跳过（不算问题）
-                # 路径先规范化：同一结果以相对/绝对两种形式登记时必须视为同一份文件
-                result = os.path.abspath(os.path.expanduser(row["result_path"]))
-                prev = owner.get(result)
-                if prev is not None:
-                    if prev != row["fingerprint"]:
-                        msg = (f"同一结果 {result} 被登记给多个输入指纹"
-                               f"（{prev[:12]}… 与 {row['fingerprint'][:12]}…），来源冲突，拒绝复用")
-                        if raise_fatal:
-                            raise ValueError(f"缓存 {path}:{n}: {msg}")
-                        problems.append({**base, "kind": "fatal", "reason": msg + "（必须中止）"})
-                    continue  # 同一结果同一指纹：重复登记，只算一次读数
-                owner[result] = row["fingerprint"]
-                why = _row_problem(row, result, engines)
+                items.append({"cache": path, "line": n, "row": row, "base": base,
+                              "result": os.path.abspath(os.path.expanduser(row["result_path"]))})
+    return items, problems
+
+
+def _asset_registrations(row: Dict[str, Any]) -> Dict[str, tuple]:
+    """登记的配套文件：{kind: (规范化路径, 登记哈希)}（只收登记了的）。"""
+    out: Dict[str, tuple] = {}
+    for kind, pk, sk in (("full_data", "pae_path", "pae_sha256"),
+                         ("structure", "structure_path", "structure_sha256")):
+        p = _abs_or_none(row.get(pk))
+        if p:
+            out[kind] = (p, row.get(sk))
+    return out
+
+
+def _scan_cache(paths: List[str], engines: Optional[Dict[str, Dict[str, Any]]] = None, *,
+                raise_fatal: bool = False) -> tuple:
+    """单趟只读扫描缓存：返回 (可用行按指纹分组, 问题列表)。
+
+    **先按规范化路径收集全部来源，再逐条校验，最后才决定是否复用**（v0.9.35 P1）——修复前首条记录通过
+    文件核对之前就记下路径归属，同路径同指纹的后续行直接跳过，于是「哪个缓存在前」决定了哪些记录被复用、
+    甚至是否中止。相同文件的实际哈希只算一次。
+      * 同路径对应多个指纹 → `fatal`（来源冲突）；任一**有效**登记的 summary 哈希与现文件矛盾 → `fatal`
+        （内容变化）：两种顺序都按现有规则中止，并报告来源文件与行号；
+      * 同一路径的作业名 / seed 不一致，或同一种配套文件登记了不同的路径 / 哈希 → `recoverable`
+        （保守隔离该路径 + 审计记录）；
+      * 登记信息相容时，**优先采用已通过核验且配套文件齐全的一条，只计一次**（选择与传入顺序、行顺序无关）；
+        不同路径的独立重复测量照常保留。
+    问题分两类：`recoverable` 只隔离这一条，其余照常复用；`fatal` 整批中止。raise_fatal=True 时遇到
+    fatal 直接抛 ValueError（load_cache 口径）；False 时照实记进问题列表（audit_cache 只读口径，不抛异常）。
+    """
+    items, problems = _read_cache_rows(paths)
+    groups: Dict[str, List[Dict[str, Any]]] = {}
+    for it in items:
+        groups.setdefault(it["result"], []).append(it)
+    usable: Dict[str, List[Dict[str, Any]]] = {}
+    for result in sorted(groups):
+        group = groups[result]
+        srcs = "；".join(f"{it['cache']}:{it['line']}" for it in group)
+        fps = sorted({it["row"]["fingerprint"] for it in group})
+        if len(fps) > 1:
+            msg = (f"同一结果 {result} 被登记给多个输入指纹"
+                   f"（{' 与 '.join(fp[:12] + '…' for fp in fps)}），来源冲突，拒绝复用（来源: {srcs}）")
+            for it in group:
+                problems.append({**it["base"], "kind": "fatal", "reason": msg})
+            if raise_fatal:
+                raise ValueError(msg)
+            continue
+        ident = sorted({(str(it["row"]["job_name"]), str(it["row"]["seed"])) for it in group})
+        if len(ident) > 1:
+            msg = f"同一结果 {result} 的登记作业名 / seed 不一致（{ident}；来源: {srcs}）——保守隔离该路径"
+            for it in group:
+                problems.append({**it["base"], "kind": "recoverable", "reason": msg})
+            continue
+        conflicts = []
+        for kind, pk, sk in (("full_data", "pae_path", "pae_sha256"),
+                             ("structure", "structure_path", "structure_sha256")):
+            regs = set()
+            for it in group:
+                p = _abs_or_none(it["row"].get(pk))
+                if p:
+                    regs.add((p, it["row"].get(sk)))
+            if len(regs) > 1:
+                conflicts.append(f"{kind} {sorted(regs)}")
+        if conflicts:
+            msg = f"同一 summary 的配套文件登记冲突（{'；'.join(conflicts)}；来源: {srcs}）——保守隔离该路径"
+            for it in group:
+                problems.append({**it["base"], "kind": "recoverable", "reason": msg})
+            continue
+        summary_sha = _safe_sha(result) if os.path.isfile(result) else None
+        verdicts = []
+        fatal: List[tuple] = []
+        for it in group:
+            why = _row_problem(it["row"], result, engines, summary_sha)
+            verdicts.append((it, why))
+            if why is not None and why[0] == "fatal":
+                fatal.append((it, why[1]))
+        if fatal:
+            detail = "；".join(f"{it['cache']}:{it['line']} {why}" for it, why in fatal)
+            msg = f"同一结果 {result} 有登记的 summary 哈希与现文件矛盾（{detail}；来源: {srcs}）——必须中止"
+            for it, why in fatal:
+                problems.append({**it["base"], "kind": "fatal", "reason": f"{why}（来源: {srcs}）"})
+            if raise_fatal:
+                raise ValueError(msg)
+            continue
+        ok = [(it, _asset_registrations(it["row"])) for it, why in verdicts if why is None]
+        if not ok:
+            for it, why in verdicts:
                 if why is not None:
-                    kind, reason = why
-                    if kind == "fatal" and raise_fatal:
-                        raise ValueError(f"缓存 {path}:{n}: {reason}")
-                    problems.append({**base, "kind": kind, "reason": reason})
-                    continue
-                usable.setdefault(row["fingerprint"], []).append(row)
+                    problems.append({**it["base"], "kind": why[0], "reason": why[1]})
+            continue
+        # 相容的多条登记：优先采用已通过核验且配套文件齐全的一条，只计一次（与传入顺序 / 行顺序无关）
+        best = max(ok, key=lambda pair: (len(pair[1]),
+                                         str(pair[1].get("full_data", ("", ""))[1] or ""),
+                                         str(pair[1].get("structure", ("", ""))[1] or "")))
+        usable.setdefault(best[0]["row"]["fingerprint"], []).append(best[0]["row"])
     return usable, problems
 
 
@@ -516,9 +648,12 @@ def load_cache(paths: List[str], *, problems: Optional[List[Dict[str, Any]]] = N
     登记错了（典型：--inputs-glob 分两次把同一旧结果绑给两个不同输入），直接拒绝而不是静默取先遇到的一条。
     旧指纹规则（format_version < 当前）的行不会与新计划匹配，直接跳过而不报错。
 
-    v0.9.34 P2：可恢复问题（结果文件缺失 / 行格式损坏 / 登记的原料缺失、哈希变化、无效、不是当前布局会
-    认领的文件）**只隔离这一条**——给 `problems` 时逐条记入（带 cache / line / result_path），否则静默跳过；
-    **必须中止**的问题（来源冲突、结果内容变化）照旧抛错。engines = {engine_key: 引擎配置}，给了才做布局核对。
+    v0.9.34 P2：可恢复问题**只隔离这一条**——给 `problems` 时逐条记入（带 cache / line / result_path），
+    否则静默跳过；**必须中止**的问题（来源冲突、结果内容变化）照旧抛错。
+    v0.9.35 P1：**先按规范化路径收集全部来源、再逐条校验、最后才决定复用**——同一 summary 的多条相容登记
+    优先采用已通过核验且配套文件齐全的一条、只计一次；顺序（多个 `--cache` 的传入顺序、单个 JSONL 内的行
+    顺序）不再影响体检结论、复用数与是否中止。v0.9.35 P2：空 / 非法哈希不得跳过核验；缓存 iptm 必须与
+    已核验的 summary 读数一致；必需字段与类型异常转成带文件名与行号的诊断。engines 给了才做布局核对。
     """
     usable, found = _scan_cache(paths, engines, raise_fatal=True)
     if problems is not None:
@@ -528,14 +663,15 @@ def load_cache(paths: List[str], *, problems: Optional[List[Dict[str, Any]]] = N
 
 def audit_cache(paths: List[str], engines: Optional[Dict[str, Dict[str, Any]]] = None
                 ) -> List[Dict[str, Any]]:
-    """旧缓存的**只读**体检（v0.9.33 P2；v0.9.34 扩展）：逐条登记记录检查是否仍可用于本轮评估，不修改缓存。
+    """旧缓存的**只读**体检（v0.9.33 P2；v0.9.34 扩展；v0.9.35 先收集后校验 + 顺序无关）：不修改缓存。
 
     返回 [{cache, line, job_name, seed, result_path, result_sha256, fingerprint, base_fingerprint, kind, reason}]：
-      * `kind=recoverable`——已登记但无法用于本轮评估（结果文件缺失、哈希变化、作业名错配、登记的
-        full_data / 结构缺失 · 哈希变化 · 无效 · 不是当前布局会认领的文件、行格式损坏）：调用方**只隔离
-        这一条**，正常缓存继续复用——不为升级重跑全部历史批次；
-      * `kind=fatal`——必须整批中止（来源冲突、结果内容变化、缓存文件读不到）。
-    检查项与 `load_cache` 完全同源（同一趟扫描），读不到的行也照实报告，**不抛异常**。
+      * `kind=recoverable`——已登记但无法用于本轮评估（结果文件缺失、哈希缺失或格式非法、缓存 iptm 与
+        已核验的 summary 不一致、作业名错配、登记的 full_data / 结构缺失 · 哈希变化 · 无效 · 不是当前布局会
+        认领的文件、行格式损坏 / 字段类型非法、同一路径的作业名或配套文件登记冲突）：调用方**只隔离这一条
+        （或这一条路径）**，正常缓存继续复用——不为升级重跑全部历史批次；
+      * `kind=fatal`——必须整批中止（同路径多个指纹、任一有效登记的 summary 哈希与现文件矛盾、缓存文件读不到）。
+    检查项与 `load_cache` 完全同源（同一趟扫描），读不到的行也照实报告，**不抛异常**（类型异常转成诊断）。
     """
     return _scan_cache(paths, engines, raise_fatal=False)[1]
 

@@ -589,6 +589,38 @@ def group_accept(tmp: str) -> None:
                   and c["applicable"] == c["executed"] + c["not_executed"] for c in j["checks"])
     check(g, "回执各项字段一致且 适用 = 执行 + 未执行", keys_ok, j["checks"])
 
+    # A22 身份歧义（v0.9.35 P1-2 / P2）：同一键不得混用「本轮新提交」与「历史复用」两种身份；
+    #      指纹一条有一条无同样拒绝——两种行顺序、多份清单传入顺序都拒绝（与核心 label / geometry 同一口径）
+    root_v = pathlib.Path(tmp, "rootV")
+    result(root_v, "jobV", 8100, cif=True, pae="good")
+    ev_v1 = str(pathlib.Path(tmp, "evV1.jsonl"))
+    ev_v2 = str(pathlib.Path(tmp, "evV2.jsonl"))
+    manifest(ev_v1, [{"job_name": "jobV", "seed": 8100, "reused": False, "fingerprint": "aaaa"}])
+    manifest(ev_v2, [{"job_name": "jobV", "seed": 8100, "reused": True, "fingerprint": "aaaa"}])
+    for tag, files in (("新→复用", [ev_v1, ev_v2]), ("复用→新", [ev_v2, ev_v1])):
+        r = subprocess.run([sys.executable, ACCEPT, "--scenario", s_a, "--root", str(root_v), "--json",
+                            "--set", f"SELFTEST_TMP={tmp}", "--requests", files[0], "--requests", files[1]],
+                           capture_output=True, text=True)
+        check(g, f"同键新增 + 复用两种身份（{tag}）→ 退出码 2 并列出冲突行",
+              r.returncode == 2 and "两种身份" in r.stderr and "evV1.jsonl:1" in r.stderr
+              and "evV2.jsonl:1" in r.stderr, (r.returncode, r.stderr[-200:]))
+    ev_v3 = str(pathlib.Path(tmp, "evV3.jsonl"))
+    with open(ev_v3, "w") as fh:
+        fh.write(json.dumps({"id": "jobV", "job_name": "jobV", "protocol": "s05", "engine_key": "primary",
+                             "assembly": "binary", "seed": 8100, "reused": False, "fingerprint": "aaaa"}) + "\n")
+        fh.write(json.dumps({"id": "jobV", "job_name": "jobV", "protocol": "s05", "engine_key": "primary",
+                             "assembly": "binary", "seed": 8100, "reused": False}) + "\n")
+    rc, j, err = run(s_a, ev_v3, str(root_v))
+    check(g, "同键一条带指纹、一条不带 → 退出码 2（无法确认来源）",
+          rc == 2 and "一条带输入指纹" in err, (rc, err))
+    # 多条合法复用登记（指纹一致）仍可合并
+    ev_v4 = str(pathlib.Path(tmp, "evV4.jsonl"))
+    manifest(ev_v4, [{"job_name": "jobV", "seed": 8100, "reused": True, "fingerprint": "aaaa"},
+                     {"job_name": "jobV", "seed": 8100, "reused": True, "fingerprint": "aaaa"}])
+    rc, j, err = run(s_a, ev_v4, str(root_v))
+    check(g, "同键多条合法复用登记（指纹一致）→ 不算冲突，全部复用口径照常",
+          rc == 0 and j["all_reused"] is True and j["n_new"] == 0, (rc, j, err))
+
 
 # ===================================================================== B. pack / recv
 def group_archive(tmp: str) -> None:
