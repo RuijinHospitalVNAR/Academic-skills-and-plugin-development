@@ -83,6 +83,16 @@ hy3 = `handoff-hy3-cd3e.md` · pdd = `handoff-pdd-plugin-dev.md`
 | P3 `gates` 或 `gates.s1` 误写成字符串 → validate 抛 AttributeError | 用户 1 例；本地复现（核心 selftest [6d] ⑫） | `scenario.validate()` 先确认两级节点都是映射再做 `off` 归一，类型不对时按 `ScenarioError` 报清楚 |
 | P3 远端 SKILL.md 与排错表仍引用旧字段 `checks_executed / checks_skipped` | 用户核对文档与 JSON | 全部改为 `checks`（每项 `{name, applicable, executed, passed, not_executed, skipped, skip_reason}`），并注明旧字段的迁移方式 |
 
+### 0g. v0.9.33 复核新增（2026-12-14，用户复查 §1–§4）
+
+| 发现 | 证据 | 落点 |
+|---|---|---|
+| P1 补跑尚未返回，已隔离的旧文件仍能产生预筛信号：补跑沿用旧作业名与 seed，扫描范围覆盖新旧目录时旧文件被新提交行按作业名 + seed 认领（补跑前 5/5 PASS、S1 两列 True/True；补跑后新旧两条按同 seed 取中位 0.525 → REVIEW） | 用户 4 行对照表 + 几何交叉核对；本地复现（`/tmp/rc_verify/repro_p134.py` §1，核心 selftest [6d] ⑬） | 补跑作业名追加运行标识 `--r<6 位>`（由缓存文件 + 行号 + 结果路径 + 登记哈希决定，重跑 plan 不改名；输入指纹不含作业名），清单行带 `superseded` / `resubmit_tag`；打标与几何共用 `claim_scan_record`，被隔离路径先于一切认领排除（`superseded`）；归属不到的隔离记录 → 本轮全部新提交保守带标识；回归要求：补跑前两种范围都 PENDING、补跑后都只纳入 5 条有效读数，合法的多次独立复跑照常保留 |
+| P1 同一作业的体系声明冲突，验收与打标受输入顺序影响：协议三元、清单错填已声明的二元 → 5/5 通过；同键先三元后二元 5/5、对调 0/5；打标取第一行体系（s05=PASS、s1_ipsae 空） | 用户 4 行验收表 + 打标复测；本地复现（`repro_p134.py` §2，selftest_rc A20、核心 [6d] ⑭） | 协议声明固定体系时清单只能省略（继承）或填同一个，显式填另一个已声明体系 → 退出 2 带 `<清单>:<行号>`；同一 (引擎, 协议, 作业, seed) 多行体系或指纹不同 → 退出 2 列出冲突行；核心 `load_request_map(paths, scn=…)` 同一口径（不再「主字段取第一行」）；结论与行顺序、多份清单传入顺序无关 |
+| P2 旧缓存隔离还需要覆盖升级与异常文件：v0.9.32 登记的无编号 `other.cif`、登记后改动 PAE / CIF 内容仍复用 5；移除 / 修改 summary 或追加损坏 JSONL 行时调度在进入体检前已退出 | 用户 7 行对照表；本地复现（核心 [6d] ⑪⑮） | 加载与体检合并为**一趟扫描**，问题分 `recoverable`（缺失 / 格式损坏 / 作业名错配 / 原料缺失 · 哈希变化 · 无效 · 不是当前布局会认领的文件 → 只隔离一条、产生部分计划）与 `fatal`（来源冲突 / summary 内容变化 / 缓存读不到 → 整批中止）；给了引擎配置时按当前布局重新解析登记的结构与 full_data；已登记哈希变化尽早报告、不自动接受；`plan.json` 的 `cache_audit` 保留缓存文件名 / 行号 / 结果路径 / kind |
+| P3 回执计数：缺整份结果时结构解析项显示「适用 1 / 执行 0 / 未执行 0」；坏 CIF 时 PAE 维度项显示「适用 0 / 未执行 1」 | 用户复测；本地复现（selftest_rc A21） | 统一口径 `applicable = executed + not_executed`（skipped 单列政策上不适用范围的行），计数取实际执行处；各项 JSON 字段一致；脚本内自检断言 |
+| P3 CSV 说明：核心文档提到的 `n_unconfirmed` 是内部变量、CSV 表头未导出 | 用户核对文档与表头 | `n_unconfirmed` 进导出表（`reason` 文本照旧保留）；文档同步更新 |
+
 ## A. 连接与环境
 
 | 症状 | 根因 | 处置 | 出处 | 复现 |

@@ -470,8 +470,10 @@ def collect_records(scn: Scenario, root: str, *, engine_key: str = "primary",
     if use_manifest:
         from .labeling import (load_request_map, reused_result_inputs,
                                reused_assets, check_reused_assets,
-                               reuse_path_index, claim_scan_record)
-        job_map = load_request_map(requests)
+                               reuse_path_index, claim_scan_record, superseded_paths)
+        job_map = load_request_map(requests, scn=scn)
+        # 被体检隔离的旧结果（v0.9.34 P1）：与 label 共用同一归属判断，一律不认领
+        superseded = superseded_paths(job_map)
         # 真子集判定（与 labeling.label 共用同一套规则，v0.9.24 P2 补齐）：显式选了 seed
         # （--seeds / 协议 seeds 之外的收窄）不是唯一收紧条件——**清单含缺 seed 字段的旧式行**时
         # 同样收紧（显式选 seed 但清单无 seed 字段：旧行无法确认归属 → 不核验、不纳入，其文件
@@ -514,7 +516,7 @@ def collect_records(scn: Scenario, root: str, *, engine_key: str = "primary",
                 meta, claimed_via_path, skip = claim_scan_record(
                     sp, job=rec["job"], seed=int(rec["seed"]), job_map=job_map,
                     reuse_by_path=reuse_by_path, engine_key=engine_key, protocol=protocol,
-                    seeds=subset_seeds)
+                    seeds=subset_seeds, superseded=superseded)
                 if skip is not None or meta is None:
                     # 外来登记（其他引擎 / 协议）、seed 不在所选子集、或旧式缺 seed 行在子集模式下
                     # 无法确认归属 → 不认领、不顶替；不在清单内的按缺结果合成记录

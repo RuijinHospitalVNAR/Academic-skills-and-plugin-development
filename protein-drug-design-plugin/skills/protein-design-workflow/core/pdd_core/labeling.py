@@ -45,9 +45,9 @@ NO_RESULT = "已排期但无结果文件"
 def _iter_requests(request_paths: List[str]):
     for path in request_paths:
         with open(path, encoding="utf-8") as fh:
-            for line in fh:
+            for n, line in enumerate(fh, 1):
                 if line.strip():
-                    yield json.loads(line)
+                    yield {**json.loads(line), "_line": f"{path}:{n}"}
 
 
 ManifestKey = Tuple[str, str, str, Optional[int]]  # (engine_key, protocol, job_name, seed)
@@ -58,7 +58,32 @@ def _req_seed(req: Dict[str, Any]) -> Optional[int]:
     return int(s) if s is not None else None
 
 
-def load_request_map(request_paths: List[str]) -> Dict[ManifestKey, Dict[str, Any]]:
+def _effective_assembly(scn: Optional[Scenario], req: Dict[str, Any]) -> Optional[str]:
+    """清单行的生效体系：省略 → 继承协议配置；显式 → 必须是协议声明的那一个（v0.9.34 P1-2）。
+
+    协议**声明了固定体系**时，清单显式填入另一个已声明体系 = 体系声明冲突（修复前同一份清单在验收与
+    打标两个环节可以各自采用不同体系，结果随行顺序翻转）。给了场景才做这项核对（`scn=None` 的
+    辅助函数只比显式值）。
+    """
+    explicit = req.get("assembly")
+    if scn is None:
+        return explicit
+    where = req.get("_line", "?")
+    proto = req.get("protocol")
+    declared = scn.protocol(proto).get("assembly") if proto in scn.protocols() else None
+    if explicit is not None:
+        if explicit not in scn.assemblies():
+            raise ValueError(f"清单行 {where} 的体系 {explicit!r} 未在场景声明"
+                             f"（已声明: {sorted(scn.assemblies())}）")
+        if declared is not None and explicit != declared:
+            raise ValueError(f"清单行 {where} 的体系 {explicit!r} 与协议 {proto!r} 声明的体系 {declared!r} 不符——"
+                             "协议已声明固定体系，清单只能省略（继承协议）或填同一个；"
+                             "合并清单前先核对同一作业的协议与体系")
+    return explicit or declared or "binary"
+
+
+def load_request_map(request_paths: List[str], scn: Optional[Scenario] = None
+                     ) -> Dict[ManifestKey, Dict[str, Any]]:
     """requests.jsonl / evaluation.jsonl → {(engine_key, protocol, job_name, seed): 清单行}。
 
     **索引键是四元组**（引擎 / 协议 / 作业名 / seed），与结果归属的核对维度一致：
@@ -70,6 +95,9 @@ def load_request_map(request_paths: List[str]) -> Dict[ManifestKey, Dict[str, An
     **同一四元组的多行不覆盖**（v0.9.18）：同名同 seed 的历史复跑可能登记了多批结果（不同目录的 cache），
     每行完整保留在 `rows` 里（主字段取第一行）——只保留一行会让两批复跑的取舍取决于清单传入顺序，
     标签可以因此翻转（DROP ↔ PASS）。
+    **同一四元组的多行先核对体系与输入身份**（v0.9.34 P1-2）：体系不同或指纹不同一律拒绝（带清单文件名与
+    行号），不再「主字段取第一行」——结果与行顺序、多份清单的传入顺序无关；体系与指纹都一致的多份历史
+    测量照常全部保留。
     """
     out: Dict[ManifestKey, Dict[str, Any]] = {}
     for req in _iter_requests(request_paths):
@@ -79,20 +107,44 @@ def load_request_map(request_paths: List[str]) -> Dict[ManifestKey, Dict[str, An
         seed = _req_seed(req)
         mk = (req.get("engine_key"), req.get("protocol"), name, seed)
         row = {"id": req["id"], "protocol": req["protocol"], "engine_key": req["engine_key"],
-               "assembly": req.get("assembly"), "fingerprint": req.get("fingerprint"),
+               "assembly": _effective_assembly(scn, req), "fingerprint": req.get("fingerprint"),
                "base_fingerprint": req.get("base_fingerprint"), "seed": seed,
                "reused": bool(req.get("reused")),
                "result_path": req.get("result_path"), "result_sha256": req.get("result_sha256"),
                "pae_path": req.get("pae_path"), "pae_sha256": req.get("pae_sha256"),
-               "structure_path": req.get("structure_path"), "structure_sha256": req.get("structure_sha256")}
+               "structure_path": req.get("structure_path"), "structure_sha256": req.get("structure_sha256"),
+               "superseded": req.get("superseded") or [], "_line": req.get("_line")}
         prev = out.get(mk)
         if prev is None:
             out[mk] = {**row, "rows": [row]}
             continue
         if prev.get("fingerprint") != row.get("fingerprint"):
             raise ValueError(f"请求清单中作业 {name!r}（seed {seed}）对应多个输入指纹，拒绝归并："
-                             f"{str(prev.get('fingerprint'))[:12]}… 与 {str(row.get('fingerprint'))[:12]}…")
+                             f"{str(prev.get('fingerprint'))[:12]}… 与 {str(row.get('fingerprint'))[:12]}…"
+                             f"（{prev.get('_line')} 与 {row.get('_line')}）")
+        if prev.get("assembly") is not None and row.get("assembly") is not None \
+                and prev["assembly"] != row["assembly"]:
+            raise ValueError(f"请求清单中作业 {name!r}（seed {seed}）对应多个体系（{prev['assembly']!r} 与 "
+                             f"{row['assembly']!r}），拒绝归并（{prev.get('_line')} 与 {row.get('_line')}）——"
+                             "同一作业只能对应一个体系；合并清单前先核对同一作业的协议与体系")
         prev["rows"].append(row)
+    return out
+
+
+def superseded_paths(job_map: Dict[ManifestKey, Dict[str, Any]]) -> Set[str]:
+    """清单行记录的被隔离旧结果（v0.9.34 P1）：补跑前的登记文件，打标 / 几何一律不认领。
+
+    schedule 把被体检隔离的登记记录写进补跑行的 `superseded`（作业名 / 结果路径 / 登记哈希 / 缓存文件与
+    行号 / 原因），补跑作业名另带运行标识——两条保险：旧作业名的文件对不上新行，被隔离的路径再显式排除，
+    补跑结果回来之前旧文件填不上空缺。
+    """
+    out: Set[str] = set()
+    for meta in job_map.values():
+        for row in meta["rows"]:
+            for entry in row.get("superseded") or []:
+                path = entry.get("result_path") if isinstance(entry, dict) else None
+                if path:
+                    out.add(os.path.abspath(os.path.expanduser(path)))
     return out
 
 
@@ -301,11 +353,14 @@ def reuse_path_index(job_map: Dict[ManifestKey, Dict[str, Any]], *,
 def claim_scan_record(sp: str, *, job: str, seed: int, job_map: Dict[ManifestKey, Dict[str, Any]],
                       reuse_by_path: Dict[str, Tuple[Dict[str, Any], Dict[str, Any]]],
                       engine_key: str, protocol: Optional[str],
-                      seeds: Optional[Iterable[int]] = None
+                      seeds: Optional[Iterable[int]] = None,
+                      superseded: Optional[Set[str]] = None
                       ) -> Tuple[Optional[Dict[str, Any]], bool, Optional[str]]:
     """清单模式下一条扫描结果的归属（label 与 geometry 共用，v0.9.19 统一）。
 
-    返回 (meta, 按路径认领, 跳过原因)；跳过原因 ∈ None / "foreign" / "unselected" / "unseeded"。
+    返回 (meta, 按路径认领, 跳过原因)；跳过原因 ∈ None / "foreign" / "unselected" / "unseeded" / "superseded"。
+    ⓪ 路径在清单记录的被隔离旧结果里（v0.9.34 P1）→ "superseded"：**先于一切认领**——补跑前的旧文件
+       既不能按登记行复用，也不能被同名同 seed 的新提交行认领；
     ① 路径命中复用索引 → **按登记行认领**（该登记行的引擎 / 协议 / seed 即文件的归属）：引擎或协议
        与本次评估不符 → "foreign"；seed 子集过滤（v0.9.23）在**认领时**按行的 seed 判断——
        行 seed 不在子集 → "unselected"；行缺 seed（旧式记录无法确认归属）→ "unseeded"
@@ -315,6 +370,8 @@ def claim_scan_record(sp: str, *, job: str, seed: int, job_map: Dict[ManifestKey
     ③ 两者皆无 → meta=None、skip=None（调用方按放错目录 / 未登记处理）。
     经②回退命中复用行时，调用方须核对本行登记路径与实际文件一致（命中别的批次不认领）。
     """
+    if superseded and sp in superseded:
+        return None, False, "superseded"
     hit = reuse_by_path.get(sp)
     if hit is not None:
         rp_meta, rp_row = hit
@@ -504,7 +561,9 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
     ipsae_veto = scn.get("gates", "s1", "ipsae_veto", default="drop") or "drop"
     # 显式传入清单文件（哪怕为空）= 清单模式；省略 = 按作业名的兼容口径
     use_manifest = bool(requests)
-    job_map = load_request_map(requests) if use_manifest else {}
+    job_map = load_request_map(requests, scn=scn) if use_manifest else {}
+    # 清单行记录的被隔离旧结果（v0.9.34 P1）：补跑前的登记文件一律不认领（与 geometry 共用同一判断）
+    superseded = superseded_paths(job_map) if use_manifest else set()
     # 复用文件按「已登记路径」建索引（label 与 geometry 共用同一套归属逻辑，v0.9.19）
     reuse_by_path: Dict[str, Tuple[Dict[str, Any], Dict[str, Any]]] = \
         reuse_path_index(job_map) if use_manifest else {}
@@ -548,6 +607,7 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
     # 只记下每 seed 跳过了几份，行构建时再分流（有读数 → 注明；没读数 → 按缺原料处理）
     ipsae_skip_notes: Dict[Tuple[str, str, str, str, Optional[str]], Dict[int, int]] = {}
     n_foreign = 0
+    n_superseded = 0
     roles: Dict[str, Tuple[str, str]] = {}
     # 旧式登记（缺 seed 字段）的「未确认计划记录」按候选**从清单统计**（v0.9.25 P1，不依赖扫描）——
     # 旧文件缺失或不在 --results 范围内时扫描层根本遇不到它们，完整性判定仍须计入：
@@ -602,7 +662,11 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
             if use_manifest:
                 meta, claimed_via_path, skip = claim_scan_record(
                     sp, job=job, seed=int(rec["seed"]), job_map=job_map, reuse_by_path=reuse_by_path,
-                    engine_key=engine_key, protocol=protocol, seeds=subset_seeds)
+                    engine_key=engine_key, protocol=protocol, seeds=subset_seeds, superseded=superseded)
+                if skip == "superseded":
+                    # 被体检隔离的旧结果（v0.9.34 P1）：补跑结果回来之前不得顶替，计数留痕
+                    n_superseded += 1
+                    continue
                 if skip == "foreign":
                     # 路径已登记在**其他引擎 / 协议**名下：按其登记行归属，本次评估跳过——
                     # 不顶替本轮尚未返回的新作业，也不稀释本轮读数
@@ -688,6 +752,8 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
                  if n_unregistered else "") + \
                 (f"；{n_foreign} 份其他引擎 / 协议的已登记结果被跳过（按其登记行归属，不参与本次评估）"
                  if n_foreign else "") + \
+                (f"；{n_superseded} 份已被体检隔离的旧结果未纳入（补跑前的登记；补跑结果回来前不得顶替）"
+                 if n_superseded else "") + \
                 (f"；{n_unconfirmed} 条旧式登记（清单行缺 seed 字段）的计划记录未经新版记录确认"
                  f"（对应文件缺失或未纳入读取范围同样计入）——该候选不判批次完整，S1 晋级列留空；"
                  f"重新 cache 登记生成带 seed 的评估清单后可恢复"
@@ -731,6 +797,9 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
                                "n_expected_seeds": len(expected_seeds) or None,
                                "n_readings": n_readings, "n_bad_readings": n_bad,
                                "n_misplaced": n_misplaced, "n_unregistered": n_unregistered,
+                               # 未确认的旧式登记条数（v0.9.34 P3：文档提到的 n_unconfirmed 此前只在 reason 里，
+                               # 现在同时进导出表，下游不必解析文本）
+                               "n_unconfirmed": n_unconfirmed,
                                "missing_seeds": _seeds_text(missing_files),
                                # 否决策略随**每一行**输出（含 PENDING / INCOMPLETE 行）：summarize 从行里读策略，
                                # 只在终判分支写会让未判行的缺字段被当成默认 drop、汇总出两种策略
@@ -836,7 +905,8 @@ def _sort_key(r: Dict[str, Any]) -> Tuple[int, float]:
 def _write_csv(path: str, rows: List[Dict[str, Any]]) -> None:
     """即使本轮无行也写表头：旧 CSV 会被覆盖，不会被当成本轮产物。"""
     fields = ["candidate", "base_fingerprint", "engine_key", "protocol", "assembly", "n_seeds",
-              "n_expected_seeds", "n_readings", "n_bad_readings", "n_misplaced", "n_unregistered", "missing_seeds",
+              "n_expected_seeds", "n_readings", "n_bad_readings", "n_misplaced", "n_unregistered", "n_unconfirmed",
+              "missing_seeds",
               "median_iptm", "median_ipsae", "ipsae_variant", "median_ipsae_max", "median_ipsae_asym",
               "median_ipsae_min", "s05_iptm", "ipsae", "n_ipsae_seeds", "ipsae_missing_seeds",
               "s05", "s1_in_pool", "s1_axis2_highconf", "s1_ipsae",

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import os
 import re
@@ -11,9 +12,20 @@ from typing import Any, Dict, List, Optional, Tuple
 from . import engine_inputs as E
 from . import results as R
 from .calibration import GATE_KEYS, SCHEDULING_GATE_KEYS, check_thresholds, scenario_thresholds  # noqa: F401  (GATE_KEYS 再导出)
-from .identity import fingerprints, job_fingerprint_tag, load_cache, audit_cache
+from .identity import fingerprints, job_fingerprint_tag, load_cache
 from .scenario import Scenario
 from .seqio import check_protein, read_fasta
+
+
+def isolation_tag(entries: List[Dict[str, Any]]) -> str:
+    """补跑运行标识：同一批被隔离的登记记录 → 同一个 6 位标识。
+
+    由「缓存文件 + 行号 + 结果路径 + 登记哈希」决定：缓存状态不变时重跑 plan 不会改名（作业名稳定），
+    被隔离的记录变了（又坏了一条）才会换标识——每次补跑都能与被替代的旧文件区分开。
+    """
+    ident = sorted({f"{e.get('cache')}|{e.get('line')}|{e.get('result_path')}|{e.get('result_sha256')}"
+                    for e in entries})
+    return hashlib.sha256("\n".join(ident).encode("utf-8")).hexdigest()[:6]
 
 
 def gate_value(thresholds: Dict[str, Any], name: str) -> Optional[float]:
@@ -116,16 +128,24 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
             raise ValueError(f"引擎 {key} 不在协议 {protocol} 中")
     thresholds = resolve_thresholds(scn, protocol, engines, thresholds)
     threshold_source = (thresholds or {}).get("source") or ("thresholds_file" if thresholds else None)
-    cache = load_cache(cache_paths or [])
-    # 旧缓存只读体检（v0.9.33 P2）：升级前登记的坏记录（作业名错配 / full_data 损坏 / 文件缺失）不再占满本轮
-    # 计划——只隔离有问题的记录，正常缓存继续复用，不为升级重跑全部历史批次
-    cache_audit = audit_cache(cache_paths or []) if cache_paths else []
-    bad_results = {os.path.abspath(os.path.expanduser(p["result_path"]))
-                   for p in cache_audit if p.get("result_path")}
-    if bad_results:
-        cache = {fp: [r for r in rows if os.path.abspath(os.path.expanduser(r["result_path"])) not in bad_results]
-                 for fp, rows in cache.items()}
-        cache = {fp: rows for fp, rows in cache.items() if rows}
+    # 旧缓存只读体检（v0.9.33 P2；v0.9.34 P2 单趟扫描）：可恢复问题（结果文件缺失 / 行格式损坏 / 登记的
+    # full_data 与结构缺失 · 哈希变化 · 无效 · 不是当前布局会认领的文件、作业名错配）**只隔离这一条**，
+    # 正常缓存继续复用；必须中止的问题（来源冲突、结果内容变化）由 load_cache 抛错。
+    cache_audit: List[Dict[str, Any]] = []
+    engines_map = {k: scn.engine(k) for k in scn.engines()}
+    cache = load_cache(cache_paths or [], problems=cache_audit, engines=engines_map) if cache_paths else {}
+    # 被隔离的记录按 (base_fingerprint, seed) 归到补跑作业名下；归属不到（行损坏 / 缺字段）的记录无法排除
+    # 它属于本轮某个补跑 seed——保守起见本轮全部新提交都带运行标识
+    superseded_by_seed: Dict[Tuple[str, int], List[Dict[str, Any]]] = defaultdict(list)
+    unattributed: List[Dict[str, Any]] = []
+    for p in cache_audit:
+        if p.get("kind") == "fatal":
+            continue
+        if p.get("base_fingerprint") and p.get("seed") is not None and p.get("result_path"):
+            superseded_by_seed[(str(p["base_fingerprint"]), int(p["seed"]))].append(p)
+        else:
+            unattributed.append(p)
+    fallback_tag = isolation_tag(unattributed) if unattributed else None
     by_base: Dict[str, Dict[int, List[Dict[str, Any]]]] = defaultdict(lambda: defaultdict(list))
     for readings in cache.values():
         for row in readings:
@@ -165,6 +185,7 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
 
     pae_policies = {key: _pae_policy(key) for key in engines}
     pae_required_n = 0
+    n_resubmitted = 0
     for candidate in unique:
         for key in engines:
             engine = scn.engine(key)
@@ -223,10 +244,19 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
                 ipsae_rerun = [s for s in reused
                                if observed.get(s) and not any(r.get("pae_path") for r in observed[s])]
             job_dir = os.path.join(out_dir, "jobs", key)
+            resubmitted: List[int] = []
             for seed in missing:
                 # 作业名携带输入指纹短标识：候选 id 相同但输入改变时不会与旧结果同名。
-                name = re.sub(r"[^A-Za-z0-9_.-]+", "_",
-                              f"{candidate['id']}--{protocol}--{key}--seed{seed}--{job_fingerprint_tag(base)}")
+                raw_name = f"{candidate['id']}--{protocol}--{key}--seed{seed}--{job_fingerprint_tag(base)}"
+                sup = superseded_by_seed.get((base, int(seed)), [])
+                tag = isolation_tag(sup) if sup else fallback_tag
+                if tag:
+                    # 补跑与被替代的旧文件可区分（v0.9.34 P1）：作业名带运行标识，旧作业名的结果不会再被
+                    # 同名同 seed 认领——补跑结果回来之前，旧文件填不上这个空缺。输入指纹不含作业名，
+                    # 仍是同一输入；被隔离记录的身份写进清单行（superseded）供打标 / 几何排除与追溯。
+                    raw_name += f"--r{tag}"
+                    resubmitted.append(int(seed))
+                name = re.sub(r"[^A-Za-z0-9_.-]+", "_", raw_name)
                 job = E.build_job(scn, name=name, engine_key=key, assembly_name=asm_name,
                                   seeds=[seed], design_sequence=candidate["sequence"],
                                   msa_dir=os.path.join(out_dir, "msa"))
@@ -236,6 +266,11 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
                 row = {"id": candidate["id"], "sequence": candidate["sequence"],
                        "engine_key": key, "protocol": protocol, "assembly": asm_name,
                        "seed": seed, "job_name": name, "input": os.path.abspath(input_path), **ids}
+                if tag:
+                    row["resubmit_tag"] = tag
+                    row["superseded"] = [{"job_name": e.get("job_name"), "result_path": e.get("result_path"),
+                                          "result_sha256": e.get("result_sha256"), "cache": e.get("cache"),
+                                          "line": e.get("line"), "reason": e.get("reason")} for e in sup]
                 if pae_policies[key][0]:
                     row["pae_required"] = True
                     row["pae_run_flag"] = pae_policies[key][1]
@@ -243,6 +278,7 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
                 submissions.append(row)
                 requests.append(row)
                 evaluation.append({**row, "reused": False})
+            n_resubmitted += len(resubmitted)
             decisions.append({"id": candidate["id"], "sequence": candidate["sequence"], "engine_key": key,
                               "protocol": protocol, "decision": decision, "base_fingerprint": base,
                               "n_cached": n_readings, "n_seeds_cached": len(per_seed),
@@ -251,6 +287,7 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
                               "target_seeds": target, "cached_iptm_median": round(median, 6) if median is not None else None,
                               "reused_seeds": json.dumps(reused), "extra_cached_seeds": json.dumps(extra_cache),
                               "submitted_seeds": json.dumps(missing),
+                              "resubmitted_seeds": json.dumps(resubmitted),
                               "ipsae_rerun_seeds": json.dumps(ipsae_rerun),
                               "available_pool_seeds": len(pool), "note": cfg["note"]})
     for alias in aliases:
@@ -260,8 +297,8 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
     _write_csv(os.path.join(out_dir, "decisions.csv"), decisions,
                ["id", "sequence", "representative", "engine_key", "protocol", "decision",
                 "n_cached", "n_seeds_cached", "n_reused", "n_submit", "target_seeds", "cached_iptm_median",
-                "reused_seeds", "extra_cached_seeds", "submitted_seeds", "ipsae_rerun_seeds",
-                "available_pool_seeds", "base_fingerprint", "note"])
+                "reused_seeds", "extra_cached_seeds", "submitted_seeds", "resubmitted_seeds",
+                "ipsae_rerun_seeds", "available_pool_seeds", "base_fingerprint", "note"])
     _write_csv(os.path.join(out_dir, "submissions.csv"), submissions,
                ["id", "engine_key", "protocol", "seed", "job_name", "input", "fingerprint", "base_fingerprint"])
     request_path = os.path.join(out_dir, "requests.jsonl")
@@ -283,9 +320,13 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
             "threshold_source": threshold_source,
             "threshold_status": (thresholds or {}).get("status"),
             "pae_required_jobs": pae_required_n,
-            # 旧缓存只读体检（v0.9.33 P2）：这些登记记录已隔离、不参与复用，本轮按新提交处理
-            "cache_audit": [{"line": p.get("line"), "job_name": p.get("job_name"), "seed": p.get("seed"),
-                             "reason": p.get("reason")} for p in cache_audit],
+            # 旧缓存只读体检（v0.9.33 P2 / v0.9.34）：这些登记记录已隔离、不参与复用，本轮按新提交处理；
+            # 保留缓存文件名 / 行号 / 结果路径，合并多个缓存时仍能定位来源
+            "cache_audit": [{"cache": p.get("cache"), "line": p.get("line"), "job_name": p.get("job_name"),
+                             "seed": p.get("seed"), "result_path": p.get("result_path"),
+                             "kind": p.get("kind"), "reason": p.get("reason")} for p in cache_audit],
+            # 补跑作业（作业名带运行标识 --r<tag>，与被替代的旧文件可区分）
+            "resubmitted_jobs": n_resubmitted,
             "pae_run_flag": next((f for on, f in pae_policies.values() if on), None),
             "note": cfg["note"]}
     # 旧格式缓存（只登记 summary）的复用 seed：启用 ipSAE 的引擎 × 体系下打标会按缺原料 INCOMPLETE

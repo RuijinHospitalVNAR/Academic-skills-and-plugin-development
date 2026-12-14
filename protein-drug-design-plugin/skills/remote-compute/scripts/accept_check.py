@@ -15,7 +15,8 @@
   **档位解析顺序（v0.9.33）**：先读归档里的 .ship/need.txt → 显式 --need 与归档不一致即退出 2 → 定最终档位
   → 再统一处理旧开关与冲突（最终档位是 struct / ipsae 却带 --summary-only、最终档位是 summary 却带
   --require-pae，一律退出 2）；档位文件内容非法退出 2；没有 .ship/need.txt 的历史包保留原合法用法。
-  JSON 的 checks 逐项列出「适用 / 实际执行 / 通过 / 未执行 / 跳过」——「验收通过」可被追问；零条可验时明确显示。
+  JSON 的 checks 逐项列出「适用 / 实际执行 / 通过 / 未执行 / 跳过」——每项满足 applicable = executed +
+  not_executed（v0.9.34 P3 统一口径），各项字段一致；「验收通过」可被追问；零条可验时明确显示。
 
 判定口径(与 protein-design-workflow 核心一致):
   * 期望(新结果) = 清单里 reused=False 的行, 按 **引擎 × 协议 × 作业名 × seed × sample** 五元组逐项匹配
@@ -36,6 +37,11 @@
   * **清单每行都要在场景里对得上(v0.9.33)** = 引擎 / 协议 / 体系必须在场景声明, 且协议声明的引擎包含该行
                engine_key; 否则退出码 2 并报 `<清单路径>:<行号>`(修复前体系显式合法时不存在的协议照样通过、
                未知 engine_key 抛未捕获异常)
+  * **清单体系必须与协议声明一致(v0.9.34 P1-2)** = 协议声明了固定体系时, 清单只能省略(继承协议)或填同一个;
+               显式填另一个已声明体系即退出码 2(带 `<清单路径>:<行号>`)。同一 (引擎, 协议, 作业, seed) 的多行
+               体系不同或输入指纹不同同样退出码 2 并列出冲突行——修复前同一键取**最后一行的体系**: 先三元后二元
+               5/5 通过、对调则 0/5, 验收与打标还能各自采用不同体系。现在结论与行顺序、多份清单的传入顺序无关;
+               体系与指纹都一致的多份历史测量照常保留
   * 结构不可用 = CIF 在但解析失败 / 没有聚合物残基(空文件、截断、写坏的 CIF), **或体系声明的链缺了**
                (链 id 错位 / 缺链的 CIF 能过解析与 token 计数, 到 ipSAE 按链对取读数才报错)。**实际解析**
                (复用核心 geometry 的 Biopython MMCIFParser), 不只查存在性——空 CIF 能过打包收包,
@@ -249,23 +255,50 @@ def main() -> int:
         a.require_pae = True
     a.need = final_need
     # ---- 清单三元组校验（v0.9.32 P2 / v0.9.33 P2）：引擎、协议、体系都必须存在且相互匹配，带清单行号 ----
+    # v0.9.34 P1-2：清单体系还必须与**协议声明的固定体系**一致（省略 = 继承协议；显式填另一个已声明体系 =
+    # 声明冲突，退出 2）；同一 (引擎, 协议, 作业, seed) 的多行先核对体系与输入身份，冲突统一拒绝——
+    # 修复前同一键取最后一行的体系，验收结果随行顺序翻转（先三元后二元 5/5 通过，对调则 0/5）。
     eng_declared, asm_declared = set(scn.engines()), set(scn.assemblies())
     proto_declared = set(scn.protocols())
     manifest_problems = []
+    asm_of_row: Dict[str, str] = {}
     for r in rows:
         where = r.get("_line", "?")
         ekey, proto = r["engine_key"], r["protocol"]
-        asm = r.get("assembly") or scn.protocol(proto).get("assembly", "binary") if proto in proto_declared else None
+        explicit_asm = r.get("assembly")
+        declared_asm = scn.protocol(proto).get("assembly") if proto in proto_declared else None
+        asm = (explicit_asm or declared_asm or "binary") if proto in proto_declared else None
+        asm_of_row[where] = asm or ""
         if ekey not in eng_declared:
             manifest_problems.append(f"{where}: 引擎 {ekey!r} 未在场景声明（已声明: {sorted(eng_declared)}）")
         if proto not in proto_declared:
             manifest_problems.append(f"{where}: 协议 {proto!r} 未在场景声明（已声明: {sorted(proto_declared)}）")
         if asm is not None and asm not in asm_declared:
             manifest_problems.append(f"{where}: 体系 {asm!r} 未在场景声明（已声明: {sorted(asm_declared)}）")
+        if explicit_asm is not None and declared_asm is not None and explicit_asm != declared_asm:
+            manifest_problems.append(f"{where}: 清单体系 {explicit_asm!r} 与协议 {proto!r} 声明的体系 "
+                                     f"{declared_asm!r} 不符——协议已声明固定体系，清单只能省略（继承协议）"
+                                     "或填同一个；合并清单前先核对同一作业的协议与体系")
         if ekey in eng_declared and proto in proto_declared:
             p_engines = scn._protocol_engines(scn.protocol(proto))
             if p_engines and ekey not in p_engines:
                 manifest_problems.append(f"{where}: 协议 {proto!r} 的引擎是 {p_engines}，与清单行的 {ekey!r} 不匹配")
+    # 同一键多行：体系或输入身份冲突一律拒绝（合法的多份历史测量 = 体系与指纹都一致，照常保留）
+    by_tag: Dict[Tag, List[Dict[str, Any]]] = {}
+    for r in rows:
+        by_tag.setdefault((r["engine_key"], r["protocol"], r["job_name"], r["seed"], SAMPLE), []).append(r)
+    for tag, group in by_tag.items():
+        if len(group) < 2:
+            continue
+        lines_txt = "、".join(r.get("_line", "?") for r in group)
+        asms = {asm_of_row.get(r.get("_line", "?"), "") for r in group}
+        if len(asms) > 1:
+            manifest_problems.append(f"同一作业 {tag[2]!r}（seed {tag[3]}，{tag[0]}/{tag[1]}）在清单里出现多个体系 "
+                                     f"{sorted(asms)}（行: {lines_txt}）——同一作业只能对应一个体系，拒绝验收")
+        fps = {r.get("fingerprint") for r in group if r.get("fingerprint")}
+        if len(fps) > 1:
+            manifest_problems.append(f"同一作业 {tag[2]!r}（seed {tag[3]}，{tag[0]}/{tag[1]}）在清单里出现多个输入指纹 "
+                                     f"（行: {lines_txt}）——归属不明，拒绝验收")
     if manifest_problems:
         print("输入错误: 清单行无法验收:", file=sys.stderr)
         for p in manifest_problems[:12]:
@@ -330,6 +363,7 @@ def main() -> int:
     bad_fd: List[Dict[str, Any]] = []       # 已配对却无效的 full_data（v0.9.32 P1-b）
     n_struct_seen = n_dim_seen = n_atoms_seen = n_fd_seen = 0   # 实际执行计数（回执逐项列适用 / 执行 / 通过 / 跳过）
     n_rec_rows = n_pae_need_seen = 0      # 真正走到检查处的行数（缺结果的行不计执行，v0.9.33 P2）
+    n_atoms_scope_seen = 0                # 有效 full_data 且带 atom_plddt 数组的行（原子数组检查的适用范围）
     # 体系 → 必需链集合（binder / target / 其它角色全部声明链）：CIF 里缺任何一条，下游按链对取读数就会失败
     roles_by_asm: Dict[str, Set[str]] = {}
     for _asm_name in {asm_of_tag[t] for t in expected}:
@@ -392,6 +426,8 @@ def main() -> int:
         fd_problem = identity.full_data_problem(fd) if fd is not None else None
         if fd is not None and fd_problem is None:
             pf = _pae_facts(fd)
+            if pf is not None and pf["n_atoms"] is not None:
+                n_atoms_scope_seen += 1
         if fd is not None and fd_problem is not None:
             # 已配对却无效：无论清单 / 场景要不要 PAE 都点名（文件在却损坏不是「不需要 PAE」）
             bad_fd.append({"tag": list(tag), "pae": fd, "why": fd_problem})
@@ -442,47 +478,57 @@ def main() -> int:
     passed = not (missing or no_struct or bad_struct or no_pae or pae_dim or pae_atoms or bad_fd
                   or bad_reading or multiple or conflicts or name_mismatch) and (not extra or a.allow_extra)
     all_reused = bool(rows) and not expected          # 非空清单但全部 reused=True：包里没有需要验收的新结果
-    # 回执逐项列「适用 / 实际执行 / 通过 / 未执行 / 跳过」（v0.9.32 P2；v0.9.33 计数取实际执行处）：修复前
-    # 同一项会同时出现在已执行与已跳过里，全部复用 / 无新文件时也照列结构解析——现在零条可验时明确显示，
-    # 不虚报执行过；上游缺结果的行记 not_executed（既不算执行也不算通过）
+    # 回执逐项列「适用 / 实际执行 / 通过 / 未执行 / 跳过」（v0.9.32 P2；v0.9.33 计数取实际执行处；
+    # v0.9.34 P3 统一口径）：**每一项都满足 applicable = executed + not_executed**，skipped 单列「政策上不在
+    # 适用范围」的行（精简包 / 没带 full_data）。上游缺结果、缺结构、full_data 无效导致走不到检查的行记
+    # not_executed（既不算执行也不算通过）；各项 JSON 字段一致（name / applicable / executed / passed /
+    # not_executed / skipped / skip_reason）。
     n_new = len(expected)
     pae_need = sum(1 for w in expected.values() if w)
     chain_missing = sum(1 for b in bad_struct if "缺必需链" in (b.get("why") or ""))
+    n_reached = n_rec_rows                    # 真正走到检查处的行（缺结果 / 归属冲突的行没走到）
+    n_not_reached = n_new - n_rec_rows
+    n_fd_ok = n_fd_seen - len(bad_fd)         # 带**有效** full_data 的行 = PAE 尺寸检查的适用范围
+    n_atoms_scope = n_atoms_scope_seen        # 有效 full_data 且带 atom_plddt 数组的行
     checks = [
-        {"name": "summary 配对 + 可解析 + iptm 有限", "applicable": n_new, "executed": n_new,
-         "passed": n_new - len(missing) - len(bad_reading), "skipped": 0},
+        {"name": "summary 配对 + 可解析 + iptm 有限", "applicable": n_new, "executed": n_reached,
+         "passed": n_reached - len(bad_reading), "not_executed": n_not_reached, "skipped": 0,
+         "skip_reason": ""},
         {"name": "每份结果只认领一次（归属唯一）", "applicable": n_new, "executed": n_new,
-         "passed": n_new - len(conflicts), "skipped": 0},
-        # 计数取**实际执行处**（v0.9.33 P2）：缺结果的行没走到结构 / PAE 检查，不计入执行也不计通过
+         "passed": n_new - len(conflicts), "not_executed": 0, "skipped": 0, "skip_reason": ""},
+        # 计数取**实际执行处**：缺结果的行没走到结构 / PAE 检查，不计入执行也不计通过
         {"name": "结构存在", "applicable": 0 if a.summary_only else n_new,
-         "executed": 0 if a.summary_only else n_rec_rows,
-         "passed": 0 if a.summary_only else n_rec_rows - len(no_struct),
-         "not_executed": 0 if a.summary_only else len(missing),
+         "executed": 0 if a.summary_only else n_reached,
+         "passed": 0 if a.summary_only else n_reached - len(no_struct),
+         "not_executed": 0 if a.summary_only else n_not_reached,
          "skipped": n_new if a.summary_only else 0, "skip_reason": "精简包（--summary-only / --need summary）"},
         {"name": "结构可解析 + 必需链齐全", "applicable": 0 if a.summary_only else n_new,
          "executed": n_struct_seen, "passed": n_struct_seen - len(bad_struct),
-         "not_executed": 0 if a.summary_only else n_rec_rows - n_struct_seen,
+         "not_executed": 0 if a.summary_only else n_new - n_struct_seen,
          "skipped": n_new if a.summary_only else 0, "skip_reason": "精简包" if a.summary_only else ""},
         {"name": "full_data 有效（JSON / 方阵 / atom_plddt 类型与有限数值）", "applicable": n_fd_seen,
-         "executed": n_fd_seen, "passed": n_fd_seen - len(bad_fd), "skipped": 0,
-         "skip_reason": "" if n_fd_seen else "包里没有 full_data"},
+         "executed": n_fd_seen, "passed": n_fd_seen - len(bad_fd), "not_executed": 0,
+         "skipped": n_reached - n_fd_seen,
+         "skip_reason": "包里没有 full_data" if n_reached and not n_fd_seen else ""},
         {"name": "PAE 维度 = 结构 token 数",
-         "applicable": n_fd_seen - len(bad_fd) if a.summary_only else n_dim_seen,
-         "executed": 0 if a.summary_only else n_dim_seen, "passed": n_dim_seen - len(pae_dim),
-         "not_executed": 0 if a.summary_only else (n_fd_seen - len(bad_fd)) - n_dim_seen,
-         "skipped": (n_fd_seen - len(bad_fd)) if a.summary_only else 0,
+         "applicable": 0 if a.summary_only else n_fd_ok,
+         "executed": n_dim_seen, "passed": n_dim_seen - len(pae_dim),
+         "not_executed": 0 if a.summary_only else n_fd_ok - n_dim_seen,
+         "skipped": n_fd_ok if a.summary_only else 0,
          "skip_reason": "精简包" if a.summary_only else "上游文件不可用（结构不可解析 / full_data 无效）"},
         {"name": "atom_plddt 长度 = 结构原子数",
-         "applicable": n_fd_seen - len(bad_fd) if a.summary_only else n_atoms_seen,
-         "executed": 0 if a.summary_only else n_atoms_seen, "passed": n_atoms_seen - len(pae_atoms),
-         "not_executed": 0 if a.summary_only else n_dim_seen - n_atoms_seen,
-         "skipped": (n_fd_seen - len(bad_fd)) if a.summary_only else 0,
+         "applicable": 0 if a.summary_only else n_atoms_scope,
+         "executed": n_atoms_seen, "passed": n_atoms_seen - len(pae_atoms),
+         "not_executed": 0 if a.summary_only else n_atoms_scope - n_atoms_seen,
+         "skipped": n_atoms_scope if a.summary_only else 0,
          "skip_reason": "精简包" if a.summary_only else "未提供 atom_plddt 数组 / 上游文件不可用"},
         {"name": "必需 PAE 存在（清单行 pae_required / 场景线 / --require-pae / --need ipsae）",
          "applicable": pae_need, "executed": n_pae_need_seen, "passed": n_pae_need_seen - len(no_pae),
          "not_executed": pae_need - n_pae_need_seen, "skipped": 0,
          "skip_reason": "" if pae_need else "无任何依据要求 PAE（只做 ipTM 汇总的批次属预期）"},
     ]
+    for c in checks:   # 口径自检：适用 = 执行 + 未执行（回执里的数字必须自洽）
+        assert c["applicable"] == c["executed"] + c["not_executed"], c
     if a.json:
         print(json.dumps({"passed": passed, "root": os.path.abspath(root), "engines": engine_keys,
                           "need": a.need, "packed_need": packed_need,

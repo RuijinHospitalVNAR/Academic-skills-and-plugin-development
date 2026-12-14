@@ -119,7 +119,10 @@ def cmd_schedule(a) -> int:
         if info.get("cache_audit"):
             ca = info["cache_audit"]
             print(f"⚠️ 旧缓存体检：{len(ca)} 条登记记录无法用于本轮评估，已隔离（不占复用名额、本轮按新提交处理）："
-                  f"{[(c.get('job_name'), c.get('seed'), c.get('reason')) for c in ca[:5]]}")
+                  f"{[(c.get('cache'), c.get('line'), c.get('job_name'), c.get('seed'), c.get('reason')) for c in ca[:5]]}")
+        if info.get("resubmitted_jobs"):
+            print(f"⚠️ {info['resubmitted_jobs']} 个补跑作业带运行标识（作业名后缀 --r<标识>）：被隔离的旧结果不会被"
+                  "同名同 seed 认领，补跑结果回来前旧文件不会顶替新提交行；被隔离记录的身份写在清单行的 superseded 里")
         print(f"requests.jsonl   -> 运行端派单 / cache --requests 登记（{info['submissions']} 个新提交作业）")
         print(f"evaluation.jsonl -> label / geometry 的完整预期集合（{info.get('evaluation_jobs', 0)} 个作业，"
               f"其中 {info.get('evaluation_reused_jobs', 0)} 个为历史复用）")

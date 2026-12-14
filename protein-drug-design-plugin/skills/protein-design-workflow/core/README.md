@@ -135,14 +135,38 @@ label 的「缺 PAE 不静默放行」（见上文 ipSAE 一节）。**schedule 
 输入，会在 `load_cache` 时被判为来源冲突并拒绝。只有 job 名与 seed 配对且结果含有限 ipTM 才登记；缺结果
 写入 `missing`。
 
-**旧缓存只读体检（v0.9.33 P2）**：`identity.audit_cache(paths)` 在调度前逐条**只读**核对已登记的缓存行——
-结果文件在不在、sha 是否与登记一致、summary 文件名的作业名是否等于目录作业名、登记的 `pae_path` 是否通过
-`full_data_problem`、登记的 `structure_path` 是否还在；每条问题记录为
-`{cache, line, job_name, seed, result_path, reason}`（读不到也报告、不抛异常）。`scheduling.plan` 在
-`load_cache` 之后调用它，**只隔离有问题的记录**（其余照常复用，不整份作废），`info["cache_audit"]` 列出受影响的
-seed，`schedule` CLI 打印 ⚠️。升级场景下旧版本登记的坏记录（作业名错配、字符串 / 非有限 `atom_plddt`）不再
-占满本轮计划——修复前它们被当作「已完成」而新提交为 0，直到打标才 INCOMPLETE。体检不修改缓存文件；要彻底
-清掉坏记录仍按正常流程重新 `cache` 登记。
+**旧缓存只读体检（v0.9.33 P2；v0.9.34 单趟扫描 + 分类）**：`identity.audit_cache(paths, engines=None)` 逐条**只读**
+核对已登记的缓存行；`scheduling.plan` 把它与加载合并成**一趟扫描**（`load_cache(paths, problems=…, engines=…)`
+与 `audit_cache` 同源），每条问题记录为
+`{cache, line, job_name, seed, result_path, result_sha256, fingerprint, base_fingerprint, kind, reason}`
+（读不到也报告、不抛异常），`info["cache_audit"]` 保留**缓存文件名 / 行号 / 结果路径**，合并多个缓存时仍能定位来源。
+问题分两类：
+
+| kind | 情形 | 处置 |
+|---|---|---|
+| `recoverable` | 结果文件缺失；行格式损坏（不是 JSON / 缺必需字段 / `iptm` 非有限）；作业名错配；登记的 full_data / 结构缺失、**哈希变化**、无效；登记的结构 / full_data **不是当前引擎布局会认领的那一份**（给了 `engines` 才查，兼容 AF3 与自定义 `path_regex`） | **只隔离这一条**——其余照常复用，该 seed 本轮按新提交处理（产生部分计划，不再整批中止） |
+| `fatal` | 来源冲突（同一结果登记给多个输入指纹）；**结果内容变化**（summary 哈希与登记不符）；缓存文件读不到 | **整批中止**（加载器照旧抛错）——「逐条隔离」不等于任何异常都不中止 |
+
+升级场景下旧版本登记的坏记录（作业名错配、字符串 / 非有限 `atom_plddt`、v0.9.32 登记的无编号 `other.cif`）不再
+占满本轮计划——修复前它们被当作「已完成」而新提交为 0，直到打标才 INCOMPLETE。**已登记哈希发生变化时尽早报告，
+不自动接受变化后的内容**（原料哈希变化按 `recoverable` 隔离补跑，summary 内容变化按 `fatal` 中止）。体检不修改
+缓存文件；要彻底清掉坏记录仍按正常流程重新 `cache` 登记。
+
+**补跑与被替代的旧文件可区分（v0.9.34 P1）**：被体检隔离的记录按 `(base_fingerprint, seed)` 归到补跑作业名下，
+补跑作业名追加**运行标识** `--r<6 位标识>`（由「缓存文件 + 行号 + 结果路径 + 登记哈希」决定：缓存状态不变时重跑
+`plan` 不改名），清单行同时带上 `superseded`（被隔离记录的作业名 / 结果路径 / 登记哈希 / 缓存文件与行号 / 原因）与
+`resubmit_tag`。归属不到 `(base, seed)` 的隔离记录（行损坏 / 缺字段）无法排除它属于本轮某个补跑 seed——保守起见
+本轮**全部新提交**都带运行标识。输入指纹不含作业名，补跑仍是同一输入。打标与几何**共用同一归属判断**
+（`labeling.claim_scan_record`）：被隔离的旧路径先于一切认领被排除（`superseded`），旧作业名的文件也对不上新行——
+补跑结果回来之前旧文件填不上空缺，同名旧文件与新文件并存时也不会未经确认就合并统计；**合法的多次独立复跑照常
+保留**（同作业名同 seed 的多份未隔离结果按「同 seed 先取中位」合并）。`label` 的 `reason` 会注明「N 份已被体检
+隔离的旧结果未纳入」。
+
+**清单体系与输入身份冲突（v0.9.34 P1-2）**：`labeling.load_request_map(paths, scn=…)` 对每一行先核对体系——
+协议**声明了固定体系**时，清单只能省略（继承协议）或填同一个，显式填另一个已声明体系即报错（带清单文件名与行号）；
+体系未在场景声明同样报错。同一 `(引擎, 协议, 作业名, seed)` 的多行再核对**体系与输入指纹**，任一不同即拒绝
+（不再「主字段取第一行」），结果与行顺序、多份清单的传入顺序无关；体系与指纹都一致的多份历史测量全部保留。
+`accept_check.py` 用同一口径（退出码 2）。
 
 **指纹规则（format_version=2）**：场景、引擎/版本/执行选项、协议/samples/assembly、完整链序列、MSA
 **正文**哈希、seed。路径字段按文件内容哈希，内联字段按正文哈希——同一份 A3M 不论封装方式身份相同；
@@ -337,7 +361,7 @@ ipTM 是叠合后的界面位置置信度；ipSAE（Dunbrack Lab）直接用 PAE
   （逐行按生效策略算出的 True / False；未评估留空，不与「明确未否决」混淆）、`manifest_verified`
   （是否传了清单；`False` = 兼容口径，完整性未核实）。**`manifest_verified=True` 只表示「传了清单」**，
   不等于完整性已核实：待回传、未确认的历史登记、seed 子集同样为 True——下游不能单凭这一列当完整性证明，
-  要看行本身的标签与 `n_unconfirmed` / 子集提示。策略字段写在每一行（含 PENDING / INCOMPLETE），
+  要看行本身的标签与 `n_unconfirmed` / 子集提示（**v0.9.34 起 `n_unconfirmed` 也进导出表**，此前只在 `reason` 文本里）。策略字段写在每一行（含 PENDING / INCOMPLETE），
   `gates.s1.ipsae_veto` 写 `off` 时**加引号**（YAML 会把裸 `off` 解析成布尔 false——核心按 off 处理，
   写成 `true` 则明确报错）。
 - **否决策略 `gates.s1.ipsae_veto`**（v0.9.30，可配置）：`drop`（默认）= 仅弃置级否决，复核级进

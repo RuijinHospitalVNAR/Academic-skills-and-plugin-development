@@ -392,14 +392,18 @@ def _test_scheduling() -> None:
                           needle="来源冲突", what="相对/绝对路径一果多指纹")
         finally:
             os.chdir(cwd)
-        # 缓存里的 iptm 必须是有限数值，null/NaN/字符串一律拒绝。
+        # 缓存里的 iptm 必须是有限数值，null/NaN/字符串一律不可用——v0.9.34 P2：这类行按**格式损坏**隔离
+        # （只丢这一条、其余照常复用），不再整批中止；体检口径与加载器同源。
         for bad_val in (None, float("nan"), "0.5"):
             bad_cache = os.path.join(tmp, "bad_cache.jsonl")
             with open(bad_cache, "w", encoding="utf-8") as fh:
                 row = dict(cache_rows[0])
                 row["iptm"] = bad_val
                 fh.write(json.dumps(row) + "\n")
-            _expect_error(identity.load_cache, [bad_cache], needle="iptm", what="缓存 iptm 非有限数值")
+            bad_probs: list = []
+            assert identity.load_cache([bad_cache], problems=bad_probs) == {}, bad_val
+            assert len(bad_probs) == 1 and bad_probs[0]["kind"] == "recoverable" and "iptm" in bad_probs[0]["reason"], \
+                bad_probs
         # 旧指纹规则的缓存行不会匹配也不会报错（跳过）
         old_cache = os.path.join(tmp, "old_cache.jsonl")
         with open(old_cache, "w", encoding="utf-8") as fh:
@@ -1020,10 +1024,24 @@ def _test_multi_seed_history() -> None:
         with open(v_fd, "w", encoding="utf-8") as fh:
             json.dump(d_v, fh)
         probs = identity.audit_cache([aud_cache["cache"]])
-        assert len(probs) == 1 and "full_data 无效" in probs[0]["reason"], probs
+        # v0.9.34 P2：登记的原料内容变化 → 尽早报告（哈希不符优先于「无效」），不自动接受变化后的内容
+        assert len(probs) == 1 and probs[0]["kind"] == "recoverable" and "full_data" in probs[0]["reason"], probs
+        assert probs[0]["cache"] == aud_cache["cache"] and probs[0]["result_path"] and probs[0]["line"] >= 1, probs
         aud_plan3 = _SCH.plan(scn_a, aud_cand, os.path.join(tmp, "aud_plan3"), protocol="s05",
                               cache_paths=[aud_cache["cache"]])
         assert aud_plan3["submissions"] == 1 and len(aud_plan3["cache_audit"]) == 1, aud_plan3   # 只隔离坏记录
+        ca0 = aud_plan3["cache_audit"][0]
+        assert ca0["cache"] == aud_cache["cache"] and ca0["result_path"] and ca0["kind"] == "recoverable", ca0
+        # 补跑作业名带运行标识（v0.9.34 P1）：与被替代的旧文件可区分；被隔离记录的身份写进清单行
+        ev3 = [json.loads(line) for line in open(aud_plan3["evaluation"], encoding="utf-8") if line.strip()]
+        new3 = [r for r in ev3 if not r["reused"]]
+        assert len(new3) == 1 and new3[0]["job_name"] != aud_rows[0]["job_name"] \
+            and new3[0]["job_name"].startswith(aud_rows[0]["job_name"] + "--r"), new3
+        assert new3[0]["fingerprint"] == aud_rows[0]["fingerprint"], (new3[0]["fingerprint"], aud_rows[0])  # 输入指纹不变
+        assert new3[0]["superseded"] and new3[0]["superseded"][0]["result_path"] == \
+            os.path.join(tmp, "aud_out", "primary_out", "g0", aud_rows[0]["job_name"],
+                         f"seed_{aud_rows[0]['seed']}", "predictions",
+                         f"{aud_rows[0]['job_name']}_summary_confidence_sample_0.json"), new3[0]["superseded"]
         # ⑫ 场景校验的类型守卫（v0.9.33 P3）：gates / gates.s1 误写成字符串 → 交 schema 报错，不是 AttributeError
         bad_g = _synthetic_scenario_dict()
         bad_g["gates"] = "oops"
@@ -1033,6 +1051,173 @@ def _test_multi_seed_history() -> None:
         bad_g2["gates"]["s1"] = "oops"
         _expect_error(Scenario.load, _write_scene(tmp, bad_g2), needle="", what="gates.s1 写成字符串",
                       overrides={"SELFTEST_TMP": tmp})
+
+        # ⑬ 补跑与被替代的旧文件可区分（v0.9.34 P1）：补跑前两种扫描范围都 PENDING；补跑后都只纳入 5 条有效读数
+        #     （修复前：宽范围扫描把被隔离的旧文件当成新提交行的结果 → 5/5 PASS；补跑后新旧两条按同 seed 取中位）
+        os.makedirs(os.path.join(tmp, "aud_new"), exist_ok=True)
+        narrow = os.path.join(tmp, "aud_new", "**", "*summary_confidence_sample_0.json")
+        wide = os.path.join(tmp, "aud_*", "**", "*summary_confidence_sample_0.json")
+        before_n = labeling.label(scn_a, thr, [narrow], requests=[aud_plan3["evaluation"]])[0]
+        before_w = labeling.label(scn_a, thr, [wide], requests=[aud_plan3["evaluation"]])[0]
+        for r in (before_n, before_w):
+            assert r["s05"] == labeling.PENDING and r["n_seeds"] == 4 and r["n_readings"] == 4, r
+            assert r["missing_seeds"] == str(aud_rows[0]["seed"]), r
+            assert r["s1_in_pool"] is None and r["s1_axis2_highconf"] is None, r
+        assert "已被体检隔离的旧结果" in before_w["reason"] and "已被体检隔离的旧结果" not in before_n["reason"], \
+            (before_n["reason"], before_w["reason"])
+        recs_bn = geometry.collect_records(scn_a, os.path.join(tmp, "aud_new"), requests=[aud_plan3["evaluation"]])
+        recs_bw = geometry.collect_records(scn_a, os.path.join(tmp, "aud_*"), requests=[aud_plan3["evaluation"]])
+        assert len(recs_bn) == len(recs_bw) == 5 and \
+            sum(1 for x in recs_bw if x["missing_result"]) == 1, (recs_bn, recs_bw)
+        # 补跑结果回来（新作业名带运行标识）
+        n3 = new3[0]
+        dd_new = os.path.join(tmp, "aud_new", "primary_out", "g0", n3["job_name"], f"seed_{n3['seed']}", "predictions")
+        os.makedirs(dd_new, exist_ok=True)
+        with open(os.path.join(dd_new, f"{n3['job_name']}_summary_confidence_sample_0.json"), "w") as fh:
+            json.dump({"iptm": 0.1}, fh)
+        _write_mmcif(os.path.join(dd_new, f"{n3['job_name']}_sample_0.cif"), aud_chains)
+        _write_full_data(os.path.join(dd_new, f"{n3['job_name']}_full_data_sample_0.json"), aud_chains, 0.3, 4.0)
+        after_n = labeling.label(scn_a, thr, [narrow], requests=[aud_plan3["evaluation"]])[0]
+        after_w = labeling.label(scn_a, thr, [wide], requests=[aud_plan3["evaluation"]])[0]
+        for r in (after_n, after_w):
+            assert r["n_seeds"] == 5 and r["n_readings"] == 5 and r["missing_seeds"] == "-", r
+        assert after_n["median_iptm"] == after_w["median_iptm"] == 0.9, (after_n, after_w)
+        assert after_n["s05"] == after_w["s05"] == "PASS", (after_n, after_w)
+        assert after_n["s1_in_pool"] == after_w["s1_in_pool"] and after_n["s1_axis2_highconf"] == after_w["s1_axis2_highconf"]
+        recs_an = geometry.collect_records(scn_a, os.path.join(tmp, "aud_new"), requests=[aud_plan3["evaluation"]])
+        recs_aw = geometry.collect_records(scn_a, os.path.join(tmp, "aud_*"), requests=[aud_plan3["evaluation"]])
+        assert len(recs_an) == len(recs_aw) == 5 and not any(x["missing_result"] for x in recs_aw), (recs_an, recs_aw)
+        # 合法的多次独立复跑仍保留：同作业名同 seed 的两份未隔离结果按同 seed 取中位
+        _write_full_data(v_fd, aud_chains, 0.3, 4.0)      # 把被隔离的旧 full_data 恢复原样（后续断言只数新隔离的记录）
+        with open(os.path.join(dd_new, f"{n3['job_name']}_summary_confidence_sample_0.json"), "w") as fh:
+            json.dump({"iptm": 0.5}, fh)
+        dup_dir = os.path.join(tmp, "aud_new", "primary_out", "g1", n3["job_name"], f"seed_{n3['seed']}", "predictions")
+        os.makedirs(dup_dir, exist_ok=True)
+        with open(os.path.join(dup_dir, f"{n3['job_name']}_summary_confidence_sample_0.json"), "w") as fh:
+            json.dump({"iptm": 0.7}, fh)
+        dup_rows = labeling.label(scn_a, thr, [narrow], requests=[aud_plan3["evaluation"]])[0]
+        assert dup_rows["n_seeds"] == 5 and dup_rows["n_readings"] == 6, dup_rows   # 0.5 与 0.7 → 同 seed 中位 0.6
+
+        # ⑭ 清单体系冲突（v0.9.34 P1-2）：协议声明固定体系时清单只能省略（继承）或填同一个；
+        #     同键多行体系 / 指纹冲突统一拒绝，结果与行顺序、多份清单传入顺序无关
+        d_asm = _synthetic_scenario_dict()
+        d_asm["id"] = "asm-demo"
+        d_asm["assemblies"]["ternary"] = {"chains": [{"id": "A", "role": "binder", "source": "design"},
+                                                     {"id": "B", "role": "target", "source": "target"},
+                                                     {"id": "C", "role": "target", "source": "target"}]}
+        d_asm["protocols"]["s05"]["assembly"] = "binary"
+        scn_asm = Scenario.load(_write_scene(tmp, d_asm, name="asm-demo"), overrides={"SELFTEST_TMP": tmp})
+        base_row = {"id": "c", "job_name": "J", "engine_key": "primary", "protocol": "s05", "seed": 1000,
+                    "reused": False, "fingerprint": "a" * 64, "base_fingerprint": "b" * 64}
+
+        def _asm_manifest(name: str, rows: List[Dict[str, Any]]) -> str:
+            p = os.path.join(tmp, name)
+            with open(p, "w", encoding="utf-8") as fh:
+                for r in rows:
+                    fh.write(json.dumps({**base_row, **r}) + "\n")
+            return p
+
+        _expect_error(labeling.load_request_map, [_asm_manifest("asm_wrong.jsonl", [{"assembly": "ternary"}])],
+                      scn_asm, needle="与协议 's05' 声明的体系 'binary' 不符", what="清单体系与协议声明不符")
+        _expect_error(labeling.load_request_map, [_asm_manifest("asm_undeclared.jsonl", [{"assembly": "nope"}])],
+                      scn_asm, needle="未在场景声明", what="清单体系未在场景声明")
+        # 协议**未**声明固定体系时，两种已声明体系都合法——同键多行体系不同仍须拒绝（两种顺序一致）
+        d_asm2 = json.loads(json.dumps(d_asm))
+        d_asm2["id"] = "asm-demo-free"
+        d_asm2["protocols"]["s05"].pop("assembly")
+        scn_asm2 = Scenario.load(_write_scene(tmp, d_asm2, name="asm-demo-free"), overrides={"SELFTEST_TMP": tmp})
+        for i, order in enumerate((("binary", "ternary"), ("ternary", "binary"))):
+            _expect_error(labeling.load_request_map,
+                          [_asm_manifest(f"asm_conflict{i}.jsonl", [{"assembly": a} for a in order])],
+                          scn_asm2, needle="对应多个体系", what=f"同键多行体系冲突（顺序 {order}）")
+        _expect_error(labeling.load_request_map,
+                      [_asm_manifest("asm_fp.jsonl", [{"fingerprint": "a" * 64}, {"fingerprint": "c" * 64}])],
+                      scn_asm2, needle="对应多个输入指纹", what="同键多行指纹冲突")
+        ok_meta = labeling.load_request_map(
+            [_asm_manifest("asm_ok.jsonl", [{"assembly": "binary"}, {"assembly": "binary"}])], scn_asm)
+        assert len(ok_meta[("primary", "s05", "J", 1000)]["rows"]) == 2, ok_meta      # 合法多份历史测量全部保留
+        inh = labeling.load_request_map([_asm_manifest("asm_inherit.jsonl", [{}])], scn_asm)
+        assert inh[("primary", "s05", "J", 1000)]["assembly"] == "binary", inh          # 省略 → 继承协议
+
+        # ⑮ 可恢复 vs 必须中止（v0.9.34 P2）：缺失 / 格式损坏 / 原料不可用只隔离一条；来源冲突与内容变化整批中止
+        aud_rows_all = {r["seed"]: r for r in aud_rows}
+        good_rows = [json.loads(line) for line in open(aud_cache["cache"], encoding="utf-8") if line.strip()]
+        # ① 结果文件缺失 → 部分计划（复用 4、新提交 1），不再整批中止
+        gone_seed = aud_rows[1]["seed"]
+        gone_path = os.path.join(tmp, "aud_out", "primary_out", "g0", aud_rows[1]["job_name"],
+                                 f"seed_{gone_seed}", "predictions",
+                                 f"{aud_rows[1]['job_name']}_summary_confidence_sample_0.json")
+        os.rename(gone_path, gone_path + ".bak")
+        plan_gone = _SCH.plan(scn_a, aud_cand, os.path.join(tmp, "aud_plan_gone"), protocol="s05",
+                              cache_paths=[aud_cache["cache"]])
+        assert plan_gone["submissions"] == 1 and len(plan_gone["cache_audit"]) >= 1, plan_gone
+        assert any("结果文件缺失" in p["reason"] and p["kind"] == "recoverable" for p in plan_gone["cache_audit"]), \
+            plan_gone["cache_audit"]
+        ev_gone = [json.loads(line) for line in open(plan_gone["evaluation"], encoding="utf-8") if line.strip()]
+        assert any(r["job_name"].startswith(aud_rows[1]["job_name"] + "--r") for r in ev_gone if not r["reused"]), ev_gone
+        os.rename(gone_path + ".bak", gone_path)
+        # ② 追加损坏的 JSONL 行 → 可恢复；归属不到（base/seed/路径缺失）时本轮新提交保守带运行标识
+        partial = os.path.join(tmp, "aud_partial.jsonl")
+        with open(partial, "w", encoding="utf-8") as fh:
+            for r in good_rows:
+                if int(r["seed"]) != int(aud_rows[2]["seed"]):      # 去掉一条合法登记 → 该 seed 本轮补跑
+                    fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+            fh.write("{ not json\n")
+        plan_part = _SCH.plan(scn_a, aud_cand, os.path.join(tmp, "aud_plan_part"), protocol="s05",
+                              cache_paths=[partial])
+        assert plan_part["submissions"] == 1 and plan_part["resubmitted_jobs"] == 1, plan_part
+        assert any("行不是 JSON" in p["reason"] for p in plan_part["cache_audit"]), plan_part["cache_audit"]
+        ev_part = [json.loads(line) for line in open(plan_part["evaluation"], encoding="utf-8") if line.strip()]
+        fb_row = [r for r in ev_part if not r["reused"]][0]
+        assert fb_row.get("resubmit_tag") and not fb_row.get("superseded"), fb_row
+        # ③ 登记后改动 summary 内容 → 必须中止（内容变化）
+        changed_seed = aud_rows[3]["seed"]
+        changed_path = os.path.join(tmp, "aud_out", "primary_out", "g0", aud_rows[3]["job_name"],
+                                    f"seed_{changed_seed}", "predictions",
+                                    f"{aud_rows[3]['job_name']}_summary_confidence_sample_0.json")
+        with open(changed_path, "w", encoding="utf-8") as fh:
+            json.dump({"iptm": 0.123}, fh)
+        _expect_error(_SCH.plan, scn_a, aud_cand, os.path.join(tmp, "aud_plan_changed"), protocol="s05",
+                      cache_paths=[aud_cache["cache"]], needle="内容已改变", what="登记后改动 summary 内容")
+        with open(changed_path, "w", encoding="utf-8") as fh:
+            json.dump({"iptm": 0.9}, fh)
+        # ④ 登记的原料哈希变化 / 布局不再认领登记的结构 → 可恢复（尽早报告，不自动接受变化后的内容）
+        st_path = os.path.join(tmp, "aud_out", "primary_out", "g0", aud_rows[4]["job_name"],
+                               f"seed_{aud_rows[4]['seed']}", "predictions",
+                               f"{aud_rows[4]['job_name']}_sample_0.cif")
+        _write_mmcif(st_path, {"A": 31, "B": 30})                 # 内容变了但仍可解析
+        plan_st = _SCH.plan(scn_a, aud_cand, os.path.join(tmp, "aud_plan_st"), protocol="s05",
+                            cache_paths=[aud_cache["cache"]])
+        assert plan_st["submissions"] == 1 and any("结构内容已改变" in p["reason"] for p in plan_st["cache_audit"]), \
+            plan_st["cache_audit"]
+        os.rename(st_path, os.path.join(os.path.dirname(st_path), "other.cif"))   # 改成布局不会认领的无编号文件
+        plan_lay = _SCH.plan(scn_a, aud_cand, os.path.join(tmp, "aud_plan_lay"), protocol="s05",
+                             cache_paths=[aud_cache["cache"]])
+        assert plan_lay["submissions"] == 1 and \
+            any("登记的结构文件缺失" in p["reason"] for p in plan_lay["cache_audit"]), plan_lay["cache_audit"]
+        # 布局核对：登记的结构**仍在**但不是当前布局会认领的那一份（v0.9.32 登记的无编号 other.cif 这类旧记录）
+        _write_mmcif(st_path, aud_chains)                        # 先恢复原样（内容与登记一致）
+        other_cif = os.path.join(os.path.dirname(st_path), "other.cif")
+        shutil.copyfile(st_path, other_cif)
+        lay_cache = os.path.join(tmp, "aud_lay.jsonl")
+        with open(lay_cache, "w", encoding="utf-8") as fh:
+            for r in good_rows:
+                r2 = dict(r)
+                if int(r["seed"]) == int(aud_rows[4]["seed"]):
+                    r2["structure_path"] = other_cif
+                    r2["structure_sha256"] = identity.file_sha256(other_cif)
+                fh.write(json.dumps(r2, ensure_ascii=False) + "\n")
+        plan_lay2 = _SCH.plan(scn_a, aud_cand, os.path.join(tmp, "aud_plan_lay2"), protocol="s05",
+                              cache_paths=[lay_cache])
+        assert plan_lay2["submissions"] == 1 and \
+            any("不是当前布局会认领" in p["reason"] for p in plan_lay2["cache_audit"]), plan_lay2["cache_audit"]
+
+        # ⑯ 未确认旧式登记条数进导出表（v0.9.34 P3：文档提到的 n_unconfirmed 此前只在 reason 里）
+        csv_p = os.path.join(tmp, "aud_labels.csv")
+        labeling.label(scn_a, thr, [narrow], requests=[aud_plan3["evaluation"]], csv_path=csv_p)
+        with open(csv_p, encoding="utf-8") as fh:
+            header = fh.readline().strip().split(",")
+        assert "n_unconfirmed" in header, header
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

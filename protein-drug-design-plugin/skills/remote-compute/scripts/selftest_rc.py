@@ -293,20 +293,27 @@ def group_accept(tmp: str) -> None:
     rc, j, err = run(s_a, ev_f, str(root_f), "--need", "ipsae")
     check(g, "--need ipsae（不精简）→ 缺 PAE 2 项", rc == 1 and len(j["no_pae"]) == 2, (rc, j and j["no_pae"]))
 
-    # A7 同一五元组多行（历史复跑登记了两批）：包里一份即齐、不算冲突；PAE 依据取并集
+    # A7 同一五元组多行（历史复跑登记了两批，**输入指纹相同**）：包里一份即齐、不算冲突；PAE 依据取并集
     root_g2 = pathlib.Path(tmp, "rootG")
     result(root_g2, "jobG", 6000, cif=True)
     ev_g = str(pathlib.Path(tmp, "evG.jsonl"))
     manifest(ev_g, [{"job_name": "jobG", "seed": 6000, "fingerprint": "aaaa"},
-                    {"job_name": "jobG", "seed": 6000, "fingerprint": "bbbb", "pae_required": True,
+                    {"job_name": "jobG", "seed": 6000, "fingerprint": "aaaa", "pae_required": True,
                      "pae_run_flag": "--need_atom_confidence true"}])
     rc, j, err = run(s_a, ev_g, str(root_g2))
-    check(g, "同五元组多行：新提交计 1 项、无冲突；任一行要求 PAE 即缺 PAE（依据并集）",
+    check(g, "同五元组多行（指纹一致）：新提交计 1 项、无冲突；任一行要求 PAE 即缺 PAE（依据并集）",
           rc == 1 and j["n_new"] == 1 and j["conflicts"] == [] and j["no_pae"][0][1] == ["清单行 pae_required"], (rc, j))
     r = subprocess.run([sys.executable, ACCEPT, "--scenario", s_a, "--requests", ev_g, "--root", str(root_g2),
                         "--set", f"SELFTEST_TMP={tmp}"], capture_output=True, text=True)
     check(g, "文本输出给出重跑开关",
           r.returncode == 1 and "运行端带了 PAE 开关（--need_atom_confidence true）" in r.stdout, r.stdout[-400:])
+    # 同键多行但输入指纹不同 = 归属不明（v0.9.34 P1-2）：统一拒绝，不再随行顺序择一
+    ev_g2 = str(pathlib.Path(tmp, "evG2.jsonl"))
+    manifest(ev_g2, [{"job_name": "jobG", "seed": 6000, "fingerprint": "aaaa"},
+                     {"job_name": "jobG", "seed": 6000, "fingerprint": "bbbb"}])
+    rc, j, err = run(s_a, ev_g2, str(root_g2))
+    check(g, "同五元组多行但指纹不同 → 退出码 2，列出冲突行",
+          rc == 2 and "多个输入指纹" in err and "evG2.jsonl:1" in err and "evG2.jsonl:2" in err, (rc, err))
 
     # A8 空清单 ≠ 全部复用（v0.9.31 P1）：空 evaluation.jsonl 下任何包都会 0/0 通过——改为输入错误；
     #    非空清单全部 reused=True 才是「全部复用」：通过但明确说明「无新结果可验」
@@ -507,6 +514,80 @@ def group_accept(tmp: str) -> None:
     rc, j, err = run(s_a, ev_s2, str(root_s2), "--need", "ipsae")
     check(g, "atom_plddt 含 1e999（正无穷）→ full_data 无效，不通过",
           rc == 1 and len(j["bad_full_data"]) == 1 and "非有限数值" in j["bad_full_data"][0]["why"], (rc, j, err))
+
+    # A20 体系声明冲突（v0.9.34 P1-2）：协议声明固定体系时清单只能省略（继承）或填同一个；
+    #      同一键多行体系不同 → 统一拒绝，结果与行顺序无关（修复前取最后一行的体系，先三元后二元 5/5 通过）
+    d_t = _synthetic_scenario_dict()
+    d_t["id"] = "rc-accept-ternary"
+    d_t["assemblies"]["ternary"] = {"chains": [{"id": "A", "role": "binder", "source": "design"},
+                                               {"id": "B", "role": "target", "source": "target"},
+                                               {"id": "C", "role": "target", "source": "target"}]}
+    d_t["protocols"]["s05"]["assembly"] = "ternary"
+    s_t = _write_scene(tmp, d_t, name="rc-accept-ternary")
+    root_t = pathlib.Path(tmp, "rootT")
+    result(root_t, "jobT", 7900, cif=True, pae="good")      # 结构只有 A/B（三元需要 A/B/C）
+
+    def rows_t(path: str, specs: List[Dict[str, Any]]) -> str:
+        with open(path, "w") as fh:
+            for r in specs:
+                fh.write(json.dumps({"id": "jobT", "job_name": "jobT", "protocol": "s05", "engine_key": "primary",
+                                     "seed": 7900, "reused": False, "fingerprint": "aaaa",
+                                     "pae_required": True, **r}) + "\n")
+        return path
+
+    ev_t1 = rows_t(str(pathlib.Path(tmp, "evT1.jsonl")), [{"assembly": "ternary"}])
+    rc, j, err = run(s_t, ev_t1, str(root_t))
+    check(g, "协议三元 + 清单三元 → 0/1，正确报缺必需链 C（保留）",
+          rc == 1 and len(j["bad_structure"]) == 1 and "缺必需链 ['C']" in j["bad_structure"][0]["why"], (rc, j, err))
+    ev_t2 = rows_t(str(pathlib.Path(tmp, "evT2.jsonl")), [{"assembly": "binary"}])
+    rc, j, err = run(s_t, ev_t2, str(root_t))
+    check(g, "协议三元 + 清单错填已声明的二元 → 退出码 2，指出协议与清单体系不符（修复前 1/1 通过）",
+          rc == 2 and "与协议 's05' 声明的体系 'ternary' 不符" in err and "evT2.jsonl:1" in err, (rc, err))
+    ev_t3 = rows_t(str(pathlib.Path(tmp, "evT3.jsonl")), [{"assembly": "ternary"}, {"assembly": "binary"}])
+    ev_t4 = rows_t(str(pathlib.Path(tmp, "evT4.jsonl")), [{"assembly": "binary"}, {"assembly": "ternary"}])
+    rc3, _, err3 = run(s_t, ev_t3, str(root_t))
+    rc4, _, err4 = run(s_t, ev_t4, str(root_t))
+    check(g, "同键多行体系冲突：两种行顺序都退出码 2 并列出冲突行（修复前 5/5 vs 0/5 随顺序翻转）",
+          rc3 == 2 and rc4 == 2 and "多个体系" in err3 and "多个体系" in err4
+          and "evT3.jsonl:1" in err3 and "evT3.jsonl:2" in err3, (rc3, rc4, err3[-160:], err4[-160:]))
+    ev_t5 = rows_t(str(pathlib.Path(tmp, "evT5.jsonl")), [{}])       # 省略体系 → 继承协议的三元
+    rc, j, err = run(s_t, ev_t5, str(root_t))
+    check(g, "清单省略体系 → 继承协议配置（三元），仍报缺链（不是 1/1 通过）",
+          rc == 1 and len(j["bad_structure"]) == 1 and "缺必需链 ['C']" in j["bad_structure"][0]["why"], (rc, j, err))
+    # 多份清单的传入顺序不影响结论
+    r1 = subprocess.run([sys.executable, ACCEPT, "--scenario", s_t, "--requests", ev_t1, "--requests", ev_t2,
+                         "--root", str(root_t), "--set", f"SELFTEST_TMP={tmp}", "--json"],
+                        capture_output=True, text=True)
+    r2 = subprocess.run([sys.executable, ACCEPT, "--scenario", s_t, "--requests", ev_t2, "--requests", ev_t1,
+                         "--root", str(root_t), "--set", f"SELFTEST_TMP={tmp}", "--json"],
+                        capture_output=True, text=True)
+    check(g, "多份清单传入顺序互换 → 同样退出码 2（与顺序无关）",
+          r1.returncode == 2 and r2.returncode == 2 and "多个体系" in r1.stderr and "多个体系" in r2.stderr,
+          (r1.returncode, r2.returncode, r1.stderr[-120:]))
+
+    # A21 回执计数口径统一（v0.9.34 P3）：每项 applicable = executed + not_executed；JSON 各项字段一致
+    root_u = pathlib.Path(tmp, "rootU")
+    result(root_u, "jobU", 8000, cif=True, pae="good")
+    ev_u = str(pathlib.Path(tmp, "evU.jsonl"))
+    manifest(ev_u, [{"job_name": "jobU", "seed": 8000, "pae_required": True},
+                    {"job_name": "jobU", "seed": 8001, "pae_required": True}])   # 8001 整份缺失
+    rc, j, err = run(s_a, ev_u, str(root_u))
+    by_u = {c["name"]: c for c in j["checks"]}
+    st_parse = next(c for n, c in by_u.items() if n.startswith("结构可解析"))
+    check(g, "缺整份结果：结构解析项 适用 2 / 执行 1 / 未执行 1（修复前未执行显示 0）",
+          rc == 1 and st_parse["applicable"] == 2 and st_parse["executed"] == 1 and st_parse["not_executed"] == 1,
+          (rc, j["checks"]))
+    cp = root_u / "primary_out" / "g0" / "jobU" / "seed_8000" / "predictions" / "jobU_sample_0.cif"
+    cp.write_text("not a cif\n")                                  # 结构不可用 → PAE 尺寸检查走不到
+    rc, j, err = run(s_a, ev_u, str(root_u))
+    by_u = {c["name"]: c for c in j["checks"]}
+    dim_c = next(c for n, c in by_u.items() if n.startswith("PAE 维度"))
+    check(g, "坏 CIF：PAE 维度项 适用 1 / 执行 0 / 未执行 1（修复前适用显示 0）",
+          rc == 1 and dim_c["applicable"] == 1 and dim_c["executed"] == 0 and dim_c["not_executed"] == 1,
+          (rc, j["checks"]))
+    keys_ok = all(set(c) == {"name", "applicable", "executed", "passed", "not_executed", "skipped", "skip_reason"}
+                  and c["applicable"] == c["executed"] + c["not_executed"] for c in j["checks"])
+    check(g, "回执各项字段一致且 适用 = 执行 + 未执行", keys_ok, j["checks"])
 
 
 # ===================================================================== B. pack / recv

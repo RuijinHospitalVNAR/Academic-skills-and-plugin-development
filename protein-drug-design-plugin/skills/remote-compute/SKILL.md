@@ -291,11 +291,14 @@ python3 skills/remote-compute/scripts/accept_check.py --scenario <scenarios/<id>
   最终档位是 `struct` / `ipsae` 却叠加 `--summary-only`、最终档位是 `summary` 却叠加 `--require-pae`，一律
   退出 2（修复前先查命令行冲突、后读归档，归档带来的新约束没重新参与冲突检查，归档 `ipsae` + `--summary-only`
   能 5/5 通过）；档位文件内容非法退出 2；没有 `.ship/need.txt` 的历史包保留原合法用法
-- **回执逐项计数（v0.9.33 P2）**：JSON 的 `checks` 与文本回执按「适用 / 实际执行 / 通过 / 未执行 / 跳过」逐项
-  列出；计数取**实际执行处**（上游缺结果的行既不算执行也不算通过，记 `not_executed`），维度与原子数组是两个
-  独立判断（同时错时两类都点名）；零条可验（全部复用 / 无新结果）时明确显示，不再虚报执行过
+- **回执逐项计数（v0.9.33 P2；v0.9.34 P3 统一口径）**：JSON 的 `checks` 与文本回执按「适用 / 实际执行 / 通过 /
+  未执行 / 跳过」逐项列出，**每一项都满足 `applicable = executed + not_executed`**，`skipped` 单列政策上不在
+  适用范围的行（精简包 / 没带 full_data）；计数取**实际执行处**（上游缺结果、缺结构、full_data 无效导致走不到
+  检查的行记 `not_executed`，既不算执行也不算通过），维度与原子数组是两个独立判断（同时错时两类都点名）；
+  各项 JSON 字段一致（`name / applicable / executed / passed / not_executed / skipped / skip_reason`）；
+  零条可验（全部复用 / 无新结果）时明确显示，不再虚报执行过
 
-- **改过这三个脚本就跑回归**：`python3 skills/remote-compute/scripts/selftest_rc.py`（合成数据：逐项验收 62 项 /
+- **改过这三个脚本就跑回归**：`python3 skills/remote-compute/scripts/selftest_rc.py`（合成数据：逐项验收 71 项 /
   打包收包 34 项 / 端到端 11 项，CI 同跑）；本机有 Docker 时加 `--docker <含 python3 的镜像>` 复现 §2.7 的
   `docker stop` 语义（8 项）
 
@@ -326,6 +329,12 @@ python3 skills/remote-compute/scripts/accept_check.py --scenario <scenarios/<id>
 - **清单每行都要在场景里对得上（v0.9.33 P2）**：引擎 / 协议 / 体系必须在场景声明，且协议声明的引擎要包含该行
   `engine_key`；否则退出 2 并带 `<清单路径>:<行号>`（修复前体系显式合法时不存在的协议照样通过，未知
   `engine_key` 直接抛未捕获异常）
+- **清单体系必须与协议声明一致，同键多行先核对体系与输入身份（v0.9.34 P1-2）**：协议**声明了固定体系**时，
+  清单只能省略（继承协议）或填同一个——显式填另一个已声明体系即退出 2 并带 `<清单路径>:<行号>`；
+  同一 `(引擎, 协议, 作业, seed)` 的多行若体系不同或输入指纹不同，同样退出 2 并列出冲突行。
+  修复前同一键取**最后一行的体系**：先三元后二元 5/5 通过、对调则 0/5，验收与打标还能各自采用不同体系；
+  现在结论与行顺序、多份清单的传入顺序无关，体系与指纹都一致的多份历史测量照常保留。
+  核心 `label` / `geometry` 用同一口径（`load_request_map(paths, scn=…)`）
 - **一份物理结果只认领一次**：同一结果文件被清单里两行（同名同 seed 的 s05 + s1 是典型，合并历史清单时出现）同时
   认领时，明确报「归属冲突」，不再两边都算通过。同名同 seed 的多行若五元组相同（历史复跑）仍只算一份；
   历史复用行带登记 `result_path`，不参与认领。冲突未解决前不登记、不清理
