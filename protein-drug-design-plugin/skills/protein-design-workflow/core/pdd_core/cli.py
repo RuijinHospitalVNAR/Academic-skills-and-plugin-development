@@ -116,6 +116,10 @@ def cmd_schedule(a) -> int:
                                engine_keys=a.engine, cache_paths=a.cache, thresholds=thresholds)
         print(json.dumps(info, ensure_ascii=False, indent=1))
         print("仅生成作业计划与输入，未启动预测。")
+        if info.get("cache_audit"):
+            ca = info["cache_audit"]
+            print(f"⚠️ 旧缓存体检：{len(ca)} 条登记记录无法用于本轮评估，已隔离（不占复用名额、本轮按新提交处理）："
+                  f"{[(c.get('job_name'), c.get('seed'), c.get('reason')) for c in ca[:5]]}")
         print(f"requests.jsonl   -> 运行端派单 / cache --requests 登记（{info['submissions']} 个新提交作业）")
         print(f"evaluation.jsonl -> label / geometry 的完整预期集合（{info.get('evaluation_jobs', 0)} 个作业，"
               f"其中 {info.get('evaluation_reused_jobs', 0)} 个为历史复用）")

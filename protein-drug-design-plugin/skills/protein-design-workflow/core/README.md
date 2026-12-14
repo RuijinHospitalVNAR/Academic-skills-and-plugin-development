@@ -135,6 +135,15 @@ label 的「缺 PAE 不静默放行」（见上文 ipSAE 一节）。**schedule 
 输入，会在 `load_cache` 时被判为来源冲突并拒绝。只有 job 名与 seed 配对且结果含有限 ipTM 才登记；缺结果
 写入 `missing`。
 
+**旧缓存只读体检（v0.9.33 P2）**：`identity.audit_cache(paths)` 在调度前逐条**只读**核对已登记的缓存行——
+结果文件在不在、sha 是否与登记一致、summary 文件名的作业名是否等于目录作业名、登记的 `pae_path` 是否通过
+`full_data_problem`、登记的 `structure_path` 是否还在；每条问题记录为
+`{cache, line, job_name, seed, result_path, reason}`（读不到也报告、不抛异常）。`scheduling.plan` 在
+`load_cache` 之后调用它，**只隔离有问题的记录**（其余照常复用，不整份作废），`info["cache_audit"]` 列出受影响的
+seed，`schedule` CLI 打印 ⚠️。升级场景下旧版本登记的坏记录（作业名错配、字符串 / 非有限 `atom_plddt`）不再
+占满本轮计划——修复前它们被当作「已完成」而新提交为 0，直到打标才 INCOMPLETE。体检不修改缓存文件；要彻底
+清掉坏记录仍按正常流程重新 `cache` 登记。
+
 **指纹规则（format_version=2）**：场景、引擎/版本/执行选项、协议/samples/assembly、完整链序列、MSA
 **正文**哈希、seed。路径字段按文件内容哈希，内联字段按正文哈希——同一份 A3M 不论封装方式身份相同；
 字段缺省（引擎自动生成 MSA）、空串（无外部 MSA）、有内容是三种不同身份。旧规则（v1）缓存行不匹配、
@@ -227,6 +236,10 @@ label 的「缺 PAE 不静默放行」（见上文 ipSAE 一节）。**schedule 
   `<job>_summary_confidence_sample_N.json` 若写成别的作业名（重跑后缀 `J_rerun_*` / 合并目录 / 拷错位置），
   记录带 `name_mismatch`（两边名字），**登记 / 打标 / 几何 / 校准一律跳过、不认领**——修复前它会被当成目录
   作业的结果登记进缓存并复用。样本编号取文件名**末尾**那一个（候选名本身可含 `_sample_42`）。
+  **标准布局下没有带编号结构就是缺结构**（v0.9.33 P1-b）：mol1 / opendde 且无 `path_regex` 时唯一合法的 CIF 是
+  `<job>_sample_<n>.cif`；目录里只有无编号文件（如 `other.cif`）或多份无编号文件时 `structure` 留空，**不再走
+  「单样本目录」回退去取排序首个**（修复前本地直读 / 历史目录会认领别家结构：验收 5/5、登记 5 条且结构指向
+  `other.cif`、再次调度复用 5、打标 PASS）。AF3 单样本目录与显式自定义布局保持各自规则。
   有 summary 但缺结构的记录一律保留，不静默跳过；`--all-samples` 的分析因此不会再被
   「只有 sample 0 有 CIF」的情形污染。
 - 「已启用且对该角色适用」的判据缺读数才算 INCOMPLETE；显式关闭（null）、仅报告、参照类判据不在
@@ -301,9 +314,10 @@ ipTM 是叠合后的界面位置置信度；ipSAE（Dunbrack Lab）直接用 PAE
   「与登记不一致」。
 - **缺 PAE 不静默放行**：第二轴启用后，一份可计算的 ipSAE 读数都没有（引擎没输出 full_data）→ `INCOMPLETE`；
   部分 seed 缺读数 → 用其余 seed 判定，`ipsae_missing_seeds` 与 `reason` 注明（可判 seed <3 同样标 `LOW_SEEDS`）。
-- **full_data 完整性是共享校验**（`identity.full_data_problem`，v0.9.32 P1-b）：JSON 可解析、`pae` /
-  `token_pair_pae` 须为全元素有限数值的方阵、`atom_plddt` / `atom_plddts` **若提供**须为一维有限数值列表
-  （字段缺失是合法布局）。**只要配对了 full_data 文件就必须有效**——不管政策是否要求 PAE：文件在却损坏
+- **full_data 完整性是共享校验**（`identity.full_data_problem`，v0.9.32 P1-b；v0.9.33 补 ±inf）：JSON 可解析、
+  `pae` / `token_pair_pae` 须为全元素**有限**数值的方阵、`atom_plddt` / `atom_plddts` **若提供**须为一维**有限**
+  数值列表（字段缺失是合法布局；NaN 与 ±inf 都算无效——`1e999` 读进来就是 inf，修复前这类文件能验收 5/5、
+  登记复用、打标 PASS）。**只要配对了 full_data 文件就必须有效**——不管政策是否要求 PAE：文件在却损坏
   一律不登记并报错（提交清单模式），否则坏文件会登记成功、下一轮全量复用，直到打标才 INCOMPLETE。
   `accept_check.py` 与登记共用同一函数。
 - **S1 第三列 `s1_ipsae`**（v0.9.29 形态 A）：复用场景 `gates.s05.ipsae` 的同引擎、同体系、同口径既有门线
@@ -321,7 +335,9 @@ ipTM 是叠合后的界面位置置信度；ipSAE（Dunbrack Lab）直接用 PAE
   版本标识 `candidate@指纹前 8 位`。
   **导出表可还原当次决定**（v0.9.32 P2）：CSV 增 `s1_ipsae_veto_policy`（策略）、`s1_ipsae_vetoed`
   （逐行按生效策略算出的 True / False；未评估留空，不与「明确未否决」混淆）、`manifest_verified`
-  （是否传了清单；`False` = 兼容口径，完整性未核实）。策略字段写在每一行（含 PENDING / INCOMPLETE），
+  （是否传了清单；`False` = 兼容口径，完整性未核实）。**`manifest_verified=True` 只表示「传了清单」**，
+  不等于完整性已核实：待回传、未确认的历史登记、seed 子集同样为 True——下游不能单凭这一列当完整性证明，
+  要看行本身的标签与 `n_unconfirmed` / 子集提示。策略字段写在每一行（含 PENDING / INCOMPLETE），
   `gates.s1.ipsae_veto` 写 `off` 时**加引号**（YAML 会把裸 `off` 解析成布尔 false——核心按 off 处理，
   写成 `true` 则明确报错）。
 - **否决策略 `gates.s1.ipsae_veto`**（v0.9.30，可配置）：`drop`（默认）= 仅弃置级否决，复核级进
@@ -332,6 +348,8 @@ ipTM 是叠合后的界面位置置信度；ipSAE（Dunbrack Lab）直接用 PAE
   标注（如 `provisional_discard`）：数值照常生效，但暂定线配的否决策略应取宽档（drop / off），
   待实验回验后再收紧。
   只报告模式下缺 PAE 是预期情形，仅留空、不告警。
+  **`gates` / `gates.s1` 写成字符串时明确报错**（v0.9.33 P3）：validate 先确认两级节点都是映射再做 `off` 归一，
+  类型不对时抛 `ScenarioError`（修复前是 AttributeError 栈）。
 - **PAE 文件定位不猜**（`results.full_data_path`）：缺省由 summary 文件名推得（`summary_confidence` →
   `full_data`）；带样本编号的记录只认自己的 full_data，本样本缺了就是缺，**不拿同目录别的样本的 PAE 顶替**；
   文件名不带编号的 AF3 单样本目录才允许兜底 glob，且只在唯一命中时采用。实验室 AF3 布局

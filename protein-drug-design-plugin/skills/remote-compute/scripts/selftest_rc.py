@@ -352,7 +352,7 @@ def group_accept(tmp: str) -> None:
           and j["pae_atoms_mismatch"][0]["n_atoms"] == j["pae_atoms_mismatch"][0]["structure_atoms"] - 3, (rc, j, err))
 
     # A11 档位透传（v0.9.31 P2）：清单 / 场景都没要求 PAE 时，错维度的 full_data 不能默认通过；
-    #     --need summary = 精简包（跳结构 / 维度）；--need ipsae = 要求 PAE；checks_executed 列出实际执行项
+    #     --need summary = 精简包（跳结构 / 维度）；--need ipsae = 要求 PAE；checks 逐项列出实际执行项
     root_k = pathlib.Path(tmp, "rootK")
     result(root_k, "jobK", 7300, cif=True, pae="small")        # 2×2 合法方阵 vs 4 token：没有任何依据要求 PAE
     ev_k = str(pathlib.Path(tmp, "evK.jsonl"))
@@ -416,7 +416,21 @@ def group_accept(tmp: str) -> None:
     ev_asm = str(pathlib.Path(tmp, "evAsm.jsonl"))
     manifest(ev_asm, [{"job_name": "jobB", "seed": 2000, "assembly": "ternary"}])
     rc, j, err = run(s_a, ev_asm, str(root_b))
-    check(g, "清单引用未声明体系 → 退出码 2（修复前链校验被静默跳过）", rc == 2 and "未声明的体系" in err, (rc, err))
+    check(g, "清单引用未声明体系 → 退出码 2，带清单行号（修复前链校验被静默跳过）",
+          rc == 2 and "未在场景声明" in err and "evAsm.jsonl:1" in err, (rc, err))
+    # 协议 / 引擎不存在或与协议不匹配（v0.9.33 P2）：同样退出 2，不抛未捕获异常
+    ev_proto = str(pathlib.Path(tmp, "evProto.jsonl"))
+    manifest(ev_proto, [{"job_name": "jobB", "seed": 2000, "protocol": "s99"}])
+    rc, j, err = run(s_a, ev_proto, str(root_b))
+    check(g, "清单引用未声明协议 → 退出码 2（修复前显式 assembly 下可通过）",
+          rc == 2 and "协议 's99' 未在场景声明" in err, (rc, err))
+    ev_eng = str(pathlib.Path(tmp, "evEng.jsonl"))
+    with open(ev_eng, "w") as fh:
+        fh.write(json.dumps({"job_name": "jobB", "id": "jobB", "protocol": "s05", "engine_key": "nope",
+                             "assembly": "binary", "seed": 2000, "reused": False}) + "\n")
+    rc, j, err = run(s_a, ev_eng, str(root_b))
+    check(g, "清单引用未声明引擎 → 退出码 2（修复前触发未捕获异常）",
+          rc == 2 and "引擎 'nope' 未在场景声明" in err, (rc, err))
 
     # A15 档位随归档（v0.9.32）：.ship/need.txt 自动采用；与 --need 冲突即报错
     root_p = pathlib.Path(tmp, "rootP")
@@ -440,6 +454,59 @@ def group_accept(tmp: str) -> None:
                         "--set", f"SELFTEST_TMP={tmp}"], capture_output=True, text=True)
     check(g, "全部复用的回执显示「零条可验」且不列已执行的逐项检查",
           r.returncode == 0 and "零条可验" in r.stdout and "结构可解析" not in r.stdout, r.stdout[-300:])
+
+    # A17 归档档位与旧开关的冲突（v0.9.33 P1）：档位来自归档时同样要参与冲突检查
+    #     修复前：归档 ipsae + --summary-only → 退出 0、5/5 通过（结构解析 0 次却显示 need=ipsae）
+    root_q = pathlib.Path(tmp, "rootQ")
+    for s in (1000, 1001, 1002, 1003, 1004):
+        result(root_q, "jobQ", s, cif=True, pae="good")
+    for s in (1000, 1001, 1002, 1003, 1004):          # 把结构写坏：只有真做结构解析才会被发现
+        cp = root_q / "primary_out" / "g0" / "jobQ" / f"seed_{s}" / "predictions" / "jobQ_sample_0.cif"
+        cp.write_text("not a cif\n")
+    ev_q = str(pathlib.Path(tmp, "evQ.jsonl"))
+    manifest(ev_q, [{"job_name": "jobQ", "seed": s, "pae_required": True} for s in (1000, 1001, 1002, 1003, 1004)])
+    ship_q = pathlib.Path(root_q, ".ship"); ship_q.mkdir(exist_ok=True)
+    for level, args, want_rc in (("ipsae", [], 1), ("ipsae", ["--summary-only"], 2),
+                                 ("ipsae", ["--need", "ipsae", "--summary-only"], 2),
+                                 ("struct", [], 1), ("struct", ["--need", "struct", "--summary-only"], 2),
+                                 ("summary", ["--require-pae"], 2)):
+        (ship_q / "need.txt").write_text(level + "\n")
+        rc, j, err = run(s_a, ev_q, str(root_q), *args)
+        check(g, f"归档档位 {level} + {' '.join(args) or '不传档位参数'} → 退出码 {want_rc}",
+              rc == want_rc, (rc, (j or {}).get("n_ok") if j else None, err[:120]))
+    # A18 计数在执行处（v0.9.33 P2）：缺结果的行不计入结构 / PAE 的执行与通过；维度与原子数组各自判断
+    root_r = pathlib.Path(tmp, "rootR")
+    result(root_r, "jobR", 7700, cif=True, pae="good")          # 只有 1 个 seed 有结果
+    ev_r = str(pathlib.Path(tmp, "evR.jsonl"))
+    manifest(ev_r, [{"job_name": "jobR", "seed": 7700, "pae_required": True},
+                    {"job_name": "jobR", "seed": 7701, "pae_required": True}])   # 7701 完全缺失
+    rc, j, err = run(s_a, ev_r, str(root_r))
+    by_name = {c["name"]: c for c in j["checks"]}
+    st_ok = next(c for n, c in by_name.items() if n.startswith("结构存在"))
+    pae_req = next(c for n, c in by_name.items() if n.startswith("必需 PAE"))
+    check(g, "缺结果的行不计入执行 / 通过（结构存在 1/1/1/1，PAE 必需 2/1/1/1）",
+          rc == 1 and st_ok["executed"] == 1 and st_ok["passed"] == 1 and st_ok["not_executed"] == 1
+          and pae_req["executed"] == 1 and pae_req["passed"] == 1 and pae_req["not_executed"] == 1, (rc, j["checks"]))
+    fp = root_r / "primary_out" / "g0" / "jobR" / "seed_7700" / "predictions" / "jobR_full_data_sample_0.json"
+    dj = json.loads(fp.read_text())
+    dj["token_pair_pae"] = [[0.1, 0.2], [0.3, 0.4]]             # 2×2：维度错
+    dj["atom_plddt"] = dj["atom_plddt"][:-2]                    # 原子数组也截短
+    fp.write_text(json.dumps(dj))
+    rc, j, err = run(s_a, ev_r, str(root_r))
+    check(g, "维度与原子数组同时错 → 两类都报（修复前 elif 只报维度、原子长度显示通过）",
+          rc == 1 and len(j["pae_dim_mismatch"]) == 1 and len(j["pae_atoms_mismatch"]) == 1, (rc, j, err))
+
+    # A19 原子数组含 ±inf（v0.9.33 P2）：1e999 读成 inf，必须判无效（修复前只查 NaN）
+    root_s2 = pathlib.Path(tmp, "rootS2")
+    result(root_s2, "jobS2", 7800, cif=True, pae="good")
+    fp = root_s2 / "primary_out" / "g0" / "jobS2" / "seed_7800" / "predictions" / "jobS2_full_data_sample_0.json"
+    txt = fp.read_text().replace('"atom_plddt": [', '"atom_plddt": [1e999, ', 1)
+    fp.write_text(txt)
+    ev_s2 = str(pathlib.Path(tmp, "evS2.jsonl"))
+    manifest(ev_s2, [{"job_name": "jobS2", "seed": 7800, "pae_required": True}])
+    rc, j, err = run(s_a, ev_s2, str(root_s2), "--need", "ipsae")
+    check(g, "atom_plddt 含 1e999（正无穷）→ full_data 无效，不通过",
+          rc == 1 and len(j["bad_full_data"]) == 1 and "非有限数值" in j["bad_full_data"][0]["why"], (rc, j, err))
 
 
 # ===================================================================== B. pack / recv

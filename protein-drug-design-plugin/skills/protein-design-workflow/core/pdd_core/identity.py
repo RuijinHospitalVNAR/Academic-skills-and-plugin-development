@@ -230,7 +230,7 @@ def full_data_problem(path: str) -> Optional[str]:
         if not isinstance(plddt, list):
             return f"atom_plddt 类型错误（{type(plddt).__name__}，应为数值列表）"
         for v in plddt:
-            if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v:
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or v in (float("inf"), float("-inf")):
                 return "atom_plddt 含非有限数值"
     return None
 
@@ -406,6 +406,63 @@ def load_cache(paths: List[str]) -> Dict[str, List[Dict[str, Any]]]:
                 except (ValueError, TypeError, KeyError) as e:
                     raise ValueError(f"缓存 {path}:{n}: {e}") from e
     return out
+
+
+def audit_cache(paths: List[str]) -> List[Dict[str, Any]]:
+    """旧缓存的**只读**体检（v0.9.33 P2）：逐条登记记录检查是否仍可用于本轮评估，不修改缓存。
+
+    检查项（任何一项不过即「已登记但无法用于本轮评估」，与「可直接复用」分开标识）：
+      ① 结果文件存在且哈希与登记一致；② summary 文件名的作业名 = 所在目录的作业名（错配是重跑后缀 /
+      合并目录 / 拷错位置）；③ 登记的 `pae_path`（若有）通过 `full_data_problem`（方阵 + atom_plddt 有限数值）；
+      ④ 登记的 `structure_path`（若有）文件仍在。
+    返回 [{cache, line, job_name, seed, result_path, reason}]，调用方据此**只隔离有问题的记录**，
+    正常缓存继续复用——不为升级重跑全部历史批次。读不到的行也照实报告，不抛异常。
+    """
+    import re as _re
+    from . import results as _R
+    summary_re = _re.compile(r"^(?P<job>.+)_summary_confidence_sample_(?P<sample>\d+)\.json$")
+    problems: List[Dict[str, Any]] = []
+    for path in paths:
+        try:
+            fh = open(path, encoding="utf-8")
+        except OSError as e:
+            problems.append({"cache": path, "line": 0, "reason": f"缓存文件读不到: {e}"})
+            continue
+        with fh:
+            for n, line in enumerate(fh, 1):
+                if not line.strip():
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError as e:
+                    problems.append({"cache": path, "line": n, "reason": f"行不是 JSON: {e}"})
+                    continue
+                result = row.get("result_path")
+                base = {"cache": path, "line": n, "job_name": row.get("job_name"), "seed": row.get("seed"),
+                        "result_path": result}
+                if not result or not os.path.isfile(os.path.expanduser(result)):
+                    problems.append({**base, "reason": "结果文件缺失"})
+                    continue
+                result = os.path.abspath(os.path.expanduser(result))
+                if row.get("result_sha256") and file_sha256(result) != row["result_sha256"]:
+                    problems.append({**base, "reason": "结果文件内容已改变（哈希不符）"})
+                    continue
+                m = summary_re.match(os.path.basename(result))
+                d = os.path.dirname(result)
+                dir_job = os.path.basename(os.path.dirname(os.path.dirname(d)))  # <job>/seed_N/predictions/
+                if m and dir_job and m.group("job") != dir_job:
+                    problems.append({**base, "reason": f"作业名错配：目录 {dir_job!r} ≠ 文件名 {m.group('job')!r}"})
+                    continue
+                pae = row.get("pae_path")
+                if pae:
+                    why = full_data_problem(os.path.abspath(os.path.expanduser(pae)))
+                    if why:
+                        problems.append({**base, "reason": f"登记的 full_data 无效: {why}"})
+                        continue
+                st = row.get("structure_path")
+                if st and not os.path.isfile(os.path.abspath(os.path.expanduser(st))):
+                    problems.append({**base, "reason": "登记的结构文件缺失"})
+    return problems
 
 
 def job_fingerprint_tag(base_fingerprint: str, n: int = 8) -> str:

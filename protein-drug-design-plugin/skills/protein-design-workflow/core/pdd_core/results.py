@@ -191,6 +191,12 @@ def scan_records(root: str, engine: Dict[str, Any], allowed_seeds: Optional[Iter
                 struct = hit[0] if len(hit) == 1 else None
             elif indexed:
                 struct = None  # summary 不带样本编号却面对多样本目录：无法确定对应哪个结构，不猜
+            elif _standard_layout(res):
+                # 标准布局（mol1 / opendde）下目录里没有任何带编号的结构：唯一合法的 CIF 是
+                # `<job>_sample_<n>.cif`，没有它就是缺结构——即使目录里躺着一份无编号的 `other.cif`
+                # （v0.9.33 P1：修复前走「单样本目录」回退、取排序首个，本地直读 / 历史目录会认领别家结构）。
+                # AF3 单样本目录与显式自定义布局不受此规则约束，保持各自行为。
+                struct = None
             else:
                 struct = structs[0]  # 单样本目录（如 AF3 的 seed-<s>_sample-<n>/）
         out.append({"job": m.group("job"), "seed": seed, "sample": smp, "summary_path": f,

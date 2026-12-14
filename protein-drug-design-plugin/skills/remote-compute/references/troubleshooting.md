@@ -56,7 +56,7 @@ hy3 = `handoff-hy3-cd3e.md` · pdd = `handoff-pdd-plugin-dev.md`
 | 空评估清单配非空结果 → 0/0 通过 | 用户合成数据复测；本地复现（selftest_rc A8） | `accept_check.py` 空清单 = 输入错误（退出码 2）；全部 `reused=True` 的非空清单才通过并注明「无新结果可验」，夹带照拦 |
 | 同目录混入同编号 CIF → 验收选到其他作业的文件 | 用户复测；本地复现（核心 selftest [6d] 三例 + selftest_rc B3b） | 核心 `scan_records` 只认文件名前缀 = 本作业名的 CIF，对不出唯一一份留空；`pack_results.sh` 配对核对同规则 |
 | 错链 / 原子数组截短 → 验收通过、下游读取失败 | 用户复测；本地复现（A9 / A10） | `accept_check.py` 核对体系声明的链全部在、`atom_plddt` 长度 = 结构原子数 |
-| 打包档位未传递到验收 → 没人要求 PAE 时错维度默认通过 | 用户复测；本地复现（A11） | `--need <need>` 透传档位；维度 / 原子数组核对只要带了 full_data 就查；`checks_executed` / `checks_skipped` 列明 |
+| 打包档位未传递到验收 → 没人要求 PAE 时错维度默认通过 | 用户复测；本地复现（A11） | `--need <need>` 透传档位；维度 / 原子数组核对只要带了 full_data 就查；`checks` 逐项列执行 / 跳过 |
 
 ### 0e. v0.9.31 复核新增（2026-12-14，用户复查 §1–§2）
 
@@ -69,6 +69,19 @@ hy3 = `handoff-hy3-cd3e.md` · pdd = `handoff-pdd-plugin-dev.md`
 | P2 清单体系未在场景声明 → 链校验被静默跳过 | 用户复测；本地复现（A14） | 未知体系 = 输入错误（退出 2） |
 | P2 `--need ipsae --summary-only` 同时被接受 | 用户复测；本地复现（A6） | 冲突选项一律拒绝（退出 2） |
 | P2 回执把维度 / 原子数组同时列在已执行与已跳过；全部复用也列结构解析 | 用户复测；本地复现（A16） | 回执逐项列「适用 / 执行 / 通过 / 跳过」，零条可验时明确显示；`pack_results.sh` 写 `.ship/need.txt` 供验收自动采用 |
+
+### 0f. v0.9.32 复核新增（2026-12-14，用户复查 §1–§4）
+
+| 发现 | 证据 | 落点 |
+|---|---|---|
+| P1 归档档位与旧开关冲突仍能跳过结构检查：归档 `ipsae` + `--summary-only` → 退出 0、5/5 通过；归档 `struct` + `--need struct --summary-only` → 退出 0 | 用户 4 例（另 2 例已正确）；本地复现（selftest_rc A17 六组合） | 档位解析重排为「先读 `.ship/need.txt` → 显式 `--need` 与归档不一致即退出 2 → 定最终档位 → 再统一处理旧参数与冲突」；`final_need ∈ {struct, ipsae}` 配 `--summary-only`、`final_need == summary` 配 `--require-pae` 一律退出 2；无档位文件的历史包保留原合法用法 |
+| P1 标准布局目录缺带编号 CIF 时本地扫描认领别家结构：只放 `other.cif` → 打包退出 4（正确），但直接验收 5/5、登记 5 条且结构指向 `other.cif`、复用 5、打标 PASS | 用户 1 例；本地复现（核心 selftest [6d] ⑥–⑨ 四例） | 标准布局（mol1 / opendde 且无 `path_regex`）下唯一合法的 CIF 是 `<job>_sample_<n>.cif`，目录里没有带编号结构即 `struct = None`（缺结构），不再走「单样本目录」回退取排序首个；AF3 单样本目录与显式自定义布局保持原规则 |
+| P2 升级前的异常缓存仍占满本轮计划：v0.9.31 缓存 + v0.9.32 调度 / 打标 → 复用 5、新提交 0、打标 INCOMPLETE | 用户 2 类（作业名错配、字符串 `atom_plddt`）；本地复现（核心 selftest [6d] ⑪） | 新增只读体检 `identity.audit_cache(paths)`（逐条报 `{cache, line, job_name, seed, result_path, reason}`：文件缺失 / 哈希不符 / summary 作业名错配 / `pae_path` 无效 / `structure_path` 不在）；`scheduling.plan` 在 `load_cache` 后调用，只隔离坏记录（其余照常复用），`info["cache_audit"]` 列出受影响 seed，CLI schedule 打印 ⚠️ |
+| P2 `atom_plddt` 漏查 ±inf：`1e999` 读成 inf → 5/5 验收、登记复用、打标 PASS | 用户 1 例；本地复现（核心 selftest [6d] ⑩ / selftest_rc A19） | `full_data_problem` 统一有限数值校验（非数字 / NaN / ±inf 一律拒绝），`atom_plddt` 与 PAE 同口径 |
+| P2 检查计数把上游缺失算成通过：缺全部结果的行仍显示结构存在 / 必需 PAE 各 1/1 通过；维度与原子数组互斥分支只报其一 | 用户 2 例；本地复现（selftest_rc A18） | 计数取实际执行处（`n_rec_rows` / `n_pae_need_seen` / `n_struct_seen` / `n_dim_seen` / `n_atoms_seen` / `n_fd_seen`），上游缺失记 `not_executed`；维度与原子数组改为两个独立判断；文本回执五列「适用 / 执行 / 通过 / 未执行 / 跳过」 |
+| P2 清单显式合法 `assembly` 下不存在的 `protocol` 仍通过；未知 `engine_key` 抛未捕获异常 | 用户 2 例；本地复现（selftest_rc A14 体系 / 协议 / 引擎三例） | 每行核对「引擎 / 协议 / 体系都在场景声明」且「协议声明的引擎包含该行 `engine_key`」，否则退出 2 并带 `<清单路径>:<行号>` |
+| P3 `gates` 或 `gates.s1` 误写成字符串 → validate 抛 AttributeError | 用户 1 例；本地复现（核心 selftest [6d] ⑫） | `scenario.validate()` 先确认两级节点都是映射再做 `off` 归一，类型不对时按 `ScenarioError` 报清楚 |
+| P3 远端 SKILL.md 与排错表仍引用旧字段 `checks_executed / checks_skipped` | 用户核对文档与 JSON | 全部改为 `checks`（每项 `{name, applicable, executed, passed, not_executed, skipped, skip_reason}`），并注明旧字段的迁移方式 |
 
 ## A. 连接与环境
 
@@ -101,7 +114,7 @@ hy3 = `handoff-hy3-cd3e.md` · pdd = `handoff-pdd-plugin-dev.md`
 | 验收 0/0 通过，但结果明明在 | 评估清单是空文件——期望集合为空，任何包都「通过」 | 空清单 = 输入错误（退出码 2）；确认传的是 schedule 产出的 `evaluation.jsonl` | v0.9.29 复核 §4（用户复测；本地复现） | |
 | 验收通过，下游却用了别的作业的 CIF | 同目录混入别作业的同编号 CIF，`sorted` 首个被认领 | 只认文件名前缀 = 本作业名的 CIF；对不出唯一一份留空 → 按缺结构报 | v0.9.29 复核 §4（用户复测；本地复现） | |
 | 验收通过，ipSAE 报「链对不在主表」或原子数组错 | CIF 链 id 错位 / 缺链；`atom_plddt` 截短 | 验收核对体系声明的链全部在、`atom_plddt` 长度 = 结构原子数 | v0.9.29 复核 §4（用户复测；本地复现） | |
-| 验收通过，维度却不对 | 清单 / 场景没要求 PAE → 维度核对被跳过 | `--need` 透传打包档位；带了 full_data 就查维度；`checks_executed` 看实际查了什么 | v0.9.29 复核 §4（用户复测；本地复现） | |
+| 验收通过，维度却不对 | 清单 / 场景没要求 PAE → 维度核对被跳过 | `--need` 透传打包档位；带了 full_data 就查维度；`checks` 看实际查了什么 | v0.9.29 复核 §4（用户复测；本地复现） | |
 | 少拉了 76 / 2400 个 summary | `tar --exclude` 通配符跨 `/` 误杀 seed 级文件 | `find` 精确清单 + `tar -T filelist`（清单在输出根内用相对路径生成），再补拉 | TNFR1:58,173；hy3:66-67；v0.9.26 复核 | 2 次 |
 | 回传反复打转（141 MB → 58 MB）；57.6 MB 半截残留被当已拉回 | 中转打转且无断点续传 | 内网推中转 + 手动拉；收包 `stat` 字节数 + `gzip -t` | TNFR1:415,463 | |
 | 首次回传方向反了 | tar 流式方向 | 远端打包 → 本地解压；清单先 scp 上去再 `ssh tar -T` | gpcr:1453 | |

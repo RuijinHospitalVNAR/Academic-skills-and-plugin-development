@@ -951,6 +951,88 @@ def _test_multi_seed_history() -> None:
                   if r["job"] == "cand_sample_42"]
         assert len(recs_t) == 1 and recs_t[0]["sample"] == 0 and recs_t[0]["structure"], recs_t
         assert R._sample_index("cand_sample_42_sample_0.cif") == 0
+        # ⑥ 标准布局缺带编号 CIF（v0.9.33 P1）：目录里只有无编号的 other.cif → 缺结构，
+        #    不走「单样本目录」回退取排序首个（修复前：本地直读 / 历史目录会认领别家结构并登记复用）
+        un_dir = os.path.join(tmp, "idx_out", "primary_out", "g0", "jobUN", "seed_1000", "predictions")
+        os.makedirs(un_dir)
+        with open(os.path.join(un_dir, "jobUN_summary_confidence_sample_0.json"), "w") as fh:
+            json.dump({"iptm": 0.8}, fh)
+        open(os.path.join(un_dir, "other.cif"), "w").close()
+        recs_u = [r for r in R.scan_records(os.path.join(tmp, "idx_out"), od, sample=None) if r["job"] == "jobUN"]
+        assert len(recs_u) == 1 and recs_u[0]["structure"] is None, recs_u
+        # ⑦ 多份无编号 CIF 同样不认领
+        open(os.path.join(un_dir, "other2.cif"), "w").close()
+        recs_u = [r for r in R.scan_records(os.path.join(tmp, "idx_out"), od, sample=None) if r["job"] == "jobUN"]
+        assert recs_u[0]["structure"] is None, recs_u
+        # ⑧ 标准文件与无编号文件并存 → 取标准文件
+        open(os.path.join(un_dir, "jobUN_sample_0.cif"), "w").close()
+        recs_u = [r for r in R.scan_records(os.path.join(tmp, "idx_out"), od, sample=None) if r["job"] == "jobUN"]
+        assert recs_u[0]["structure"] and recs_u[0]["structure"].endswith("jobUN_sample_0.cif"), recs_u
+        # ⑨ AF3 单样本目录（CIF 不带编号）保持原有规则
+        af_dir = os.path.join(tmp, "idx_out", "primary_out", "g0", "jobAF2", "seed-1000_sample-0")
+        os.makedirs(af_dir)
+        with open(os.path.join(af_dir, "jobAF2_summary_confidences.json"), "w") as fh:
+            json.dump({"iptm": 0.7}, fh)
+        open(os.path.join(af_dir, "jobAF2_model.cif"), "w").close()
+        af3 = {"name": "AF3", "dialect": "alphafold3", "top_level": "dict", "msa_mode": "unpaired",
+               "results": {"layout": "af3"}}
+        recs_af = [r for r in R.scan_records(os.path.join(tmp, "idx_out"), af3, sample=None) if r["job"] == "jobAF2"]
+        assert len(recs_af) == 1 and recs_af[0]["structure"], recs_af
+        # ⑩ atom_plddt 含 ±inf（v0.9.33 P2）：1e999 读成 inf，判无效（修复前只查 NaN）
+        with open(os.path.join(tmp, "inf_fd.json"), "w") as fh:
+            fh.write('{"token_pair_pae": [[0.1, 0.2], [0.3, 0.4]], "atom_plddt": [1e999, 0.5]}')
+        assert "非有限数值" in (identity.full_data_problem(os.path.join(tmp, "inf_fd.json")) or ""), \
+            identity.full_data_problem(os.path.join(tmp, "inf_fd.json"))
+        with open(os.path.join(tmp, "ok_fd.json"), "w") as fh:
+            fh.write('{"token_pair_pae": [[0.1, 0.2], [0.3, 0.4]], "atom_plddt": [0.5, 0.6]}')
+        assert identity.full_data_problem(os.path.join(tmp, "ok_fd.json")) is None
+        # ⑪ 旧缓存只读体检 + 调度隔离（v0.9.33 P2）：升级前登记的坏记录不再占满本轮计划
+        from . import scheduling as _SCH
+        scn_a = Scenario.load(_write_scene(tmp, _synthetic_scenario_dict()), overrides={"SELFTEST_TMP": tmp})
+        aud_cand = os.path.join(tmp, "aud_cand.csv")
+        with open(aud_cand, "w", encoding="utf-8") as fh:
+            fh.write("id,sequence\naud,M" + "A" * 109 + "\n")
+        aud_plan = _SCH.plan(scn_a, aud_cand, os.path.join(tmp, "aud_plan"), protocol="s05")
+        with open(aud_plan["requests"], encoding="utf-8") as fh:
+            aud_rows = [json.loads(line) for line in fh if line.strip()]
+        aud_chains = {"A": 30, "B": 30}
+        for r in aud_rows:
+            dd = os.path.join(tmp, "aud_out", "primary_out", "g0", r["job_name"], f"seed_{r['seed']}", "predictions")
+            os.makedirs(dd, exist_ok=True)
+            with open(os.path.join(dd, f"{r['job_name']}_summary_confidence_sample_0.json"), "w") as fh:
+                json.dump({"iptm": 0.9}, fh)
+            _write_mmcif(os.path.join(dd, f"{r['job_name']}_sample_0.cif"), aud_chains)
+            _write_full_data(os.path.join(dd, f"{r['job_name']}_full_data_sample_0.json"), aud_chains, 0.3, 4.0)
+        aud_cache = identity.register(scn_a, os.path.join(tmp, "aud_cache"), engine_key="primary", protocol="s05",
+                                      results_glob=os.path.join(tmp, "aud_out", "**",
+                                                                "*summary_confidence_sample_0.json"),
+                                      requests=[aud_plan["requests"]])
+        assert identity.audit_cache([aud_cache["cache"]]) == [], identity.audit_cache([aud_cache["cache"]])
+        aud_plan2 = _SCH.plan(scn_a, aud_cand, os.path.join(tmp, "aud_plan2"), protocol="s05",
+                              cache_paths=[aud_cache["cache"]])
+        assert aud_plan2["submissions"] == 0 and not aud_plan2["cache_audit"], aud_plan2   # 正常缓存继续复用
+        v_fd = os.path.join(tmp, "aud_out", "primary_out", "g0", aud_rows[0]["job_name"],
+                            f"seed_{aud_rows[0]['seed']}", "predictions",
+                            f"{aud_rows[0]['job_name']}_full_data_sample_0.json")
+        with open(v_fd, encoding="utf-8") as fh:
+            d_v = json.load(fh)
+        d_v["atom_plddt"] = "x"          # 升级前登记、升级后文件被写坏：旧缓存读取不会发现（只核 summary 哈希）
+        with open(v_fd, "w", encoding="utf-8") as fh:
+            json.dump(d_v, fh)
+        probs = identity.audit_cache([aud_cache["cache"]])
+        assert len(probs) == 1 and "full_data 无效" in probs[0]["reason"], probs
+        aud_plan3 = _SCH.plan(scn_a, aud_cand, os.path.join(tmp, "aud_plan3"), protocol="s05",
+                              cache_paths=[aud_cache["cache"]])
+        assert aud_plan3["submissions"] == 1 and len(aud_plan3["cache_audit"]) == 1, aud_plan3   # 只隔离坏记录
+        # ⑫ 场景校验的类型守卫（v0.9.33 P3）：gates / gates.s1 误写成字符串 → 交 schema 报错，不是 AttributeError
+        bad_g = _synthetic_scenario_dict()
+        bad_g["gates"] = "oops"
+        _expect_error(Scenario.load, _write_scene(tmp, bad_g), needle="", what="gates 写成字符串",
+                      overrides={"SELFTEST_TMP": tmp})
+        bad_g2 = _synthetic_scenario_dict()
+        bad_g2["gates"]["s1"] = "oops"
+        _expect_error(Scenario.load, _write_scene(tmp, bad_g2), needle="", what="gates.s1 写成字符串",
+                      overrides={"SELFTEST_TMP": tmp})
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

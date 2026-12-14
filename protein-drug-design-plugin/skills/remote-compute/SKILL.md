@@ -282,15 +282,20 @@ python3 skills/remote-compute/scripts/accept_check.py --scenario <scenarios/<id>
   核心 `scan_records` 不认领并记下两边名字；`pack_results.sh` 源端就拦（退出码 7）；`accept_check.py` 单列
   「作业名错配」。修复前这类文件会被当成 J 的结果登记进缓存、下一轮全量复用。**历史批次若用过重命名 / 重跑
   后缀，先只读核对每条缓存的 `job_name` 与各文件名，只复查有差异的记录**
-- **full_data 完整性用核心共享校验（v0.9.32 P1-b）**：JSON / 非方阵 / `atom_plddt` 类型错一律算无效——
-  文件在却损坏不是「不需要 PAE」，验收与登记都点名并拒绝（修复前非列表被记成没有数组、检查被跳过，
-  坏文件一路登记复用，到打标才 INCOMPLETE）。缺文件在不需要 PAE 时仍合法
-- **档位随归档保存**：`pack_results.sh` 写 `.ship/need.txt`，`accept_check.py` 读回自动采用；显式 `--need`
-  与归档不一致即报错；冲突选项（`--need ipsae --summary-only` 等）直接拒绝——不再依赖人工重复传参
-- **回执逐项计数**：JSON 的 `checks` 与文本回执按「适用 / 实际执行 / 通过 / 跳过」逐项列出；零条可验
-  （全部复用 / 无新结果）时明确显示，不再虚报执行过
+- **full_data 完整性用核心共享校验（v0.9.32 P1-b；v0.9.33 补 ±inf）**：JSON / 非方阵 / `atom_plddt` 类型错 /
+  非有限数值（NaN、±inf——`1e999` 读进来就是 inf）一律算无效——文件在却损坏不是「不需要 PAE」，验收与登记
+  都点名并拒绝（修复前非列表被记成没有数组、检查被跳过，坏文件一路登记复用，到打标才 INCOMPLETE）。
+  缺文件在不需要 PAE 时仍合法
+- **档位随归档保存，解析顺序固定（v0.9.33 P1-a）**：`pack_results.sh` 写 `.ship/need.txt`；`accept_check.py`
+  **先读归档 → 核对显式 `--need`（与归档不一致即退出 2）→ 定最终档位 → 再统一处理旧参数与冲突**。
+  最终档位是 `struct` / `ipsae` 却叠加 `--summary-only`、最终档位是 `summary` 却叠加 `--require-pae`，一律
+  退出 2（修复前先查命令行冲突、后读归档，归档带来的新约束没重新参与冲突检查，归档 `ipsae` + `--summary-only`
+  能 5/5 通过）；档位文件内容非法退出 2；没有 `.ship/need.txt` 的历史包保留原合法用法
+- **回执逐项计数（v0.9.33 P2）**：JSON 的 `checks` 与文本回执按「适用 / 实际执行 / 通过 / 未执行 / 跳过」逐项
+  列出；计数取**实际执行处**（上游缺结果的行既不算执行也不算通过，记 `not_executed`），维度与原子数组是两个
+  独立判断（同时错时两类都点名）；零条可验（全部复用 / 无新结果）时明确显示，不再虚报执行过
 
-- **改过这三个脚本就跑回归**：`python3 skills/remote-compute/scripts/selftest_rc.py`（合成数据：逐项验收 51 项 /
+- **改过这三个脚本就跑回归**：`python3 skills/remote-compute/scripts/selftest_rc.py`（合成数据：逐项验收 62 项 /
   打包收包 34 项 / 端到端 11 项，CI 同跑）；本机有 Docker 时加 `--docker <含 python3 的镜像>` 复现 §2.7 的
   `docker stop` 语义（8 项）
 
@@ -307,13 +312,20 @@ python3 skills/remote-compute/scripts/accept_check.py --scenario <scenarios/<id>
   全部在**（链 id 错位 / 缺链的 CIF 能过解析与 token 计数，到 ipSAE 按链对取读数才报错），并把 PAE 方阵维度与
   **结构的 token 数**、`atom_plddt` 长度与**结构原子数**核对——2×2 占位矩阵 / 截短的原子数组都能过「有效方阵」，
   ipSAE 一算就报错，验收就拦。**这两项只要包里带了 full_data 就查，不受「要不要 PAE」门控**；JSON 的
-  `checks_executed` / `checks_skipped` 列出实际执行与按档位跳过的检查，「验收通过」可被追问。
+  `checks` 逐项列「适用 / 实际执行 / 通过 / 未执行 / 跳过」（v0.9.31 起；旧版本的 `checks_executed` /
+  `checks_skipped` 已废弃，迁移方式：读 `checks` 里各项的 `executed` / `skipped`），「验收通过」可被追问。
   这些 + 逐项配对**决定该批能否作为清理依据**（§2.7）
 - **打包档位透传**：`accept_check.py --need <need>` 用 `pack_results.sh` 同一个档位——`summary` ≙ `--summary-only`
-  （跳结构 / 维度），`ipsae` ≙ `--require-pae`。不传档位时按清单行 / 场景线判定要不要 PAE，但**带了 full_data 的
-  错维度照样点名**（没人要求 PAE 时它只是不该出现在包里的坏文件）
+  （跳结构 / 维度），`ipsae` ≙ `--require-pae`。命令行与归档都没给档位时按清单行 / 场景线判定要不要 PAE，但
+  **带了 full_data 的错维度照样点名**（没人要求 PAE 时它只是不该出现在包里的坏文件）
 - **结构只认本作业的文件**：目录里混入别作业的同编号 CIF（共用目录 / 拷错位置）→ 核心 `scan_records` 不认领、
-  按缺结构报；打包端的配对核对同样只认 `<job>_sample_<n>.cif`——两头都不拿别家文件顶替
+  按缺结构报；打包端的配对核对同样只认 `<job>_sample_<n>.cif`——两头都不拿别家文件顶替。**标准布局
+  （mol1 / opendde 且无 `path_regex`）下目录里没有任何带编号结构时即缺结构**（v0.9.33 P1-b）：唯一合法的 CIF 是
+  `<job>_sample_<n>.cif`，不再走「单样本目录」回退去拿排序首个（修复前一份无编号的 `other.cif` 会被本地直读
+  认领，登记 5 条且结构指向别家文件、打标 PASS）；AF3 单样本目录与显式自定义布局保持各自规则
+- **清单每行都要在场景里对得上（v0.9.33 P2）**：引擎 / 协议 / 体系必须在场景声明，且协议声明的引擎要包含该行
+  `engine_key`；否则退出 2 并带 `<清单路径>:<行号>`（修复前体系显式合法时不存在的协议照样通过，未知
+  `engine_key` 直接抛未捕获异常）
 - **一份物理结果只认领一次**：同一结果文件被清单里两行（同名同 seed 的 s05 + s1 是典型，合并历史清单时出现）同时
   认领时，明确报「归属冲突」，不再两边都算通过。同名同 seed 的多行若五元组相同（历史复跑）仍只算一份；
   历史复用行带登记 `result_path`，不参与认领。冲突未解决前不登记、不清理
@@ -400,7 +412,7 @@ ps -o pid,user,etime,cmd -p <PID> && kill <PID>
 | 验收 0/0 通过，结果明明在 | 评估清单是空文件 | 空清单 = 输入错误（退出码 2）；传 schedule 产出的 evaluation.jsonl |
 | 验收通过，下游用了别的作业的 CIF | 同目录混入别作业的同编号 CIF | 只认 `<job>_sample_<n>.cif`；对不出唯一一份按缺结构报 |
 | 验收通过，ipSAE 报链对 / 原子数组错 | CIF 链 id 错位或 `atom_plddt` 截短 | 验收核对必需链 + `atom_plddt` 长度 = 结构原子数 |
-| 没人要求 PAE，错维度却默认通过 | 维度核对被「要不要 PAE」门控 | 带了 full_data 就查；`--need` 透传档位；看 `checks_executed` |
+| 没人要求 PAE，错维度却默认通过 | 维度核对被「要不要 PAE」门控 | 带了 full_data 就查；`--need` 透传档位；看 `checks` |
 
 完整排错索引（135 条，含 v0.9.26 / 27 / 29 复核新增；引擎相关症状给指路）见 [references/troubleshooting.md](references/troubleshooting.md)。
 

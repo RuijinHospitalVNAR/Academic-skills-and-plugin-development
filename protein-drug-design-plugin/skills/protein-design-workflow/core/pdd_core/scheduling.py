@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from . import engine_inputs as E
 from . import results as R
 from .calibration import GATE_KEYS, SCHEDULING_GATE_KEYS, check_thresholds, scenario_thresholds  # noqa: F401  (GATE_KEYS 再导出)
-from .identity import fingerprints, job_fingerprint_tag, load_cache
+from .identity import fingerprints, job_fingerprint_tag, load_cache, audit_cache
 from .scenario import Scenario
 from .seqio import check_protein, read_fasta
 
@@ -117,6 +117,15 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
     thresholds = resolve_thresholds(scn, protocol, engines, thresholds)
     threshold_source = (thresholds or {}).get("source") or ("thresholds_file" if thresholds else None)
     cache = load_cache(cache_paths or [])
+    # 旧缓存只读体检（v0.9.33 P2）：升级前登记的坏记录（作业名错配 / full_data 损坏 / 文件缺失）不再占满本轮
+    # 计划——只隔离有问题的记录，正常缓存继续复用，不为升级重跑全部历史批次
+    cache_audit = audit_cache(cache_paths or []) if cache_paths else []
+    bad_results = {os.path.abspath(os.path.expanduser(p["result_path"]))
+                   for p in cache_audit if p.get("result_path")}
+    if bad_results:
+        cache = {fp: [r for r in rows if os.path.abspath(os.path.expanduser(r["result_path"])) not in bad_results]
+                 for fp, rows in cache.items()}
+        cache = {fp: rows for fp, rows in cache.items() if rows}
     by_base: Dict[str, Dict[int, List[Dict[str, Any]]]] = defaultdict(lambda: defaultdict(list))
     for readings in cache.values():
         for row in readings:
@@ -274,6 +283,9 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
             "threshold_source": threshold_source,
             "threshold_status": (thresholds or {}).get("status"),
             "pae_required_jobs": pae_required_n,
+            # 旧缓存只读体检（v0.9.33 P2）：这些登记记录已隔离、不参与复用，本轮按新提交处理
+            "cache_audit": [{"line": p.get("line"), "job_name": p.get("job_name"), "seed": p.get("seed"),
+                             "reason": p.get("reason")} for p in cache_audit],
             "pae_run_flag": next((f for on, f in pae_policies.values() if on), None),
             "note": cfg["note"]}
     # 旧格式缓存（只登记 summary）的复用 seed：启用 ipSAE 的引擎 × 体系下打标会按缺原料 INCOMPLETE
