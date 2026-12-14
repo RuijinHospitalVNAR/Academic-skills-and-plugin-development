@@ -58,6 +58,18 @@ hy3 = `handoff-hy3-cd3e.md` · pdd = `handoff-pdd-plugin-dev.md`
 | 错链 / 原子数组截短 → 验收通过、下游读取失败 | 用户复测；本地复现（A9 / A10） | `accept_check.py` 核对体系声明的链全部在、`atom_plddt` 长度 = 结构原子数 |
 | 打包档位未传递到验收 → 没人要求 PAE 时错维度默认通过 | 用户复测；本地复现（A11） | `--need <need>` 透传档位；维度 / 原子数组核对只要带了 full_data 就查；`checks_executed` / `checks_skipped` 列明 |
 
+### 0e. v0.9.31 复核新增（2026-12-14，用户复查 §1–§2）
+
+| 发现 | 证据 | 落点 |
+|---|---|---|
+| P1 同前缀的另一套文件可被登记给原作业：目录 J 里一套 `J_rerun_*` → 验收 5/5、登记 5、复用 5、打标 PASS | 用户 4 例 + 2 例；本地复现（`repro_p1b.py` 全部吻合） | 核心 `scan_records` 交叉核对目录 / summary 作业名，错配不认领并记两边名字；CIF 只认精确 `<job>_sample_<n>.cif`、样本编号取末尾；`pack_results.sh` 源端拦（退出码 7）；登记 / 打标 / 几何 / 校准一律跳过 |
+| P1 结构置信度字段损坏仍进可复用缓存：`atom_plddt` 写成字符串 → 验收 5/5、登记复用各 5，到 label 才 INCOMPLETE | 用户复测；本地复现（selftest_rc A13） | 核心 `identity.full_data_problem` 共享校验（方阵 + atom_plddt 类型）；只要配对了 full_data 就必须有效，文件在却损坏一律拒绝登记；验收与登记共用 |
+| P2 S1 策略没写进 CSV：三次 CLI 汇总正确、三个 CSV 的 SHA-256 完全相同 | 用户复测；本地复现（selftest [9] f3b） | CSV 增 `s1_ipsae_veto_policy` / `s1_ipsae_vetoed`（逐行按策略算，未评估留空）/ `manifest_verified`；读回可复现否决与新增淘汰计数；YAML 裸 `off` 按 off 处理、`true` 报错 |
+| P2 清单 `reused` 为字符串 `"false"` → 空目录报「全部复用」通过 | 用户复测；本地复现（A14） | 类型校验，格式错误退出 2 |
+| P2 清单体系未在场景声明 → 链校验被静默跳过 | 用户复测；本地复现（A14） | 未知体系 = 输入错误（退出 2） |
+| P2 `--need ipsae --summary-only` 同时被接受 | 用户复测；本地复现（A6） | 冲突选项一律拒绝（退出 2） |
+| P2 回执把维度 / 原子数组同时列在已执行与已跳过；全部复用也列结构解析 | 用户复测；本地复现（A16） | 回执逐项列「适用 / 执行 / 通过 / 跳过」，零条可验时明确显示；`pack_results.sh` 写 `.ship/need.txt` 供验收自动采用 |
+
 ## A. 连接与环境
 
 | 症状 | 根因 | 处置 | 出处 | 复现 |

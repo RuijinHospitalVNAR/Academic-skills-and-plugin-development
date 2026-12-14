@@ -14,7 +14,7 @@
 #   --check         只核对不打包（冒烟后 / 回传前跑，不传数据）
 #   --allow-partial 明知不全仍打包（排错用；缺口由本地 accept_check.py 逐项列出）
 # 退出码: 0 成功 / 2 用法错误 / 3 清单为空 / 4 配对产物不全 / 6 悬空软链（目标缺失或不是常规文件）/
-#         其它 = sha256sum·tar·zstd 失败
+#         7 作业名错配（目录作业名 ≠ summary 文件名） / 其它 = sha256sum·tar·zstd 失败
 # 适配 mol1 / opendde 布局（<job>_summary_confidence_sample_<n>.json）；af3 等布局先按场景 results.* 改下方模式。
 # 打包用 tar -h：清单里的软链按实体入包（目标必须是可读的常规文件，悬空软链明确报错）——
 # 软链问题在源端解决，不拖到收包端才暴露。
@@ -64,18 +64,26 @@ check_symlinks() {
 # 逐份 summary 核对配对产物：同样本编号的 cif / full_data 必须在**同目录**且**文件名带本作业名前缀**
 # （不拿别的样本、也不拿别的作业的文件顶替——与核心 scan_records / accept_check 的认领规则一致，v0.9.31）
 check_pairs() {
-  local n_bad=0 n_seen=0 s d sfx n miss job
+  local n_bad=0 n_seen=0 n_mm=0 s d sd jd sfx n miss job dir_job
   while IFS= read -r s; do
     case "$s" in *_summary_confidence_sample_*.json) ;; *) continue ;; esac   # 只以 summary 为基准逐份核对
     n_seen=$((n_seen + 1))
     d=$(dirname "$s"); sfx=${s#*_summary_confidence_sample_}; n=${sfx%.json}
     job=${s##*/}; job=${job%_summary_confidence_sample_*}      # 作业名 = summary 文件名的前缀
+    # 目录作业名（<job>/seed_<seed>/predictions/）必须与文件名一致（v0.9.32 P1）：
+    # 修复前只从 summary 文件名取作业名、不与目录交叉验证——目录 J 里的一套 J_rerun_* 文件会被当成 J 的
+    sd=$(dirname "$d"); jd=$(dirname "$sd"); dir_job=${jd##*/}
+    if [ "$dir_job" != "$job" ]; then
+      n_mm=$((n_mm + 1))
+      [ "$n_mm" -le 20 ] && echo "  作业名错配: 目录作业名 '$dir_job' ≠ 文件名作业名 '$job'（$s）" >&2
+      continue
+    fi
     miss=""
     if [ "$NEED" != summary ]; then
       compgen -G "$d/${job}_sample_$n.cif" >/dev/null || miss="$miss ${job}_sample_$n.cif"
     fi
     if [ "$NEED" = ipsae ]; then
-      compgen -G "$d/*full_data_sample_$n.json" >/dev/null || miss="$miss full_data(_sample_$n)"
+      compgen -G "$d/${job}_full_data_sample_$n.json" >/dev/null || miss="$miss ${job}_full_data_sample_$n.json"
     fi
     if [ -n "$miss" ]; then
       n_bad=$((n_bad + 1))
@@ -85,6 +93,11 @@ check_pairs() {
   if [ "$n_seen" -eq 0 ]; then
     echo "清单里没有 summary: $ROOT 下没有 *summary_confidence_sample_*.json" >&2
     return 3
+  fi
+  if [ "$n_mm" -gt 0 ]; then
+    echo "作业名错配 $n_mm 份（目录与 summary 文件名不一致——重跑后缀 / 合并目录 / 拷错位置）：" \
+         "先核对目录与文件名是否对应同一作业；错配文件不会入包" >&2
+    return 7
   fi
   if [ "$n_bad" -gt 0 ]; then
     echo "必需产物不全（$NEED）：$n_seen 份 summary 中 $n_bad 份缺配对文件。先按 SKILL.md §2.4 判完成；" \
@@ -109,8 +122,10 @@ check_symlinks < .ship/filelist.txt
 if [ "$MODE" != "--allow-partial" ]; then
   check_pairs < .ship/filelist.txt
 fi
+# 档位随归档保存（v0.9.32）：accept_check 读回 .ship/need.txt 自动采用 / 核对，不再依赖人工重复传参
+printf '%s\n' "$NEED" > .ship/need.txt
 # 逐项 SHA-256：清单里任一文件缺失 / 不可读 → sha256sum 非零 → 本脚本非零退出。
 # 哈希先于打包计算：仍在写入的文件会让本地逐项核对失败（写入中的文件不算完成）
 xargs -d '\n' -a .ship/filelist.txt sha256sum > .ship/filelist.sha256
 # tar -h：软链按实体入包，收包端解出的就是常规文件（sha256sum 与 tar -h 同样跟随软链，两端一致）
-tar -chf - --no-recursion -T .ship/filelist.txt ./.ship/filelist.txt ./.ship/filelist.sha256 | zstd -3 -T0 -q
+tar -chf - --no-recursion -T .ship/filelist.txt ./.ship/filelist.txt ./.ship/filelist.sha256 ./.ship/need.txt | zstd -3 -T0 -q

@@ -273,12 +273,24 @@ python3 skills/remote-compute/scripts/accept_check.py --scenario <scenarios/<id>
     --requests <plan>/evaluation.jsonl --root <unpack_root> --need <need>
 ```
 
-退出码：`pack_results.sh` 2 用法 / 3 没有任何 summary / 4 配对产物不全 / 6 悬空软链；`recv_check.sh` 2 前提不满足 /
+退出码：`pack_results.sh` 2 用法 / 3 没有任何 summary / 4 配对产物不全 / 6 悬空软链 / **7 作业名错配**（目录
+作业名 ≠ summary 文件名）；`recv_check.sh` 2 前提不满足 /
 3 包截断或损坏 / 4 解包失败 / 5 逐项不符（SHA-256 不符、**清单 ↔ 哈希清单覆盖不一致、解包出现清单外文件或软链**）；
-`accept_check.py` 1 不通过 / 2 输入错误（含**空评估清单**——空输入下任何包都会 0/0 通过，那是输入错误不是验收通过；
-非空清单全部 `reused=True` 才是「全部复用」：通过但注明「无新结果可验」，夹带照拦）。
+`accept_check.py` 1 不通过 / 2 输入错误（空评估清单、reused 非布尔、未知体系、冲突选项、档位与归档不一致）。
 
-- **改过这三个脚本就跑回归**：`python3 skills/remote-compute/scripts/selftest_rc.py`（合成数据：逐项验收 40 项 /
+- **作业名错配不认领（v0.9.32 P1）**：目录 `J` 里放一套 `J_rerun_*` 文件（重跑后缀 / 合并目录 / 拷错位置）时，
+  核心 `scan_records` 不认领并记下两边名字；`pack_results.sh` 源端就拦（退出码 7）；`accept_check.py` 单列
+  「作业名错配」。修复前这类文件会被当成 J 的结果登记进缓存、下一轮全量复用。**历史批次若用过重命名 / 重跑
+  后缀，先只读核对每条缓存的 `job_name` 与各文件名，只复查有差异的记录**
+- **full_data 完整性用核心共享校验（v0.9.32 P1-b）**：JSON / 非方阵 / `atom_plddt` 类型错一律算无效——
+  文件在却损坏不是「不需要 PAE」，验收与登记都点名并拒绝（修复前非列表被记成没有数组、检查被跳过，
+  坏文件一路登记复用，到打标才 INCOMPLETE）。缺文件在不需要 PAE 时仍合法
+- **档位随归档保存**：`pack_results.sh` 写 `.ship/need.txt`，`accept_check.py` 读回自动采用；显式 `--need`
+  与归档不一致即报错；冲突选项（`--need ipsae --summary-only` 等）直接拒绝——不再依赖人工重复传参
+- **回执逐项计数**：JSON 的 `checks` 与文本回执按「适用 / 实际执行 / 通过 / 跳过」逐项列出；零条可验
+  （全部复用 / 无新结果）时明确显示，不再虚报执行过
+
+- **改过这三个脚本就跑回归**：`python3 skills/remote-compute/scripts/selftest_rc.py`（合成数据：逐项验收 51 项 /
   打包收包 34 项 / 端到端 11 项，CI 同跑）；本机有 Docker 时加 `--docker <含 python3 的镜像>` 复现 §2.7 的
   `docker stop` 语义（8 项）
 

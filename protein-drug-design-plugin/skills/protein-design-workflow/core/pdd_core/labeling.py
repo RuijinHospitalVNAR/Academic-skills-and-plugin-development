@@ -533,6 +533,8 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
     jobs_of: Dict[Tuple[str, str, str, str, Optional[str]], set] = {}
     bad: Dict[Tuple[str, str, str, str, Optional[str]], int] = {}
     misplaced: Dict[Tuple[str, str, str, str, Optional[str]], int] = {}
+    # 作业名错配（目录 ≠ 文件名，v0.9.32 P1）：按**目录作业名**归到候选名下，与「放错目录」同类
+    mismatch_by_job: Dict[str, List[Dict[str, Any]]] = {}
     unregistered: Dict[Tuple[str, str, str, str, Optional[str]], int] = {}
     expected: Dict[Tuple[str, str, str, str, Optional[str]], Set[int]] = {}
     # 完整批次的 seed 全集（v0.9.23 P2）：清单里全部计划 seed；子集运行时 expected ⊆ full_expected
@@ -590,6 +592,11 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
                 continue
             seen_paths.add(sp)
             job = rec["job"]
+            if rec.get("name_mismatch"):
+                # 作业名错配（目录 ≠ 文件名，v0.9.32 P1）：不认领；按目录作业名记到该候选名下（与「放错目录」
+                # 同类），汇总时并入 n_misplaced 并在 reason 里点名两边的名字
+                mismatch_by_job.setdefault(job, []).append(rec["name_mismatch"])
+                continue
             # 归属判定（label 与 geometry 共用 claim_scan_record；seed 子集过滤在认领时按登记行判断）：
             skip_ipsae_file = False
             if use_manifest:
@@ -665,6 +672,9 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
         n_readings = sum(len(v) for v in seed_readings.values())
         n_bad = bad.get(key, 0)
         n_misplaced = misplaced.get(key, 0)
+        mm_here = [m for j, lst in mismatch_by_job.items() if j in jobs_of.get(key, set()) for m in lst]
+        n_mismatch = len(mm_here)
+        n_misplaced += n_mismatch
         expected_seeds = expected.get(key, set())
         missing_files = sorted(expected_seeds - scanned.get(key, set()))       # 连结果文件都没有
         incomplete_seeds = sorted(expected_seeds - set(per_seed))              # 缺文件或读数非有限
@@ -672,6 +682,8 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
         n_unconfirmed = len(unconfirmed_legacy.get(key, set()))
         notes = (f"；{n_bad} 条非有限读数被拒" if n_bad else "") + \
                 (f"；{n_misplaced} 份结果 seed 与清单不符（放错目录，已忽略）" if n_misplaced else "") + \
+                (f"；其中 {n_mismatch} 份作业名错配（目录作业名 ≠ summary 文件名，放错目录 / 重跑后缀，已忽略；"
+                 f"前 3 项: {[(m['dir_job'], m['file_job']) for m in mm_here[:3]]}）" if n_mismatch else "") + \
                 (f"；{n_unregistered} 份同名同 seed 但未登记的结果文件被忽略（历史复用只认清单登记过的文件）"
                  if n_unregistered else "") + \
                 (f"；{n_foreign} 份其他引擎 / 协议的已登记结果被跳过（按其登记行归属，不参与本次评估）"
@@ -723,6 +735,10 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
                                # 否决策略随**每一行**输出（含 PENDING / INCOMPLETE 行）：summarize 从行里读策略，
                                # 只在终判分支写会让未判行的缺字段被当成默认 drop、汇总出两种策略
                                "s1_ipsae_veto_policy": ipsae_veto,
+                               # 逐行否决决定（v0.9.32 P2）：终判分支按生效策略填 True / False；未评估留空——
+                               # 导出表凭这两列就能还原当次决定，不必回查 CLI 输出
+                               "s1_ipsae_vetoed": None,
+                               "manifest_verified": bool(requests),
                                "jobs": ";".join(sorted(jobs_of.get(key, set())))}
         if not vals:
             reason = NO_RESULT if (n_readings == 0 and base_fp is not None) else "无非有限读数"
@@ -804,6 +820,9 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
                             "s05": state, **gates,
                             "status": "LOW_SEEDS" if low else "OK",
                             "reason": reason + notes})
+                # 逐行否决决定（v0.9.32 P2）：s1_ipsae 有值才判；留空 = 未评估，不与「明确未否决」混淆
+                if gates.get("s1_ipsae") is not None:
+                    row["s1_ipsae_vetoed"] = _s1_ipsae_vetoed(gates["s1_ipsae"], ipsae_veto)
         rows.append(row)
     if csv_path:
         _write_csv(csv_path, rows)
@@ -820,7 +839,9 @@ def _write_csv(path: str, rows: List[Dict[str, Any]]) -> None:
               "n_expected_seeds", "n_readings", "n_bad_readings", "n_misplaced", "n_unregistered", "missing_seeds",
               "median_iptm", "median_ipsae", "ipsae_variant", "median_ipsae_max", "median_ipsae_asym",
               "median_ipsae_min", "s05_iptm", "ipsae", "n_ipsae_seeds", "ipsae_missing_seeds",
-              "s05", "s1_in_pool", "s1_axis2_highconf", "s1_ipsae", "status", "reason", "jobs"]
+              "s05", "s1_in_pool", "s1_axis2_highconf", "s1_ipsae",
+              "s1_ipsae_veto_policy", "s1_ipsae_vetoed", "manifest_verified",
+              "status", "reason", "jobs"]
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with open(path, "w", newline="", encoding="utf-8") as fh:
         w = csv.DictWriter(fh, fieldnames=fields, extrasaction="ignore")

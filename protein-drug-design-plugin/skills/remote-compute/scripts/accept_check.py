@@ -11,8 +11,9 @@
   python3 accept_check.py --scenario <scenarios/<id>/> --requests evaluation.jsonl [--requests ...] \\
       --root <本地解包根> [--need summary|struct|ipsae] [--summary-only] [--require-pae] [--allow-extra] \\
       [--set NAME=VALUE ...] [--json]
-  --need = pack_results.sh 打包时用的档位：summary ≙ --summary-only、ipsae ≙ --require-pae。
-  JSON 的 checks_executed / checks_skipped 列出实际执行与按档位跳过的检查——「验收通过」可被追问。
+  --need = pack_results.sh 打包时用的档位：summary ≙ --summary-only、ipsae ≙ --require-pae；
+  归档里的 .ship/need.txt 会被读回自动采用 / 与 --need 核对（v0.9.32）。
+  JSON 的 checks 逐项列出「适用 / 实际执行 / 通过 / 跳过」——「验收通过」可被追问；零条可验时明确显示。
 
 判定口径(与 protein-design-workflow 核心一致):
   * 期望(新结果) = 清单里 reused=False 的行, 按 **引擎 × 协议 × 作业名 × seed × sample** 五元组逐项匹配
@@ -150,6 +151,12 @@ def _read_rows(paths: List[str]) -> Tuple[List[Dict[str, Any]], List[str]]:
                     problems.append(f"{path}:{n} 清单行缺 seed，无法逐项验收（旧式清单先重新 cache 登记）"
                                     f"（job_name={req['job_name']!r}）")
                     continue
+                if "reused" in req and not isinstance(req["reused"], bool):
+                    # v0.9.32 P2：字符串 "false" 会被 bool() 转成 True → 全部复用 → 空目录也「通过」。
+                    # 调度器写的是 JSON 布尔；格式错误是输入错误，不猜
+                    problems.append(f"{path}:{n} 清单行 reused 必须是 JSON 布尔（实际 {type(req['reused']).__name__}"
+                                    f" {req['reused']!r}）；job_name={req.get('job_name')!r}")
+                    continue
                 req = {**req, "seed": int(req["seed"]), "reused": bool(req.get("reused"))}
                 rows.append(req)
     return rows, problems
@@ -163,8 +170,8 @@ def main() -> int:
     ap.add_argument("--root", required=True, help="本地解包根目录")
     ap.add_argument("--need", choices=["summary", "struct", "ipsae"],
                     help="打包时用的必需产物档位（pack_results.sh <need>）：summary = 精简包（等同 --summary-only）；"
-                         "ipsae = 要求配对 PAE（等同 --require-pae）；struct = 默认。 recv_check 的回执应与此一致——"
-                         "验收只认「清单 / 场景 / 档位」三方中任一方要求的检查，JSON 的 checks_executed 列出实际执行项")
+                         "ipsae = 要求配对 PAE（等同 --require-pae）；struct = 默认。与归档 .ship/need.txt 不一致即报错；"
+                         "冲突选项（--need ipsae --summary-only 等）直接拒绝")
     ap.add_argument("--summary-only", action="store_true",
                     help="精简包（只做 ipTM 汇总）：跳过结构 / PAE 维度核对；PAE 是否需要仍按清单行 / 场景线判定")
     ap.add_argument("--require-pae", action="store_true", help="无论清单 / 场景如何，一律要求配对的 PAE")
@@ -207,15 +214,57 @@ def main() -> int:
         a.summary_only = True
     elif a.need == "ipsae":
         a.require_pae = True
+    # 冲突选项一律拒绝（v0.9.32 P2）：精简包却要求 PAE = 自相矛盾；严格档位又声明只看 summary 同理
+    conflicts_opt = []
+    if a.summary_only and a.require_pae:
+        conflicts_opt.append("--summary-only 与 --require-pae / --need ipsae 冲突（精简包不做 PAE 核对）")
+    if a.need == "summary" and a.require_pae:
+        conflicts_opt.append("--need summary 与 --require-pae 冲突")
+    if a.need == "ipsae" and a.summary_only:
+        conflicts_opt.append("--need ipsae 与 --summary-only 冲突")
+    if conflicts_opt:
+        print("输入错误: " + "；".join(sorted(set(conflicts_opt))), file=sys.stderr)
+        return 2
+    # 打包档位随归档保存（v0.9.32）：pack_results.sh 写 .ship/need.txt，验收读回自动采用 / 核对
+    need_file = os.path.join(root, ".ship", "need.txt")
+    packed_need = None
+    if os.path.isfile(need_file):
+        packed_need = open(need_file, encoding="utf-8").read().strip()
+        if packed_need not in ("summary", "struct", "ipsae"):
+            print(f"输入错误: .ship/need.txt 内容非法（{packed_need!r}）——应为 summary / struct / ipsae", file=sys.stderr)
+            return 2
+        if a.need and a.need != packed_need:
+            print(f"输入错误: --need {a.need} 与归档记录的打包档位 {packed_need} 不一致——"
+                  "验收档位必须与打包档位相同（否则会漏查或误查）", file=sys.stderr)
+            return 2
+        a.need = a.need or packed_need
+        if a.need == "summary":
+            a.summary_only = True
+        elif a.need == "ipsae":
+            a.require_pae = True
+    # 清单体系必须已在场景声明（v0.9.32 P2）：未知体系名会让必需链核对被静默跳过
+    asm_declared = set(scn.assemblies())
+    bad_asm = sorted({(r.get("assembly") or scn.protocol(r["protocol"]).get("assembly", "binary"))
+                      for r in rows} - asm_declared)
+    if bad_asm:
+        print(f"输入错误: 清单引用了场景未声明的体系 {bad_asm}（已声明: {sorted(asm_declared)}）——"
+              "体系决定必需链核对，未知体系会让该检查被跳过", file=sys.stderr)
+        return 2
 
     engine_keys = sorted({r["engine_key"] for r in rows})
     # 各引擎按自己的输出布局扫描同一解包根：作业名全局唯一，按 (作业名, seed) 归属不会串引擎
     engines = {ekey: scn.engine(ekey) for ekey in engine_keys}
     recs_by_engine: Dict[str, List[Dict[str, Any]]] = {}
     unparseable: Set[str] = set()
+    name_mismatch: List[Dict[str, Any]] = []   # 目录作业名 ≠ summary 文件名（v0.9.32 P1）
     for ekey in engine_keys:
         engine = engines[ekey]
         recs_by_engine[ekey] = R.scan_records(root, engine, sample=SAMPLE)
+        # 作业名错配（目录 ≠ 文件名）不参与认领，单独成类（v0.9.32 P1）：修复前会被当成目录作业的结果
+        mm = [x for x in recs_by_engine[ekey] if x.get("name_mismatch")]
+        if mm:
+            name_mismatch.extend(x["name_mismatch"] for x in mm)
+            recs_by_engine[ekey] = [x for x in recs_by_engine[ekey] if not x.get("name_mismatch")]
         sglob = (engine.get("results") or {}).get("summary_glob", "*summary_confidence*.json")
         for f in glob.glob(os.path.join(root, "**", sglob), recursive=True):
             if _pair_of(f, engines) is None:
@@ -257,6 +306,8 @@ def main() -> int:
 
     missing, no_struct, bad_struct, no_pae, pae_dim, pae_atoms, bad_reading, multiple, conflicts = \
         [], [], [], [], [], [], [], [], []
+    bad_fd: List[Dict[str, Any]] = []       # 已配对却无效的 full_data（v0.9.32 P1-b）
+    n_struct_seen = n_dim_seen = n_atoms_seen = n_fd_seen = 0   # 实际执行计数（回执逐项列适用 / 执行 / 通过 / 跳过）
     # 体系 → 必需链集合（binder / target / 其它角色全部声明链）：CIF 里缺任何一条，下游按链对取读数就会失败
     roles_by_asm: Dict[str, Set[str]] = {}
     for _asm_name in {asm_of_tag[t] for t in expected}:
@@ -292,6 +343,7 @@ def main() -> int:
                 no_struct.append(tag)
                 bad = True
             else:
+                n_struct_seen += 1
                 facts = _structure_facts(st)
                 if facts is None:
                     bad_struct.append({"tag": list(tag), "structure": st, "why": "解析失败 / 零残基"})
@@ -308,14 +360,28 @@ def main() -> int:
                         bad = True
         fd = rec.get("full_data")
         pf = None
-        if fd is not None and identity._pae_matrix_ok(fd):
+        if fd is not None:
+            n_fd_seen += 1
+        # full_data 有效性用**核心共享校验**（identity.full_data_problem）：JSON / 非方阵 / atom_plddt 类型错
+        # 一律算无效——修复前非列表被记成 None、长度检查被跳过，坏文件一路登记复用（v0.9.32 P1-b）
+        fd_problem = identity.full_data_problem(fd) if fd is not None else None
+        if fd is not None and fd_problem is None:
             pf = _pae_facts(fd)
-        if why and (fd is None or pf is None):
+        if fd is not None and fd_problem is not None:
+            # 已配对却无效：无论清单 / 场景要不要 PAE 都点名（文件在却损坏不是「不需要 PAE」）
+            bad_fd.append({"tag": list(tag), "pae": fd, "why": fd_problem})
+            bad = True
+            if why:
+                no_pae.append((tag, why))
+        elif why and (fd is None or pf is None):
             no_pae.append((tag, why))
             bad = True
         elif pf is not None and facts is not None:
             # 维度 / 原子数组核对**不受「要不要 PAE」门控**（v0.9.31 P2）：包里既然带了 full_data，
             # 错维度就不能静默通过——清单 / 场景没要求 PAE 时它只是「不该出现在包里的坏文件」，照样点名
+            n_dim_seen += 1
+            if pf["n_atoms"] is not None:
+                n_atoms_seen += 1
             if pf["matrix"] != (facts["tokens"], facts["tokens"]):
                 pae_dim.append({"tag": list(tag), "pae": fd, "matrix": pf["matrix"], "tokens": facts["tokens"]})
                 bad = True
@@ -347,35 +413,53 @@ def main() -> int:
     extra = sorted(extra)
     n_reused = sum(1 for r in rows if r["reused"])
 
-    passed = not (missing or no_struct or bad_struct or no_pae or pae_dim or pae_atoms or bad_reading
-                  or multiple or conflicts) and (not extra or a.allow_extra)
+    passed = not (missing or no_struct or bad_struct or no_pae or pae_dim or pae_atoms or bad_fd
+                  or bad_reading or multiple or conflicts or name_mismatch) and (not extra or a.allow_extra)
     all_reused = bool(rows) and not expected          # 非空清单但全部 reused=True：包里没有需要验收的新结果
-    # 实际执行的检查（v0.9.31 P2）：让「验收通过」可被追问——哪些查了、哪些按档位跳过了
-    checks_executed = ["summary 配对", "summary 可解析", "iptm 有限", "每份结果只认领一次"]
-    if not a.summary_only:
-        checks_executed.append("结构存在")
-        checks_executed.append("结构可解析（token > 0）")
-        if any(roles_by_asm.get(asm_of_tag[t]) for t in expected):
-            checks_executed.append("必需链齐全（体系声明的全部链）")
-    if any(fd is not None for recs in recs_by_engine.values() for x in recs for fd in [x.get("full_data")]):
-        checks_executed.append("PAE 方阵合法 + 维度 = token 数（只要包里带了 full_data 就查）")
-        checks_executed.append("atom_plddt 长度 = 结构原子数")
-    if any(w for w in expected.values()):
-        checks_executed.append("必需 PAE 存在（清单行 pae_required / 场景 ipSAE 线 / --require-pae / --need ipsae）")
-    skipped = []
-    if a.summary_only:
-        skipped += ["结构存在 / 解析 / 必需链", "PAE 维度 / 原子数组"]
-    if not any(w for w in expected.values()):
-        skipped.append("必需 PAE 存在（无任何依据要求 PAE——只做 ipTM 汇总的批次属预期）")
+    # 回执逐项列「适用 / 实际执行 / 通过 / 跳过」（v0.9.32 P2）：修复前同一项会同时出现在已执行与已跳过里，
+    # 全部复用 / 无新文件时也照列结构解析——现在零条可验时明确显示，不虚报执行过
+    n_new = len(expected)
+    pae_need = sum(1 for w in expected.values() if w)
+    chain_missing = sum(1 for b in bad_struct if "缺必需链" in (b.get("why") or ""))
+    checks = [
+        {"name": "summary 配对 + 可解析 + iptm 有限", "applicable": n_new, "executed": n_new,
+         "passed": n_new - len(missing) - len(bad_reading), "skipped": 0},
+        {"name": "每份结果只认领一次（归属唯一）", "applicable": n_new, "executed": n_new,
+         "passed": n_new - len(conflicts), "skipped": 0},
+        {"name": "结构存在", "applicable": 0 if a.summary_only else n_new,
+         "executed": 0 if a.summary_only else n_new, "passed": (0 if a.summary_only else n_new - len(no_struct)),
+         "skipped": n_new if a.summary_only else 0, "skip_reason": "精简包（--summary-only / --need summary）"},
+        {"name": "结构可解析 + 必需链齐全", "applicable": 0 if a.summary_only else n_new,
+         "executed": n_struct_seen, "passed": n_struct_seen - len(bad_struct),
+         "skipped": n_new if a.summary_only else 0, "skip_reason": "精简包" if a.summary_only else ""},
+        {"name": "full_data 有效（JSON / 方阵 / atom_plddt 类型）", "applicable": n_fd_seen, "executed": n_fd_seen,
+         "passed": n_fd_seen - len(bad_fd), "skipped": 0,
+         "skip_reason": "" if n_fd_seen else "包里没有 full_data"},
+        {"name": "PAE 维度 = 结构 token 数",
+         "applicable": n_fd_seen - len(bad_fd) if a.summary_only else n_dim_seen,
+         "executed": 0 if a.summary_only else n_dim_seen, "passed": n_dim_seen - len(pae_dim),
+         "skipped": (n_fd_seen - len(bad_fd)) if a.summary_only else 0,
+         "skip_reason": "精简包" if a.summary_only else ""},
+        {"name": "atom_plddt 长度 = 结构原子数",
+         "applicable": n_fd_seen - len(bad_fd) if a.summary_only else n_atoms_seen,
+         "executed": 0 if a.summary_only else n_atoms_seen, "passed": n_atoms_seen - len(pae_atoms),
+         "skipped": (n_fd_seen - len(bad_fd)) if a.summary_only else 0,
+         "skip_reason": "精简包" if a.summary_only else ""},
+        {"name": "必需 PAE 存在（清单行 pae_required / 场景线 / --require-pae / --need ipsae）",
+         "applicable": pae_need, "executed": pae_need, "passed": pae_need - len(no_pae), "skipped": 0,
+         "skip_reason": "" if pae_need else "无任何依据要求 PAE（只做 ipTM 汇总的批次属预期）"},
+    ]
     if a.json:
         print(json.dumps({"passed": passed, "root": os.path.abspath(root), "engines": engine_keys,
-                          "need": a.need, "n_new": len(expected), "n_reused": n_reused, "n_ok": n_ok,
+                          "need": a.need, "packed_need": packed_need,
+                          "n_new": len(expected), "n_reused": n_reused, "n_ok": n_ok,
                           "all_reused": all_reused,
+                          "name_mismatch": name_mismatch, "bad_full_data": bad_fd,
                           "missing": missing, "no_structure": no_struct, "bad_structure": bad_struct,
                           "no_pae": no_pae, "pae_dim_mismatch": pae_dim, "pae_atoms_mismatch": pae_atoms,
                           "conflicts": conflicts,
                           "bad_reading": bad_reading, "multiple": multiple, "extra": extra,
-                          "checks_executed": checks_executed, "checks_skipped": skipped,
+                          "checks": checks,
                           "unparseable": sorted(unparseable)}, ensure_ascii=False, indent=1))
     else:
         print(f"验收 {root}")
@@ -410,6 +494,14 @@ def main() -> int:
             print(f"  [归属冲突] {len(conflicts)} 项（同一结果被清单里两行认领——合并历史清单的歧义）:")
             for it in conflicts[:12]:
                 print(f"      {tuple(it['tag'])} ← 已被 {tuple(it['claimed_by'])} 认领: {it['path']}")
+        if name_mismatch:
+            print(f"  [作业名错配] {len(name_mismatch)} 项（目录作业名 ≠ summary 文件名——重跑后缀 / 合并目录 / 拷错位置）：")
+            for it in name_mismatch[:12]:
+                print(f"      目录 {it['dir_job']!r} ← 文件名 {it['file_job']!r}: {it['path']}")
+        if bad_fd:
+            print(f"  [full_data 无效] {len(bad_fd)} 项（文件在却损坏——登记会被拒，坏文件不得进缓存）：")
+            for it in bad_fd[:12]:
+                print(f"      {it['tag']} ← {it['pae']}（{it['why']}）")
         if unparseable:
             print(f"  [不可解析的 summary] {len(unparseable)} 份（空壳；对应作业按缺失计）:")
             for p in sorted(unparseable)[:6]:
@@ -418,14 +510,22 @@ def main() -> int:
             print("  （--allow-extra：额外结果已列出，不阻断）")
         if no_pae:
             print("  需要 PAE 的依据: " + "；".join(sorted({w for _, why in no_pae for w in why})))
-        print("  实际执行的检查: " + " / ".join(checks_executed))
-        if skipped:
-            print("  按档位 / 依据跳过的检查: " + " / ".join(skipped)
-                  + ("（--need 与 pack_results.sh 的档位一致时属预期）" if a.need else ""))
+        if not expected:
+            print("  回执: 零条可验（全部复用 / 无新结果）——未执行任何逐项检查")
+        else:
+            print("  回执（适用 / 执行 / 通过 / 跳过）:")
+            for c in checks:
+                tail = f"（跳过原因: {c['skip_reason']}）" if c.get("skipped") else ""
+                print(f"      {c['name']}: {c['applicable']} / {c['executed']} / {c['passed']} / {c['skipped']}{tail}")
         print("  结论: " + ("通过" if passed else "不通过"))
         if passed:
             print("  下一步: pdd.py cache --scenario … --requests <提交清单> 登记（登记级核验仍由 cache 执行）；"
                   "全绿后才能清理远端原件（§2.7）")
+        elif name_mismatch:
+            print("  提示: 作业名错配的文件不认领——核对目录与文件名是否对应同一作业（重跑后缀 / 合并目录 / 拷错位置）；"
+                  "历史批次若用过重命名，先只读核对每条缓存的 job_name 与各文件名")
+        elif bad_fd:
+            print("  提示: 配对到的 full_data 损坏——确认运行端输出（PAE 须为有效方阵、atom_plddt 须为数值列表）后重跑")
         elif conflicts:
             print("  提示: 归属冲突未解决前不要登记 / 清理——确认同名同 seed 是否真的对应两个协议或引擎；"
                   "标准 schedule 的作业名唯一，冲突多出在合并历史清单")
@@ -433,7 +533,7 @@ def main() -> int:
             print("  提示: 缺 PAE 的结果无法事后补算——确认运行端带了 PAE 开关"
                   + (f"（{' / '.join(sorted(pae_flags))}）" if pae_flags and no_pae else "")
                   + "后重跑这些作业；只做 ipTM 汇总才可用不含 full_data 的精简包")
-        elif bad_struct or pae_dim or pae_atoms:
+        elif bad_struct or pae_dim or pae_atoms or bad_fd:
             print("  提示: 结构 / PAE 存在但不可用——这类文件哈希核对必然通过，属于引擎端写出问题"
                   "（缺必需链也可能是体系声明与引擎链 id 不一致）；确认运行命令 / 链 id 约定与引擎版本后重跑对应作业")
     return 0 if passed else 1

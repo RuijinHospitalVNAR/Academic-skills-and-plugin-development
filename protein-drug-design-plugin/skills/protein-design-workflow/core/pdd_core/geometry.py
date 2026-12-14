@@ -504,6 +504,8 @@ def collect_records(scn: Scenario, root: str, *, engine_key: str = "primary",
     # --root 扫描范围与清单里的历史结果文件可能重叠：同一结果文件（规范化路径）只收一次
     for src in [root] + extra_inputs:
         for rec in R.scan_records(src, engine, allowed_seeds=allowed_seeds, sample=sample):
+            if rec.get("name_mismatch"):
+                continue  # 作业名错配（目录 ≠ 文件名）：不参与几何评估（v0.9.32 P1）
             sp = os.path.abspath(os.path.expanduser(rec["summary_path"]))
             if sp in seen_paths:
                 continue

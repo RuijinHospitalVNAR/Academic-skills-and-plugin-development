@@ -43,12 +43,27 @@ def extract_metrics(summary: Dict[str, Any], metric_keys: Optional[Dict[str, str
 
 
 _SAMPLE_IDX = re.compile(r"_sample_(\d+)")
+_SAMPLE_IDX_TAIL = re.compile(r"_sample_(\d+)\.[^.]+$")      # 文件名**末尾**的样本编号（v0.9.32）
+_SUMMARY_NAME = re.compile(r"^(?P<job>.+)_summary_confidence_sample_(?P<sample>\d+)\.json$")
+_STRUCT_NAME = re.compile(r"^(?P<job>.+)_sample_(?P<sample>\d+)\.cif$")
 
 
 def _sample_index(name: str) -> Optional[int]:
-    """从文件名提取完整样本编号（`_sample_N` → N）；无编号返回 None。"""
-    m = _SAMPLE_IDX.search(name)
+    """从文件名提取完整样本编号（`_sample_N` → N）；无编号返回 None。
+
+    **取末尾那一个**（v0.9.32 P1）：候选名本身可以含 `_sample_42`，如 `cand_sample_42_sample_0.cif`
+    的样本编号是 0——取首个会把 42 当编号、误报缺结构。
+    """
+    m = _SAMPLE_IDX_TAIL.search(name) or _SAMPLE_IDX.search(name)
     return int(m.group(1)) if m else None
+
+
+def _standard_layout(res: Dict[str, Any]) -> bool:
+    """mol1 / opendde 标准布局（CIF = `<job>_sample_N.cif`、summary = `<job>_summary_confidence_sample_N.json`）。
+
+    自定义 `path_regex` 与 af3 布局不适用作业名交叉核对（文件名约定不同），保持既有行为。
+    """
+    return res.get("layout", "mol1") in ("mol1", "opendde") and not res.get("path_regex")
 
 
 def full_data_path(summary_path: str, engine: Dict[str, Any], sample: Optional[int] = None) -> Optional[str]:
@@ -137,6 +152,17 @@ def scan_records(root: str, engine: Dict[str, Any], allowed_seeds: Optional[Iter
         smp = int(m.group("sample")) if m.groupdict().get("sample") else None
         if sample is not None and smp is not None and smp != sample:
             continue
+        name_mismatch = None
+        if _standard_layout(res):
+            # 标准布局：summary 文件名必须带**本作业名**前缀（v0.9.32 P1）。
+            # 修复前只从目录取作业名、不看文件名——目录 J 里放一套 `J_rerun_*` 文件（重跑后缀 / 拷错位置 /
+            # 合并目录）会被当成 J 的结果，一路登记进缓存并复用。这里**不认领**并记下两边的名字，由调用方
+            # 报告（登记 / 打标 / 几何 / 校准一律跳过；历史「放错目录」流程因此保持连续）。
+            dir_job = m.groupdict().get("job")
+            mm = _SUMMARY_NAME.match(os.path.basename(f))
+            file_job = mm.group("job") if mm else None
+            if file_job != dir_job:
+                name_mismatch = {"path": f, "dir_job": dir_job, "file_job": file_job}
         try:
             summary = json.load(open(f, encoding="utf-8"))
         except Exception:  # noqa: BLE001
@@ -145,27 +171,31 @@ def scan_records(root: str, engine: Dict[str, Any], allowed_seeds: Optional[Iter
         structs = sorted(glob.glob(os.path.join(d, st_glob)))
         struct = None
         if structs:
-            # 目录里若存在带样本编号的结构（_sample_N），必须按完整样本编号匹配；找不到本样本的
-            # 结构就保留空值，绝不把别的样本的 CIF 分配给本样本。
-            # 编号从文件名提取并转成 int 后比较：子串匹配会把 _sample_10 配给 sample 1。
+            # 目录里若存在带样本编号的结构（_sample_N），必须按**末尾**完整样本编号匹配；找不到本样本的
+            # 结构就保留空值，绝不把别的样本 / 别的作业的 CIF 分配给本样本。
             indexed = [(s, _sample_index(os.path.basename(s))) for s in structs]
             indexed = [(s, i) for s, i in indexed if i is not None]
             if smp is not None and indexed:
                 hit = [s for s, i in indexed if i == smp]
                 job_name = m.groupdict().get("job")
                 if job_name:
-                    # 带作业名的布局（mol1 / opendde：CIF = <job>_sample_N.cif）只认文件名前缀 = 本作业名的——
-                    # 目录里混入的**别作业**同编号 CIF（共用目录 / 拷错位置）不认领（v0.9.31 P1：修复前
-                    # 取 sorted 首个）；对不出唯一一份（没前缀 / 前缀相同的多份）→ 歧义不猜，留空
-                    exact = [s for s in hit if os.path.basename(s).startswith(job_name + "_")]
-                    hit = exact if len(exact) == 1 else []
-                struct = hit[0] if hit else None
+                    # 带作业名的布局只认**精确**匹配 `<job>_sample_<n>.cif`（v0.9.32 P1）：
+                    # startswith(job_name + "_") 会把 `J_rerun_sample_0.cif` 算作 `J` 的；
+                    # 作业名从文件名末尾那一个 `_sample_<n>` 之前解析（候选名本身可含 `_sample_42`）
+                    exact = []
+                    for s in hit:
+                        sm = _STRUCT_NAME.match(os.path.basename(s))
+                        if sm and sm.group("job") == job_name and int(sm.group("sample")) == smp:
+                            exact.append(s)
+                    hit = exact
+                struct = hit[0] if len(hit) == 1 else None
             elif indexed:
                 struct = None  # summary 不带样本编号却面对多样本目录：无法确定对应哪个结构，不猜
             else:
                 struct = structs[0]  # 单样本目录（如 AF3 的 seed-<s>_sample-<n>/）
         out.append({"job": m.group("job"), "seed": seed, "sample": smp, "summary_path": f,
                     "structure": struct, "full_data": full_data_path(f, engine, smp), "summary": summary,
+                    "name_mismatch": name_mismatch,
                     **extract_metrics(summary, res.get("metric_keys"))})
     return out
 
@@ -177,6 +207,8 @@ def scan(root: str, engine: Dict[str, Any], allowed_seeds: Optional[Iterable[int
     out: Dict[str, Dict[int, Dict[str, Any]]] = collections.defaultdict(dict)
     for rec in scan_records(root, engine, allowed_seeds=allowed_seeds, summary_glob=summary_glob,
                             sample=sample, exclude_globs=exclude_globs):
+        if rec.get("name_mismatch"):
+            continue  # 作业名错配（目录 ≠ 文件名）：不参与任何按作业名聚合的口径（背景 / 对照 / 池）
         out[rec["job"]][rec["seed"]] = rec
     return dict(out)
 

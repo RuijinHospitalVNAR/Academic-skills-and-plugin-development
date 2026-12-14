@@ -222,7 +222,12 @@ label 的「缺 PAE 不静默放行」（见上文 ipSAE 一节）。**schedule 
   **不会把 sample 0 的 CIF 分配给 sample 1**。目录本身是单样本（AF3 的 `seed-<s>_sample-<n>/`，CIF 文件名
   不带编号）时直接取。**同编号 CIF 只认本作业的文件**（v0.9.31）：带作业名的布局（mol1 / opendde）要求 CIF
   文件名前缀 = 本作业名——目录里混入的别作业同编号 CIF（共用目录 / 拷错位置）不认领，对不出唯一一份
-  （真重复）留空；「别拿别的样本顶替」与「别拿别的作业顶替」是同一条原则。有 summary 但缺结构的记录一律保留，不静默跳过；`--all-samples` 的分析因此不会再被
+  （真重复）留空；「别拿别的样本顶替」与「别拿别的作业顶替」是同一条原则。
+  **summary 文件名必须与目录作业名一致**（v0.9.32 P1）：标准布局下 `<job>/seed_N/predictions/` 里的
+  `<job>_summary_confidence_sample_N.json` 若写成别的作业名（重跑后缀 `J_rerun_*` / 合并目录 / 拷错位置），
+  记录带 `name_mismatch`（两边名字），**登记 / 打标 / 几何 / 校准一律跳过、不认领**——修复前它会被当成目录
+  作业的结果登记进缓存并复用。样本编号取文件名**末尾**那一个（候选名本身可含 `_sample_42`）。
+  有 summary 但缺结构的记录一律保留，不静默跳过；`--all-samples` 的分析因此不会再被
   「只有 sample 0 有 CIF」的情形污染。
 - 「已启用且对该角色适用」的判据缺读数才算 INCOMPLETE；显式关闭（null）、仅报告、参照类判据不在
   `applies_to` 内的指标不参与判定。
@@ -296,6 +301,11 @@ ipTM 是叠合后的界面位置置信度；ipSAE（Dunbrack Lab）直接用 PAE
   「与登记不一致」。
 - **缺 PAE 不静默放行**：第二轴启用后，一份可计算的 ipSAE 读数都没有（引擎没输出 full_data）→ `INCOMPLETE`；
   部分 seed 缺读数 → 用其余 seed 判定，`ipsae_missing_seeds` 与 `reason` 注明（可判 seed <3 同样标 `LOW_SEEDS`）。
+- **full_data 完整性是共享校验**（`identity.full_data_problem`，v0.9.32 P1-b）：JSON 可解析、`pae` /
+  `token_pair_pae` 须为全元素有限数值的方阵、`atom_plddt` / `atom_plddts` **若提供**须为一维有限数值列表
+  （字段缺失是合法布局）。**只要配对了 full_data 文件就必须有效**——不管政策是否要求 PAE：文件在却损坏
+  一律不登记并报错（提交清单模式），否则坏文件会登记成功、下一轮全量复用，直到打标才 INCOMPLETE。
+  `accept_check.py` 与登记共用同一函数。
 - **S1 第三列 `s1_ipsae`**（v0.9.29 形态 A）：复用场景 `gates.s05.ipsae` 的同引擎、同体系、同口径既有门线
   判三态 PASS / REVIEW / DROP（当前复用既有线，**独立验证待完成**）；阈值表**不含** `s1_pool_floor` /
   `s1_axis2_highconf` 任一门时列留空（阈值表无 S1 门 = 不评估 S1，与既有口径一致）。
@@ -309,6 +319,11 @@ ipTM 是叠合后的界面位置置信度；ipSAE（Dunbrack Lab）直接用 PAE
   **前两列原本都过门**的（评价 ipSAE 的增量价值只看这一组——前两列本就失败的 DROP 不算 ipSAE 的功劳或代价）；
   `s1_ipsae_review` = 非 PASS 但未被否决的（REVIEW 不触发自动否决，报告与 PASS 分开）。多版本候选带
   版本标识 `candidate@指纹前 8 位`。
+  **导出表可还原当次决定**（v0.9.32 P2）：CSV 增 `s1_ipsae_veto_policy`（策略）、`s1_ipsae_vetoed`
+  （逐行按生效策略算出的 True / False；未评估留空，不与「明确未否决」混淆）、`manifest_verified`
+  （是否传了清单；`False` = 兼容口径，完整性未核实）。策略字段写在每一行（含 PENDING / INCOMPLETE），
+  `gates.s1.ipsae_veto` 写 `off` 时**加引号**（YAML 会把裸 `off` 解析成布尔 false——核心按 off 处理，
+  写成 `true` 则明确报错）。
 - **否决策略 `gates.s1.ipsae_veto`**（v0.9.30，可配置）：`drop`（默认）= 仅弃置级否决，复核级进
   `s1_ipsae_review` 留痕；`review` = 弃置级与复核级都否决；`off` = 不否决（`s1_ipsae` 仍计算并列出）。
   **无论策略如何，`s1_ipsae` 非 PASS 的候选都有记录**（veto 或 review 二者之一）——ipTM / ipSAE 分歧候选

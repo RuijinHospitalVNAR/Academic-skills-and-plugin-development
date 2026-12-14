@@ -1,6 +1,6 @@
 name: core-selftest
 
-# 核心自检进 CI：证明「核心不含场景值」「新增场景只靠配置即可跑通」，并锁定 v0.9.31 的回归用例：
+# 核心自检进 CI：证明「核心不含场景值」「新增场景只靠配置即可跑通」，并锁定 v0.9.32 的回归用例：
 #   [2] 非法配置拒绝 21 项（含协议 samples>1：固定 s×1；含 ipSAE 线的引擎 / 体系 / 线序与「调度只看 ipTM 轴」；
 #       多引擎 / 多体系场景用不分引擎的 ipSAE 简写线）；
 #       [2b] 四个场景协议全部 s×1，且 scenario.yaml 全部可被 YAML 解析（行内映射下不能再跟真实键）
@@ -13,7 +13,8 @@ name: core-selftest
 #   [6d] 清单按 引擎/协议/作业名/seed 四元组索引：同名多 seed 历史作业可评估，同四元组多指纹仍拒；
 #       历史复用只认清单登记过的 result_path（未登记文件计入 n_unregistered 并忽略；已登记文件缺失 → PENDING）；
 #       CIF 按完整样本编号整数匹配（sample 1 不拿 sample 10）；CIF 只认本作业名前缀（别作业同编号 CIF 不认领、
-#       真重复歧义留空，v0.9.31）
+#       真重复歧义留空，v0.9.31）；summary 文件名必须与目录作业名一致（错配带 name_mismatch、不认领；
+#       样本编号取文件名末尾，v0.9.32）；
 #   [9] ipSAE：官方 ipsae.py 进程内封装与官方 CLI 子进程、与常数 PAE 闭式解对拍；label 第二轴任一轴越线即降级、
 #       缺 PAE → INCOMPLETE、部分 seed 缺读数按其余 seed 判并注明、阈值表线优先于场景 gates；geometry 判据
 #       （min_ipsae / variant 口径 / 只报告不判门）；full_data 定位不拿别的样本顶替；
@@ -23,7 +24,9 @@ name: core-selftest
 #       也否决、off 不否决——非 PASS 候选无论策略都进 veto / review 留痕；非法策略被 schema 拒；
 #       非 off 但无任何 ipSAE 线的空转配置被 validate 拒）；三列同一留空口径（v0.9.31 P1：seed 子集 / 未确认
 #       旧登记不写回第三列）；汇总区分「全部否决」与「新增淘汰」（前两列原本都过门）、多版本带版本标识、
-#       策略对全部行一致；
+#       策略对全部行一致）；CSV 可还原当次决定（s1_ipsae_veto_policy / s1_ipsae_vetoed / manifest_verified；
+#       多版本 candidate@指纹前 8 位；YAML 裸 off 按 off、true 报错）；full_data 共享校验
+#       （atom_plddt 类型错 / 非方阵 / 文件在却损坏一律拒绝登记）；
 #       PAE 政策（pae_required_min_seeds：≥阈值协议的请求行标注 pae_required；cache 登记缺 PAE 拒绝；
 #       inputs_glob 只计数；未达阈值不启用）；阈值表携带 ipSAE 线被拒（线只属于场景 gates，引擎 × 体系 × 口径绑定）；
 #       min 口径与口径列；PAE 覆盖下限（覆盖不足 → INCOMPLETE 无 S1 信号；显式 null = 默认 0.6）；历史复用连同
@@ -53,7 +56,9 @@ name: core-selftest
 #        核对、相对路径清单、pipefail、.part、逐项 SHA-256：截断 / 篡改 / 缺成员都确认不了；**收包三方
 #        核对：清单 ↔ 哈希清单 ↔ 解包产物（缺哈希行 / 夹带 / 软链都拦）**；**源端软链：tar -h 落实体，
 #        悬空软链退出码 6**；**空清单 ≠ 全部复用、必需链 / atom_plddt 长度、--need 档位透传 + checks_executed、
-#        别作业同编号 CIF 两头不认领（v0.9.29 复核 §4）**）、端到端 schedule → 打包 → 收包 → 验收 → cache → label（旧示例只收
+#        别作业同编号 CIF 两头不认领（v0.9.29 复核 §4）；**作业名错配（目录 ≠ 文件名）不认领 + pack 退出码 7、
+#        full_data 共享校验、reused 类型 / 未知体系 / 冲突选项拒绝、.ship/need.txt 自动采用、回执逐项计数
+#        （v0.9.31 复核 §1–§2）**）、端到端 schedule → 打包 → 收包 → 验收 → cache → label（旧示例只收
 #        cif + summary 被拒登）
 # 公开克隆不含三个真实案例的 sequences/，因此 CI 只跑合成场景；真实场景 validate 在本地带资产运行。
 on:

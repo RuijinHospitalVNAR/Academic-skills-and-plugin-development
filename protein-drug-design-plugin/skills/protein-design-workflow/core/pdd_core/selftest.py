@@ -921,12 +921,36 @@ def _test_multi_seed_history() -> None:
         ix3 = {r["sample"]: r for r in R.scan_records(os.path.join(tmp, "idx_out"), od, sample=None)
                if r["job"] == "jobIX"}
         assert ix3[10]["structure"] and ix3[10]["structure"].endswith("jobIX_sample_10.cif"), ix3[10]
-        # ③ 两份都带本作业前缀（真重复）→ 歧义不猜
+        # ③ 同前缀的变体（带本作业前缀、编号也对，但不是标准文件名）不算结构：标准名在就取标准名，
+        #    标准名不在就留空（v0.9.32：只认精确 `<job>_sample_<n>.cif`，不再用 startswith）
         os.remove(os.path.join(ms_dir, "jobOTHER_sample_10.cif"))
-        open(os.path.join(ms_dir, "jobIX_sample_10_copy.cif"), "w").close()   # 编号 10、前缀同为 jobIX_
+        variant = os.path.join(ms_dir, "jobIX_sample_10_copy.cif")
+        open(variant, "w").close()
         ix4 = {r["sample"]: r for r in R.scan_records(os.path.join(tmp, "idx_out"), od, sample=None)
                if r["job"] == "jobIX"}
-        assert ix4[10]["structure"] is None, ix4[10]
+        assert ix4[10]["structure"] and ix4[10]["structure"].endswith("jobIX_sample_10.cif"), ix4[10]
+        os.remove(os.path.join(ms_dir, "jobIX_sample_10.cif"))
+        ix5 = {r["sample"]: r for r in R.scan_records(os.path.join(tmp, "idx_out"), od, sample=None)
+               if r["job"] == "jobIX"}
+        assert ix5[10]["structure"] is None, ix5[10]
+        # ④ 作业名错配（v0.9.32 P1）：目录作业名 ≠ summary 文件名 → 不认领并记下两边名字
+        mis_dir = os.path.join(tmp, "idx_out", "primary_out", "g0", "jobM", "seed_1000", "predictions")
+        os.makedirs(mis_dir)
+        with open(os.path.join(mis_dir, "jobM_rerun_summary_confidence_sample_0.json"), "w") as fh:
+            json.dump({"iptm": 0.7}, fh)
+        recs_m = [r for r in R.scan_records(os.path.join(tmp, "idx_out"), od, sample=None) if r["job"] == "jobM"]
+        assert len(recs_m) == 1 and recs_m[0]["name_mismatch"]["dir_job"] == "jobM" \
+            and recs_m[0]["name_mismatch"]["file_job"] == "jobM_rerun", recs_m
+        # ⑤ 样本编号取末尾：候选名本身含 `_sample_42`、文件后缀 `_sample_0.cif` → 认 0
+        tail_dir = os.path.join(tmp, "idx_out", "primary_out", "g0", "cand_sample_42", "seed_1000", "predictions")
+        os.makedirs(tail_dir)
+        with open(os.path.join(tail_dir, "cand_sample_42_summary_confidence_sample_0.json"), "w") as fh:
+            json.dump({"iptm": 0.6}, fh)
+        open(os.path.join(tail_dir, "cand_sample_42_sample_0.cif"), "w").close()
+        recs_t = [r for r in R.scan_records(os.path.join(tmp, "idx_out"), od, sample=None)
+                  if r["job"] == "cand_sample_42"]
+        assert len(recs_t) == 1 and recs_t[0]["sample"] == 0 and recs_t[0]["structure"], recs_t
+        assert R._sample_index("cand_sample_42_sample_0.cif") == 0
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -1645,6 +1669,44 @@ def _test_ipsae() -> None:
         scn.data["gates"]["s05"].update({"ipsae_discard": 0.2, "ipsae_review": 0.25})
         scn.data["gates"]["s1"].pop("ipsae_veto")
         scn = Scenario.load(_write_scene(tmp, scn.data, name="ipsae-demo"), overrides={"SELFTEST_TMP": tmp})
+
+        # f3b) CSV 可还原当次决定（v0.9.32 P2）：策略列 + 逐行否决列写进导出表，读回能复现 CLI 的
+        #      否决数 / 新增淘汰数；未评估（s1_ipsae 空）的行否决列留空，不与「明确未否决」混淆
+        import csv as _csv
+        for policy in ("drop", "review", "off"):
+            scn.data["gates"]["s1"]["ipsae_veto"] = policy
+            csv_p = os.path.join(tmp, f"labels_{policy}.csv")
+            rows_p = labeling.label(scn, thr_s1, [pat], csv_path=csv_p)
+            ss = labeling.summarize_labels(rows_p)
+            with open(csv_p, encoding="utf-8") as fh:
+                back = list(_csv.DictReader(fh))
+            assert {r["s1_ipsae_veto_policy"] for r in back} == {policy}, back[0]
+            veto_back = {r["candidate"] for r in back if r["s1_ipsae_vetoed"] == "True"}
+            newly_back = {r["candidate"] for r in back if r["s1_ipsae_vetoed"] == "True"
+                          and r["s1_in_pool"] == "True" and r["s1_axis2_highconf"] == "True"}
+            assert veto_back == set(ss["s1_ipsae_veto"]), (policy, veto_back, ss)
+            assert newly_back == set(ss["s1_ipsae_newly_vetoed"]), (policy, newly_back, ss)
+            assert all(r["s1_ipsae_vetoed"] == "" for r in back if r["s1_ipsae"] == ""), back
+            assert {r["manifest_verified"] for r in back} == {"False"}   # 本组不传清单 → 兼容口径
+        # 多版本候选带版本标识（candidate@指纹前 8 位）：同名不同输入版本不混成一个名字
+        mv = [{"candidate": "cMV", "base_fingerprint": "fp_aaaaaaaa1111", "s1_ipsae": "DROP",
+               "s1_in_pool": True, "s1_axis2_highconf": True, "s1_ipsae_veto_policy": "drop", "s05": "DROP",
+               "n_seeds": 5, "reason": ""},
+              {"candidate": "cMV", "base_fingerprint": "fp_bbbbbbbb2222", "s1_ipsae": "PASS",
+               "s1_in_pool": True, "s1_axis2_highconf": True, "s1_ipsae_veto_policy": "drop", "s05": "PASS",
+               "n_seeds": 5, "reason": ""}]
+        mv_sum = labeling.summarize_labels(mv)
+        assert mv_sum["s1_ipsae_veto"] == ["cMV@fp_aaaaa"], mv_sum    # 指纹前 8 位
+        assert mv_sum["multi_version_candidates"] == {"cMV": ["fp_aaaaaaaa1111", "fp_bbbbbbbb2222"]}, mv_sum
+        # f3c) YAML 裸写 off 会被解析成布尔 false（v0.9.32 P2）：按 off 处理；true 明确报错
+        bare = json.loads(json.dumps(scn.data))
+        bare["gates"]["s1"]["ipsae_veto"] = False
+        scn_bare = Scenario.load(_write_scene(tmp, bare, name="ipsae-demo"), overrides={"SELFTEST_TMP": tmp})
+        assert scn_bare.get("gates", "s1", "ipsae_veto") == "off", scn_bare.data["gates"]["s1"]
+        bare["gates"]["s1"]["ipsae_veto"] = True
+        _expect_error(Scenario.load, _write_scene(tmp, bare, name="ipsae-demo"),
+                      needle="布尔 true", what="ipsae_veto 写成布尔 true", overrides={"SELFTEST_TMP": tmp})
+        scn.data["gates"]["s1"].pop("ipsae_veto")
 
         # f4) 未确认旧登记 + S1 门（v0.9.31 P1）：4 条新结果齐、1 条旧复用记录对应文件缺失（未确认）→
         #     三列全空、不进 veto / review 汇总（修复前：前两列空、第三列照写 PASS / DROP）

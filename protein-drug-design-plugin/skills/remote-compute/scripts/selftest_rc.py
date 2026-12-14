@@ -98,7 +98,7 @@ def members(archive: str) -> List[str]:
 
 def repack(root: str, out: str, *extra_members: str) -> None:
     """按打包命令重新封包，**故意不带 -h**（伪造外来 / 被动过的归档：软链保持软链、可夹带成员）"""
-    members = ["./.ship/filelist.txt", "./.ship/filelist.sha256", *extra_members]
+    members = ["./.ship/filelist.txt", "./.ship/filelist.sha256", "./.ship/need.txt", *extra_members]
     cmd = (f"cd {json.dumps(root)} && tar -cf - --no-recursion -T .ship/filelist.txt "
            + " ".join(json.dumps(m) for m in members) + f" | zstd -3 -q > {json.dumps(out)}")
     subprocess.run(["bash", "-c", cmd], capture_output=True, check=True)
@@ -289,7 +289,9 @@ def group_accept(tmp: str) -> None:
     rc, j, err = run(s_a, ev_f, str(root_f), "--summary-only")
     check(g, "--summary-only → 通过（配对 2/2）", rc == 0 and j["n_ok"] == 2, (rc, err, j))
     rc, j, err = run(s_a, ev_f, str(root_f), "--summary-only", "--require-pae")
-    check(g, "--summary-only 不放宽 PAE：--require-pae 仍报缺 PAE 2 项", rc == 1 and len(j["no_pae"]) == 2, (rc, j and j["no_pae"]))
+    check(g, "--summary-only 与 --require-pae 冲突 → 退出码 2（v0.9.32 P2）", rc == 2 and j is None, (rc, err))
+    rc, j, err = run(s_a, ev_f, str(root_f), "--need", "ipsae")
+    check(g, "--need ipsae（不精简）→ 缺 PAE 2 项", rc == 1 and len(j["no_pae"]) == 2, (rc, j and j["no_pae"]))
 
     # A7 同一五元组多行（历史复跑登记了两批）：包里一份即齐、不算冲突；PAE 依据取并集
     root_g2 = pathlib.Path(tmp, "rootG")
@@ -357,15 +359,87 @@ def group_accept(tmp: str) -> None:
     manifest(ev_k, [{"job_name": "jobK", "seed": 7300}])
     rc, j, err = run(s_a, ev_k, str(root_k))
     check(g, "无任何依据要求 PAE：包里带了错维度 full_data 仍被点名（不默认通过）",
-          rc == 1 and len(j["pae_dim_mismatch"]) == 1 and "PAE 方阵合法" in " ".join(j["checks_executed"]), (rc, j, err))
+          rc == 1 and len(j["pae_dim_mismatch"]) == 1
+          and any("PAE 维度" in c["name"] and c["executed"] == 1 for c in j["checks"]), (rc, j, err))
     rc, j, err = run(s_a, ev_k, str(root_k), "--need", "summary")
-    check(g, "--need summary → 跳过结构 / 维度核对（精简包口径）通过，checks_skipped 列明",
-          rc == 0 and j["need"] == "summary" and any("PAE 维度" in s for s in j["checks_skipped"]), (rc, j, err))
+    check(g, "--need summary → 跳过结构 / 维度核对（精简包口径）通过，checks 逐项标跳过",
+          rc == 0 and j["need"] == "summary"
+          and any("PAE 维度" in c["name"] and c["executed"] == 0 and c["skipped"] >= 1 for c in j["checks"])
+          and not any("PAE 维度" in c["name"] and c["executed"] > 0 for c in j["checks"]), (rc, j, err))
     result(root_k, "jobK", 7301, cif=True)                      # 没有 full_data 的新结果
     manifest(ev_k, [{"job_name": "jobK", "seed": 7300}, {"job_name": "jobK", "seed": 7301}])
     rc, j, err = run(s_a, ev_k, str(root_k), "--need", "ipsae")
     check(g, "--need ipsae → 等同 --require-pae：缺 full_data 的结果报缺 PAE",
           rc == 1 and {x[0][3] for x in j["no_pae"]} == {7301} and "--require-pae" in j["no_pae"][0][1], (rc, j and j["no_pae"]))
+
+    # A12 作业名错配（v0.9.32 P1）：目录 J 里放一套 J_rerun_* 文件 → 不认领、单独成类、不通过
+    root_m = pathlib.Path(tmp, "rootM")
+    result(root_m, "J", 7400, cif=True, pae="good")            # 先按正确名字建
+    dd = root_m / "primary_out" / "g0" / "J" / "seed_7400" / "predictions"
+    for f in dd.iterdir():
+        f.rename(dd / f.name.replace("J_", "J_rerun_", 1))
+    ev_m = str(pathlib.Path(tmp, "evM.jsonl"))
+    manifest(ev_m, [{"job_name": "J", "seed": 7400, "pae_required": True}])
+    rc, j, err = run(s_a, ev_m, str(root_m))
+    check(g, "作业名错配 → 不通过并点名两边（目录 J / 文件名 J_rerun）",
+          rc == 1 and len(j["name_mismatch"]) == 1 and j["name_mismatch"][0]["dir_job"] == "J"
+          and j["name_mismatch"][0]["file_job"] == "J_rerun" and j["n_ok"] == 0, (rc, j, err))
+    rc, err, _ = pack(str(root_m), "ipsae", "--check")
+    check(g, "作业名错配：pack_results --check → 7（源端就拦）", rc == 7 and "作业名错配" in err, (rc, err))
+
+    # A13 字段类型错误 / 非方阵（v0.9.32 P1-b）：atom_plddt 写成字符串、无 PAE 要求时的非方阵，都点名
+    root_n = pathlib.Path(tmp, "rootN")
+    result(root_n, "jobN", 7500, cif=True, pae="good")
+    fp = root_n / "primary_out" / "g0" / "jobN" / "seed_7500" / "predictions" / "jobN_full_data_sample_0.json"
+    d_json = json.loads(fp.read_text())
+    d_json["atom_plddt"] = "0.9"                                  # 字符串：修复前被当成「没有数组」、检查被跳过
+    fp.write_text(json.dumps(d_json))
+    ev_n = str(pathlib.Path(tmp, "evN.jsonl"))
+    manifest(ev_n, [{"job_name": "jobN", "seed": 7500, "pae_required": True}])
+    rc, j, err = run(s_a, ev_n, str(root_n), "--need", "ipsae")
+    check(g, "atom_plddt 为字符串 → full_data 无效（点出类型错误），不通过",
+          rc == 1 and len(j["bad_full_data"]) == 1 and "类型错误" in j["bad_full_data"][0]["why"], (rc, j, err))
+    fp.write_text(json.dumps({"token_pair_pae": [[0.1, 0.2], [0.3]]}))   # 非方阵 + 无 atom_plddt
+    ev_n2 = str(pathlib.Path(tmp, "evN2.jsonl"))
+    manifest(ev_n2, [{"job_name": "jobN", "seed": 7500}])         # 清单 / 场景都不要求 PAE、不传 --need
+    rc, j, err = run(s_a, ev_n2, str(root_n))
+    check(g, "无 PAE 要求时随包的非方阵 full_data 也被点名（不默认通过）",
+          rc == 1 and len(j["bad_full_data"]) == 1 and "方阵" in j["bad_full_data"][0]["why"], (rc, j, err))
+
+    # A14 输入格式（v0.9.32 P2）：reused 必须是 JSON 布尔；体系必须已在场景声明
+    ev_bad = str(pathlib.Path(tmp, "evBad.jsonl"))
+    with open(ev_bad, "w") as fh:
+        fh.write(json.dumps({"job_name": "jobB", "id": "jobB", "protocol": "s05", "engine_key": "primary",
+                             "assembly": "binary", "seed": 2000, "reused": "false"}) + "\n")
+    rc, j, err = run(s_a, ev_bad, str(root_b))
+    check(g, "reused 为字符串 \"false\" → 退出码 2（修复前会被当成全部复用）", rc == 2 and "reused 必须是 JSON 布尔" in err, (rc, err))
+    ev_asm = str(pathlib.Path(tmp, "evAsm.jsonl"))
+    manifest(ev_asm, [{"job_name": "jobB", "seed": 2000, "assembly": "ternary"}])
+    rc, j, err = run(s_a, ev_asm, str(root_b))
+    check(g, "清单引用未声明体系 → 退出码 2（修复前链校验被静默跳过）", rc == 2 and "未声明的体系" in err, (rc, err))
+
+    # A15 档位随归档（v0.9.32）：.ship/need.txt 自动采用；与 --need 冲突即报错
+    root_p = pathlib.Path(tmp, "rootP")
+    result(root_p, "jobP", 7600, cif=True, pae="good")
+    ev_p = str(pathlib.Path(tmp, "evP.jsonl"))
+    manifest(ev_p, [{"job_name": "jobP", "seed": 7600, "pae_required": True}])
+    ship = pathlib.Path(root_p, ".ship"); ship.mkdir(exist_ok=True)
+    (ship / "need.txt").write_text("ipsae\n")
+    rc, j, err = run(s_a, ev_p, str(root_p))
+    check(g, "归档 .ship/need.txt=ipsae 自动采用（无需重复传参）",
+          rc == 0 and j["packed_need"] == "ipsae" and j["need"] == "ipsae", (rc, j, err))
+    rc, j, err = run(s_a, ev_p, str(root_p), "--need", "summary")
+    check(g, "--need 与归档档位不一致 → 退出码 2", rc == 2 and "不一致" in err, (rc, err))
+    (ship / "need.txt").write_text("bogus\n")
+    rc, j, err = run(s_a, ev_p, str(root_p))
+    check(g, ".ship/need.txt 内容非法 → 退出码 2", rc == 2 and "内容非法" in err, (rc, err))
+    (ship / "need.txt").unlink()
+
+    # A16 回执准确性（v0.9.32 P2）：全部复用 / 无新结果时显示「零条可验」，不虚报执行过
+    r = subprocess.run([sys.executable, ACCEPT, "--scenario", s_a, "--requests", ev_allreused, "--root", str(root_d2),
+                        "--set", f"SELFTEST_TMP={tmp}"], capture_output=True, text=True)
+    check(g, "全部复用的回执显示「零条可验」且不列已执行的逐项检查",
+          r.returncode == 0 and "零条可验" in r.stdout and "结构可解析" not in r.stdout, r.stdout[-300:])
 
 
 # ===================================================================== B. pack / recv
@@ -401,8 +475,8 @@ def group_archive(tmp: str) -> None:
     # B2 缺配对 full_data：ipsae 档拒绝，struct 档不受影响，--allow-partial 才打部分包
     os.remove(pdir(out1, "jobA", 1001) / "jobA_full_data_sample_0.json")
     rc, err, _ = pack(str(out1), "ipsae", "--check")
-    check(g, "缺 full_data：--check ipsae → 4，点名缺 full_data(_sample_0)",
-          rc == 4 and "full_data(_sample_0)" in err and "seed_1001" in err, (rc, err))
+    check(g, "缺 full_data：--check ipsae → 4，点名缺 jobA_full_data_sample_0.json",
+          rc == 4 and "jobA_full_data_sample_0.json" in err and "seed_1001" in err, (rc, err))
     rc, err, _ = pack(str(out1), "struct", "--check")
     check(g, "缺 full_data：--check struct → 0（不要求 full_data）", rc == 0, (rc, err))
     part_b = os.path.join(tmp, "b.tar.zst.part")
@@ -434,7 +508,8 @@ def group_archive(tmp: str) -> None:
     check(g, "成员全部是输出根内的相对路径（无宿主机层级）",
           all(m.startswith("./") for m in ms) and not any(tmp in m for m in ms), ms[:3])
     check(g, "成员 = 结果文件 + .ship 两份清单；不含 debug.npy / ERR / 旧清单",
-          len(ms) == n_files + 2 and "./.ship/filelist.txt" in ms and "./.ship/filelist.sha256" in ms
+          len(ms) == n_files + 3 and "./.ship/filelist.txt" in ms and "./.ship/filelist.sha256" in ms
+          and "./.ship/need.txt" in ms
           and not any("debug.npy" in m or "ERR" in m for m in ms), (len(ms), ms))
     dest = str(pathlib.Path(tmp, "unpack_good"))
     rc, msg = recv(good, dest)
@@ -443,7 +518,7 @@ def group_archive(tmp: str) -> None:
           rc == 0 and os.path.exists(final) and not os.path.exists(good)
           and os.path.basename(final) in open(final + ".sha256").read(), (rc, msg))
     n_disk = sum(len(fs) for _, _, fs in os.walk(dest))
-    check(g, "解包文件数 = 清单 + 2", n_disk == n_files + 2, n_disk)
+    check(g, "解包文件数 = 清单 + 3（含 .ship/need.txt）", n_disk == n_files + 3, n_disk)
     sha_lines = [l for l in open(os.path.join(dest, ".ship", "filelist.sha256")).read().split("\n") if l.strip()]
     check(g, "逐项哈希清单覆盖全部结果文件且路径相对解包根",
           len(sha_lines) == n_files and all(l.split("  ")[1].startswith("./") for l in sha_lines), (len(sha_lines), sha_lines[:2]))
@@ -487,8 +562,9 @@ def group_archive(tmp: str) -> None:
     slim = os.path.join(tmp, "slim.tar.zst.part")
     rc, err, slim = pack(str(pathlib.Path(tmp, "out8")), "summary", out=slim)
     ms = members(slim)
-    check(g, "summary 档 → 0，包内只有 summary + .ship 两份清单",
-          rc == 0 and len(ms) == 3 and any(m.endswith("jobH_summary_confidence_sample_0.json") for m in ms), (rc, err, ms))
+    check(g, "summary 档 → 0，包内只有 summary + .ship 三份清单",
+          rc == 0 and len(ms) == 4 and any(m.endswith("jobH_summary_confidence_sample_0.json") for m in ms)
+          and "./.ship/need.txt" in ms, (rc, err, ms))
 
     # B9 用法 / 空根 / 无 summary
     rc, err, _ = pack(str(out1), "bogus", "--check")

@@ -193,34 +193,51 @@ def finite(value: Any, what: str) -> float:
     return v
 
 
-def _pae_matrix_ok(path: str) -> bool:
-    """full_data PAE 有效性：JSON 可解析，且 pae / token_pair_pae 是非空、行列一致的**全元素有限数值**方阵。
+def full_data_problem(path: str) -> Optional[str]:
+    """full_data 完整性：None = 有效；否则给出原因。**验收与登记共用**（v0.9.32 P1-b）。
 
-    登记时只查「文件存在」会把 `{}` / 截断 JSON 当成「带 PAE」放行（v0.9.17 修复），到打标才发现算不了；
-    只查每行首元素则会漏掉矩阵内部的字符串 / NaN（v0.9.18 修复）——登记时逐元素核验。
+    ① JSON 可解析且顶层是映射；② `pae` / `token_pair_pae` 是非空、行列一致、**全元素有限数值**的方阵
+    （v0.9.17 / v0.9.18：只查存在会放行 `{}` / 截断；只查行首会漏掉内部的字符串 / NaN）；
+    ③ `atom_plddt` / `atom_plddts` **若提供**必须是一维有限数值列表——官方 ipsae.py 逐原子读取，
+    类型错误或截短在打标时才炸（修复前 accept_check 把非列表记成 None、长度检查被跳过，坏文件一路进缓存复用）。
+    字段缺失是合法布局（部分引擎不输出 pLDDT 数组），不算问题。
     """
     try:
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
     except (OSError, ValueError):
-        return False
+        return "JSON 不可解析"
     if not isinstance(data, dict):
-        return False
+        return "顶层不是 JSON 对象"
     mat = data.get("pae")
     if not isinstance(mat, list):
         mat = data.get("token_pair_pae")
     if not isinstance(mat, list) or not mat:
-        return False
+        return "缺 pae / token_pair_pae 或为空"
     n = len(mat)
     for row in mat:
         if not isinstance(row, list) or len(row) != n:
-            return False
+            return f"PAE 不是方阵（首行 {len(row) if isinstance(row, list) else type(row).__name__}，共 {n} 行）"
         for v in row:
             if isinstance(v, bool) or not isinstance(v, (int, float)):
-                return False
+                return "PAE 含非数值元素"
             if v != v or v in (float("inf"), float("-inf")):
-                return False
-    return True
+                return "PAE 含非有限数值"
+    plddt = data.get("atom_plddts")
+    if plddt is None:
+        plddt = data.get("atom_plddt")
+    if plddt is not None:
+        if not isinstance(plddt, list):
+            return f"atom_plddt 类型错误（{type(plddt).__name__}，应为数值列表）"
+        for v in plddt:
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v:
+                return "atom_plddt 含非有限数值"
+    return None
+
+
+def _pae_matrix_ok(path: str) -> bool:
+    """full_data PAE 有效性（向后兼容入口）：有效 = 完整校验通过。"""
+    return full_data_problem(path) is None
 
 
 def register(scn: Scenario, out_dir: str, *, engine_key: str, protocol: str,
@@ -240,6 +257,7 @@ def register(scn: Scenario, out_dir: str, *, engine_key: str, protocol: str,
     pae_required = bool(pae_min) and len(proto_seeds) >= int(pae_min)
     pae_flag = engine.get("pae_run_flag") or "--need_atom_confidence true"
     pae_missing: List[str] = []
+    corrupt_fd: List[tuple] = []   # 配对了 full_data 却不有效的文件（v0.9.32 P1-b）：不登记并报错
     # ipSAE 门已启用的引擎 × 体系：登记时把 PAE 与结构一并登记（路径 + sha），复用时逐文件核验
     from .labeling import ipsae_lines
     ipsae_on = any(v is not None for v in ipsae_lines(
@@ -248,6 +266,10 @@ def register(scn: Scenario, out_dir: str, *, engine_key: str, protocol: str,
     ipsae_missing: List[str] = []
     requests_in = _input_records(scn, engine_key, protocol, inputs_glob, requests)
     scanned = R.scan_records(results_glob, engine, sample=0)
+    # 作业名错配（目录 ≠ 文件名，v0.9.32 P1）：这类文件可能是重跑后缀 / 合并目录 / 拷错位置的结果，
+    # **不登记进缓存**，只记下两边的名字供排查
+    name_mismatch = [r["name_mismatch"] for r in scanned if r.get("name_mismatch")]
+    scanned = [r for r in scanned if not r.get("name_mismatch")]
     by_key: Dict[tuple, Dict[str, Any]] = {}
     for rec in scanned:
         if "iptm" not in rec:
@@ -276,12 +298,14 @@ def register(scn: Scenario, out_dir: str, *, engine_key: str, protocol: str,
                              f"（{owner[:12]}… 与 {req['fingerprint'][:12]}…），拒绝登记")
         claimed[rec["summary_path"]] = req["fingerprint"]
         seen.add(pair)
-        # PAE 可用性核验（JSON 可解析 + 有效方阵）只在两处政策需要时执行：PAE 政策与 ipSAE 原料登记
+        # PAE 可用性核验（v0.9.32 P1-b）：**只要配对了 full_data 文件就必须有效**——不管政策是否要求 PAE。
+        # 缺文件在「不要求 PAE」时合法；文件在却损坏（JSON / 非方阵 / atom_plddt 类型错）一律不登记并报错，
+        # 否则坏文件会登记成功、下一轮全量复用，直到打标才 INCOMPLETE（修复前）。
         fd = rec.get("full_data") or R.full_data_path(rec["summary_path"], engine, rec.get("sample"))
-        if pae_required or ipsae_on:
-            fd_ok = fd is not None and _pae_matrix_ok(fd)
-        else:
-            fd_ok = fd is not None
+        fd_problem = full_data_problem(fd) if fd is not None else None
+        if fd is not None and fd_problem is not None:
+            corrupt_fd.append((fd, fd_problem))
+        fd_ok = fd is not None and fd_problem is None
         st = rec.get("structure")
         if pae_required and not fd_ok:
             pae_missing.append(rec["summary_path"])
@@ -297,6 +321,11 @@ def register(scn: Scenario, out_dir: str, *, engine_key: str, protocol: str,
                      "result_sha256": file_sha256(rec["summary_path"]),
                      **({"pae_path": fd, "pae_sha256": file_sha256(fd),
                          "structure_path": st, "structure_sha256": file_sha256(st)} if fd_ok and st else {})})
+    if corrupt_fd and requests:
+        raise ValueError(f"配对的 full_data 文件无效，拒绝登记（{len(corrupt_fd)} 份，前 3 项: "
+                         f"{[(os.path.basename(p), why) for p, why in corrupt_fd[:3]]}）——"
+                         "PAE 必须是全元素有限数值的有效方阵、atom_plddt 必须是数值列表；"
+                         "损坏的文件会一路复用，直到打标才 INCOMPLETE；确认运行端输出后重跑对应作业")
     if ipsae_on and ipsae_missing:
         raise ValueError(f"ipSAE 原料不完整：引擎 {engine_key!r} 协议 {protocol!r} 的 ipSAE 门已启用，"
                          f"以下 {len(ipsae_missing)} 份结果缺可用 PAE 或结构文件，拒绝登记（前 3 项: "
@@ -316,6 +345,11 @@ def register(scn: Scenario, out_dir: str, *, engine_key: str, protocol: str,
             fh.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
     info = {"inputs": len(requests_in), "results": len(scanned), "registered": len(rows),
             "missing": missing, "cache": cache_path, "mode": "requests" if requests else "inputs_glob"}
+    if name_mismatch:
+        # 明确报告两边的名字（v0.9.32 P1）：错配文件不进缓存，历史批次若用过重跑后缀 / 合并目录先核对这一项
+        info["name_mismatch"] = name_mismatch
+        info["name_mismatch_note"] = ("以下文件的目录作业名与 summary 文件名不一致（重跑后缀 / 合并目录 / 拷错位置），"
+                                      "已跳过、未登记；核对目录与文件名是否对应同一作业后再重登")
     if pae_required:
         if not pae_missing:
             info["pae_check"] = (f"通过：协议 {protocol} 共 {len(proto_seeds)} seeds（≥ {pae_min}），"

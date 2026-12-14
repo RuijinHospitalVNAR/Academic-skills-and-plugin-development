@@ -28,6 +28,13 @@ mkdir -p "$DEST"
 zstd -dc "$PART" | tar -xf - -C "$DEST" || { echo "解包失败，未确认: $PART（$DEST 是半截解包，排查后删掉再重收）" >&2; exit 4; }
 [ -f "$DEST/.ship/filelist.sha256" ] && [ -f "$DEST/.ship/filelist.txt" ] \
   || { echo "包内缺 .ship/filelist.txt 或 .ship/filelist.sha256——不是 pack_results.sh 打的包，无法逐项核对" >&2; exit 5; }
+if [ -f "$DEST/.ship/need.txt" ]; then
+  NEED=$(tr -d '[:space:]' < "$DEST/.ship/need.txt")
+  case "$NEED" in summary|struct|ipsae) echo "打包档位: $NEED（accept_check 会自动采用）" ;;
+                 *) echo "包内 .ship/need.txt 内容非法（$NEED）——应为 summary / struct / ipsae" >&2; exit 5 ;; esac
+else
+  echo "提示: 包内没有 .ship/need.txt（旧包）——验收时请显式传 --need <打包档位>" >&2
+fi
 
 if ! (
   cd "$DEST"

@@ -54,6 +54,15 @@ class Scenario:
 
     # ---------- 校验 ----------
     def validate(self) -> List[str]:
+        # YAML 把裸写的 off / on 解析成布尔（v0.9.32 P2）：false 按 off 处理；true 无对应语义 → 明确报错。
+        # 先于 schema 校验做归一，避免只报「enum 不匹配」这种看不出原因的错误
+        g1 = (self.data.get("gates") or {}).get("s1") or {}
+        if isinstance(g1.get("ipsae_veto"), bool):
+            if g1["ipsae_veto"] is False:
+                g1["ipsae_veto"] = "off"
+            else:
+                return ["gates.s1.ipsae_veto 写成了布尔 true——合法取值是 drop / review / off"
+                        "（写 off 时建议加引号：ipsae_veto: \"off\"）"]
         errs = S.validate_scenario_dict(self.data)
         if errs:
             return errs
