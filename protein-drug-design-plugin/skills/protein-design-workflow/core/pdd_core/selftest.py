@@ -2363,24 +2363,26 @@ def _test_ipsae() -> None:
 
         # p) 跨协议清单合并按登记行认领（v0.9.18 P1）：s05 打标混入同名同 seed 的 s1 旧清单 →
         #    s1 批次各归 s1 组（协议 × 作业 × seed × 已登记路径），s05 读数不被稀释、标签不漂移
+        # 先给 s05 批次补 PAE/结构原料（rerun_a 场景无 ipSAE 线，文件本就没有——补齐让 ipSAE 轴可算）
+        for r in rows_a:
+            dd = os.path.dirname(r["result_path"])
+            _write_mmcif(os.path.join(dd, "rk2_sample_0.cif"), chains)
+            _write_full_data(os.path.join(dd, "rk2_full_data_sample_0.json"), chains, 0.3, 4.0)
         ev_s05 = os.path.join(tmp, "ev_p_s05.jsonl")
         with open(ev_s05, "w", encoding="utf-8") as fh:
             for r in rows_a:
+                dd = os.path.dirname(r["result_path"])
+                pae_p = os.path.join(dd, "rk2_full_data_sample_0.json")
+                st_p = os.path.join(dd, "rk2_sample_0.cif")
+                # 声明了配套文件路径就必须带有效哈希（v0.9.36 P2-§4.1）：真实 plan 产出的行都带
                 fh.write(json.dumps({"job_name": r["job_name"], "id": "rk2", "protocol": "s05",
                                      "engine_key": "primary", "assembly": "binary", "seed": r["seed"],
                                      "fingerprint": r["fingerprint"], "base_fingerprint": r["base_fingerprint"],
                                      "reused": True, "result_path": r["result_path"],
                                      "result_sha256": r["result_sha256"],
-                                     "pae_path": os.path.join(os.path.dirname(r["result_path"]),
-                                                              "rk2_full_data_sample_0.json"),
-                                     "structure_path": os.path.join(os.path.dirname(r["result_path"]),
-                                                                    "rk2_sample_0.cif")},
+                                     "pae_path": pae_p, "pae_sha256": identity.file_sha256(pae_p),
+                                     "structure_path": st_p, "structure_sha256": identity.file_sha256(st_p)},
                                     ensure_ascii=False, sort_keys=True) + "\n")
-        # 给 s05 批次补 PAE/结构原料（rerun_a 场景无 ipSAE 线，文件本就没有——补齐让 ipSAE 轴可算）
-        for r in rows_a:
-            dd = os.path.dirname(r["result_path"])
-            _write_mmcif(os.path.join(dd, "rk2_sample_0.cif"), chains)
-            _write_full_data(os.path.join(dd, "rk2_full_data_sample_0.json"), chains, 0.3, 4.0)
         data_p2 = json.loads(json.dumps(data_o))
         data_p2["geometry"] = {"enabled": True, "contact_cutoff": 5.0,
                                "ipsae": {"variant": "max", "min_seed_coverage": 0.6}}
@@ -2405,15 +2407,16 @@ def _test_ipsae() -> None:
         ev_s1 = os.path.join(tmp, "ev_p_s1.jsonl")
         with open(ev_s1, "w", encoding="utf-8") as fh:
             for r in rows_s1:
+                dd = os.path.dirname(r["result_path"])
+                pae_p = os.path.join(dd, "rk2_full_data_sample_0.json")
+                st_p = os.path.join(dd, "rk2_sample_0.cif")
                 fh.write(json.dumps({"job_name": r["job_name"], "id": "rk2", "protocol": "s1",
                                      "engine_key": "primary", "assembly": "binary", "seed": r["seed"],
                                      "fingerprint": r["fingerprint"], "base_fingerprint": r["base_fingerprint"],
                                      "reused": True, "result_path": r["result_path"],
                                      "result_sha256": r["result_sha256"],
-                                     "pae_path": os.path.join(os.path.dirname(r["result_path"]),
-                                                              "rk2_full_data_sample_0.json"),
-                                     "structure_path": os.path.join(os.path.dirname(r["result_path"]),
-                                                                    "rk2_sample_0.cif")},
+                                     "pae_path": pae_p, "pae_sha256": identity.file_sha256(pae_p),
+                                     "structure_path": st_p, "structure_sha256": identity.file_sha256(st_p)},
                                     ensure_ascii=False, sort_keys=True) + "\n")
         thr_p2 = dict(thr, scenario="ipsae-mixed", engine_key="primary")
         # s05 打标（protocol 缺省取表头）：合并的 s1 旧清单不稀释 s05 读数——s1 文件按登记行归属 s1，
@@ -2485,8 +2488,11 @@ def _test_ipsae() -> None:
                            "result_path": sp_o2, "result_sha256": None}
                     if with_pae_o2:
                         dd = os.path.dirname(sp_o2)
-                        row.update({"pae_path": os.path.join(dd, "rkm_full_data_sample_0.json"),
-                                    "structure_path": os.path.join(dd, "rkm_sample_0.cif")})
+                        pae_p = os.path.join(dd, "rkm_full_data_sample_0.json")
+                        st_p = os.path.join(dd, "rkm_sample_0.cif")
+                        # 声明了配套文件路径就必须带有效哈希（v0.9.36 P2-§4.1）
+                        row.update({"pae_path": pae_p, "pae_sha256": identity.file_sha256(pae_p),
+                                    "structure_path": st_p, "structure_sha256": identity.file_sha256(st_p)})
                     out_rows.append(row)
             return out_rows
 
@@ -2870,6 +2876,7 @@ def _test_ipsae() -> None:
             for s in range(1000, 1005):
                 ra = by_seed_a[s]
                 fh.write(json.dumps({**req_r0[0], "seed": s, "fingerprint": f"{bfp_r[:24]}-{s}",
+                                     "job_name": ra["job_name"],   # 登记的作业名必须与结果文件的作业一致（v0.9.36 布局核对）
                                      "format_version": identity.FORMAT_VERSION, "iptm": 0.9,
                                      "result_path": ra["result_path"], "result_sha256": ra["result_sha256"]},
                                     ensure_ascii=False, sort_keys=True) + "\n")
@@ -3205,6 +3212,164 @@ def _test_order_independence() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+# ============================================================
+# 6f) 候选 ID 冲突 / 组合改写的 fatal 优先级 / 配套文件哈希要求 / 登记身份与布局核对（v0.9.36）
+# ============================================================
+def _test_identity_and_cache_priority() -> None:
+    from . import identity, scheduling
+    tmp = tempfile.mkdtemp(prefix="pdd_ident_")
+    try:
+        chains = {"A": 30, "B": 30}
+        seeds = [1000, 1001, 1002, 1003, 1004]
+
+        def result(root: str, job: str, seed: int, iptm: float) -> None:
+            dd = os.path.join(root, "primary_out", "g0", job, f"seed_{seed}", "predictions")
+            os.makedirs(dd, exist_ok=True)
+            with open(os.path.join(dd, f"{job}_summary_confidence_sample_0.json"), "w", encoding="utf-8") as fh:
+                json.dump({"iptm": iptm, "ptm": iptm}, fh)
+            _write_mmcif(os.path.join(dd, f"{job}_sample_0.cif"), chains)
+            _write_full_data(os.path.join(dd, f"{job}_full_data_sample_0.json"), chains, 0.3, 4.0)
+
+        def jsonl(path: str) -> List[Dict[str, Any]]:
+            with open(path, encoding="utf-8") as fh:
+                return [json.loads(line) for line in fh if line.strip()]
+
+        def cand(name: str) -> str:
+            p = os.path.join(tmp, f"{name}.csv")
+            with open(p, "w", encoding="utf-8") as fh:
+                fh.write(f"id,sequence\n{name},M" + "A" * 109 + "\n")
+            return p
+
+        scn = Scenario.load(_write_scene(tmp, _synthetic_scenario_dict()), overrides={"SELFTEST_TMP": tmp})
+        thr = {"scenario": "selftest-demo", "engine_key": "primary",
+               "protocol": {"name": "s05", "seeds": seeds}, "status": "ready", "accepted": True,
+               "thresholds": {"s05_discard": {"value": 0.5}, "s05_review": {"value": 0.8}}}
+        plan0 = scheduling.plan(scn, cand("A"), os.path.join(tmp, "plan0"), protocol="s05")
+        rows0 = jsonl(plan0["requests"])
+        root = os.path.join(tmp, "out")
+        for r in rows0:
+            result(root, r["job_name"], r["seed"], 0.90)
+        glob = os.path.join(root, "**", "*summary_confidence_sample_0.json")
+        cache = identity.register(scn, os.path.join(tmp, "cache"), engine_key="primary", protocol="s05",
+                                  results_glob=glob, requests=[plan0["requests"]])["cache"]
+
+        # ---- ① 同一历史作业被两个候选 ID 复用 → 双向都拒绝（v0.9.36 P1-1）----
+        planA = scheduling.plan(scn, cand("A"), os.path.join(tmp, "planA"), protocol="s05", cache_paths=[cache])
+        planB = scheduling.plan(scn, cand("B"), os.path.join(tmp, "planB"), protocol="s05", cache_paths=[cache])
+        assert all(r["reused"] for r in jsonl(planA["evaluation"])) and \
+            all(r["reused"] for r in jsonl(planB["evaluation"])), (planA, planB)
+        for tag, reqs in (("A→B", [planA["evaluation"], planB["evaluation"]]),
+                          ("B→A", [planB["evaluation"], planA["evaluation"]])):
+            _expect_error(labeling.load_request_map, reqs, scn, needle="多个候选 ID", what=f"同键不同候选 ID（{tag}）")
+            _expect_error(geometry.collect_records, scn, root, requests=reqs, needle="多个候选 ID",
+                          what=f"几何同键不同候选 ID（{tag}）")
+        # 单份清单不受影响；候选表同时写 A、B（去重后只留代表 ID）也不产生冲突
+        both_cand = os.path.join(tmp, "both.csv")
+        with open(both_cand, "w", encoding="utf-8") as fh:
+            fh.write("id,sequence\nA,M" + "A" * 109 + "\nB,M" + "A" * 109 + "\n")
+        plan_both = scheduling.plan(scn, both_cand, os.path.join(tmp, "plan_both"), protocol="s05",
+                                    cache_paths=[cache])
+        assert plan_both["duplicate_sequences"] == 1 and plan_both["submissions"] == 0, plan_both
+        r_one = labeling.label(scn, thr, [glob], requests=[planA["evaluation"]])[0]
+        assert r_one["n_seeds"] == 5 and r_one["n_readings"] == 5 and r_one["s05"] == "PASS", r_one
+
+        # ---- ② 组合改写：summary 哈希矛盾优先于配套文件冲突 → 两种顺序都中止（v0.9.36 P1-2）----
+        for combo in (("summary", "full_data"), ("summary", "cif"), ("summary", "full_data", "cif")):
+            tag = "_".join(combo)
+            base = os.path.join(tmp, f"b_{tag}")
+            shutil.copytree(root, base)
+            tgt = rows0[0]
+            dd = os.path.join(base, "primary_out", "g0", tgt["job_name"], f"seed_{tgt['seed']}", "predictions")
+            bglob = os.path.join(base, "**", "*summary_confidence_sample_0.json")
+            c1 = identity.register(scn, os.path.join(tmp, f"c1_{tag}"), engine_key="primary", protocol="s05",
+                                   results_glob=bglob, requests=[plan0["requests"]])["cache"]
+            if "summary" in combo:
+                with open(os.path.join(dd, f"{tgt['job_name']}_summary_confidence_sample_0.json"), "w",
+                          encoding="utf-8") as fh:
+                    json.dump({"iptm": 0.5}, fh)
+            if "full_data" in combo:
+                _write_full_data(os.path.join(dd, f"{tgt['job_name']}_full_data_sample_0.json"), chains, 0.9, 9.0)
+            if "cif" in combo:
+                _write_mmcif(os.path.join(dd, f"{tgt['job_name']}_sample_0.cif"), {"A": 31, "B": 30})
+            c2 = identity.register(scn, os.path.join(tmp, f"c2_{tag}"), engine_key="primary", protocol="s05",
+                                   results_glob=bglob, requests=[plan0["requests"]])["cache"]
+            for i, caches in enumerate(([c1, c2], [c2, c1])):
+                _expect_error(scheduling.plan, scn, cand("A"), os.path.join(tmp, f"pb_{tag}_{i}"), protocol="s05",
+                              cache_paths=caches, needle="必须中止", what=f"组合改写 {combo}（顺序 {i}）")
+                probs = identity.audit_cache(caches)
+                assert any(p["kind"] == "fatal" and c1 in p["cache"] or p["kind"] == "fatal" for p in probs), probs
+        # 仅配套文件变化仍局部恢复（同路径两次登记、配套文件哈希冲突 → 保守隔离该路径）
+        dd2 = os.path.join(root, "primary_out", "g0", rows0[0]["job_name"], f"seed_{rows0[0]['seed']}", "predictions")
+        fd2 = os.path.join(dd2, f"{rows0[0]['job_name']}_full_data_sample_0.json")
+        with open(fd2, encoding="utf-8") as fh:
+            keep_fd = fh.read()
+        _write_full_data(fd2, chains, 0.9, 9.0)
+        c3 = identity.register(scn, os.path.join(tmp, "c3"), engine_key="primary", protocol="s05",
+                               results_glob=glob, requests=[plan0["requests"]])["cache"]
+        p3 = scheduling.plan(scn, cand("A"), os.path.join(tmp, "p3"), protocol="s05", cache_paths=[cache, c3])
+        assert p3["evaluation_reused_jobs"] == 4 and p3["submissions"] == 1, p3
+        with open(fd2, "w", encoding="utf-8") as fh:
+            fh.write(keep_fd)
+
+        # ---- ③ 声明了配套文件路径就必须带有效哈希（v0.9.36 P2-§4.1）----
+        good = jsonl(cache)
+        for name, mutate in (("空串", lambda r: r.update(pae_sha256="")),
+                             ("null", lambda r: r.update(pae_sha256=None)),
+                             ("删除键", lambda r: r.pop("pae_sha256", None))):
+            path = os.path.join(tmp, f"h_{name}.jsonl")
+            with open(path, "w", encoding="utf-8") as fh:
+                for r in good:
+                    r2 = dict(r)
+                    mutate(r2)
+                    fh.write(json.dumps(r2, ensure_ascii=False) + "\n")
+            probs = identity.audit_cache([path])
+            assert len(probs) == 5 and all(p["kind"] == "recoverable"
+                                           and ("哈希缺失或格式非法" in p["reason"] or "字段类型非法" in p["reason"])
+                                           for p in probs), (name, probs)
+            p = scheduling.plan(scn, cand("A"), os.path.join(tmp, f"ph_{name}"), protocol="s05", cache_paths=[path])
+            assert p["evaluation_reused_jobs"] == 0 and p["submissions"] == 5, (name, p)
+            # 打标侧同样不认无哈希的原料（异常文件不得参与评估）
+            meta = labeling.reused_assets([p["evaluation"]])
+            assert meta == {}, (name, meta)
+
+        # ---- ④ 登记的作业名 / seed 与布局解析不一致 → 归属不明，隔离且不用于补跑身份（v0.9.36 P2-§4.2）----
+        tampered = os.path.join(tmp, "tampered.jsonl")
+        with open(tampered, "w", encoding="utf-8") as fh:
+            for i, r in enumerate(good):
+                r2 = dict(r)
+                if i == 0:
+                    r2["seed"] = 1001 if r["seed"] != 1001 else 1002
+                fh.write(json.dumps(r2, ensure_ascii=False) + "\n")
+        probs = identity.audit_cache([tampered], engines={"primary": scn.engine("primary")})
+        assert len(probs) == 1 and probs[0]["untrusted_identity"] is True and "归属不明" in probs[0]["reason"], probs
+        p4 = scheduling.plan(scn, cand("A"), os.path.join(tmp, "p4"), protocol="s05", cache_paths=[tampered])
+        assert p4["submissions"] == 1 and p4["resubmitted_jobs"] == 1, p4
+        new4 = next(r for r in jsonl(p4["evaluation"]) if not r["reused"])
+        assert new4.get("resubmit_tag") and not new4.get("superseded"), new4      # 不可信 seed 不用于补跑归属
+
+        # ---- ⑤ 可选字段类型异常：诊断而非 TypeError；调度不再对已判坏的 seed 调用 int() ----
+        for name, mutate in (("engine_key=[]", lambda r: r.update(engine_key=[])),
+                             ("pae_path=5", lambda r: r.update(pae_path=5)),
+                             ("pae_sha256=[]", lambda r: r.update(pae_sha256=[])),
+                             ("seed='oops'", lambda r: r.update(seed="oops")),
+                             ("seed=[]", lambda r: r.update(seed=[]))):
+            path = os.path.join(tmp, f"t_{abs(hash(name)) % 99999}.jsonl")
+            with open(path, "w", encoding="utf-8") as fh:
+                for i, r in enumerate(good):
+                    r2 = dict(r)
+                    if i == 0:
+                        mutate(r2)
+                    fh.write(json.dumps(r2, ensure_ascii=False) + "\n")
+            probs = identity.audit_cache([path])                      # 不抛异常
+            assert len(probs) == 1 and probs[0]["kind"] == "recoverable" and "字段类型非法" in probs[0]["reason"], \
+                (name, probs)
+            p5 = scheduling.plan(scn, cand("A"), os.path.join(tmp, f"p5_{abs(hash(name)) % 99999}"), protocol="s05",
+                                 cache_paths=[path])                  # 不再 ValueError / TypeError
+            assert p5["evaluation_reused_jobs"] == 4 and p5["submissions"] == 1, (name, p5)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def run(verbose: bool = True) -> int:
     fails: List[str] = []
 
@@ -3360,6 +3525,8 @@ def run(verbose: bool = True) -> int:
                         _test_multi_seed_history),
                        ("[6e] 顺序无关：缓存顺序 / 清单顺序 / 被替代作业 / 异常登记诊断",
                         _test_order_independence),
+                       ("[6f] 候选 ID 冲突 / 组合改写 fatal 优先 / 配套文件哈希要求 / 登记身份与布局核对",
+                        _test_identity_and_cache_priority),
                        ("[7] AF3 MSA 内联与路径 / 落盘校验 / 内容指纹 / 对照按协议取 seeds", _test_af3_msa),
                        ("[8] 几何四态判定（缺读数/解析失败 → INCOMPLETE；补跑未齐 → PENDING；按输入指纹分组）",
                         _test_geometry_states),

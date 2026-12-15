@@ -547,9 +547,22 @@ def group_accept(tmp: str) -> None:
     ev_t4 = rows_t(str(pathlib.Path(tmp, "evT4.jsonl")), [{"assembly": "binary"}, {"assembly": "ternary"}])
     rc3, _, err3 = run(s_t, ev_t3, str(root_t))
     rc4, _, err4 = run(s_t, ev_t4, str(root_t))
-    check(g, "同键多行体系冲突：两种行顺序都退出码 2 并列出冲突行（修复前 5/5 vs 0/5 随顺序翻转）",
-          rc3 == 2 and rc4 == 2 and "多个体系" in err3 and "多个体系" in err4
-          and "evT3.jsonl:1" in err3 and "evT3.jsonl:2" in err3, (rc3, rc4, err3[-160:], err4[-160:]))
+    # 协议已声明固定体系时，逐行核对先拦下与协议不符的那一行（两种顺序都退出码 2 并点名冲突行）
+    check(g, "同键多行体系冲突（协议已声明体系）：两种行顺序都退出码 2 并点名冲突行",
+          rc3 == 2 and rc4 == 2 and "evT3.jsonl:2" in err3 and "evT4.jsonl:1" in err4,
+          (rc3, rc4, err3[-160:], err4[-160:]))
+    # 协议未声明固定体系时，同键多行体系不同由核心清单归并拦下（三个入口共用同一口径）
+    d_f = _synthetic_scenario_dict()
+    d_f["id"] = "rc-accept-free"
+    d_f["assemblies"]["ternary"] = d_t["assemblies"]["ternary"]
+    s_f = _write_scene(tmp, d_f, name="rc-accept-free")
+    for i, specs in enumerate(([{"assembly": "ternary"}, {"assembly": "binary"}],
+                               [{"assembly": "binary"}, {"assembly": "ternary"}])):
+        ev_f = rows_t(str(pathlib.Path(tmp, f"evF{i}.jsonl")), specs)
+        rc, j, err = run(s_f, ev_f, str(root_t))
+        check(g, f"同键多行体系冲突（协议未声明固定体系，顺序 {i}）→ 退出码 2 并列出冲突行",
+              rc == 2 and "多个体系" in err and f"evF{i}.jsonl:1" in err and f"evF{i}.jsonl:2" in err,
+              (rc, err[-200:]))
     ev_t5 = rows_t(str(pathlib.Path(tmp, "evT5.jsonl")), [{}])       # 省略体系 → 继承协议的三元
     rc, j, err = run(s_t, ev_t5, str(root_t))
     check(g, "清单省略体系 → 继承协议配置（三元），仍报缺链（不是 1/1 通过）",
@@ -562,8 +575,8 @@ def group_accept(tmp: str) -> None:
                          "--root", str(root_t), "--set", f"SELFTEST_TMP={tmp}", "--json"],
                         capture_output=True, text=True)
     check(g, "多份清单传入顺序互换 → 同样退出码 2（与顺序无关）",
-          r1.returncode == 2 and r2.returncode == 2 and "多个体系" in r1.stderr and "多个体系" in r2.stderr,
-          (r1.returncode, r2.returncode, r1.stderr[-120:]))
+          r1.returncode == 2 and r2.returncode == 2 and "清单行无法验收" in r1.stderr
+          and "清单行无法验收" in r2.stderr, (r1.returncode, r2.returncode, r1.stderr[-160:]))
 
     # A21 回执计数口径统一（v0.9.34 P3）：每项 applicable = executed + not_executed；JSON 各项字段一致
     root_u = pathlib.Path(tmp, "rootU")
@@ -620,6 +633,64 @@ def group_accept(tmp: str) -> None:
     rc, j, err = run(s_a, ev_v4, str(root_v))
     check(g, "同键多条合法复用登记（指纹一致）→ 不算冲突，全部复用口径照常",
           rc == 0 and j["all_reused"] is True and j["n_new"] == 0, (rc, j, err))
+
+    # A23 验收端与核心共用清单校验与替代关系（v0.9.36 P1-1 / P2-§3）
+    ev_w1 = str(pathlib.Path(tmp, "evW1.jsonl"))
+    ev_w2 = str(pathlib.Path(tmp, "evW2.jsonl"))
+    manifest(ev_w1, [{"job_name": "jobW", "seed": 8200, "reused": False, "fingerprint": "aaaa"}])
+    with open(ev_w2, "w") as fh:
+        fh.write(json.dumps({"id": "other", "job_name": "jobW", "protocol": "s05", "engine_key": "primary",
+                             "assembly": "binary", "seed": 8200, "reused": False, "fingerprint": "aaaa"}) + "\n")
+    root_w = pathlib.Path(tmp, "rootW")
+    result(root_w, "jobW", 8200, cif=True, pae="good")
+    rc, j, err = run(s_a, ev_w1, str(root_w))
+    check(g, "单份清单（候选 ID 正常）→ 1/1 通过", rc == 0 and j["n_new"] == 1 and j["n_ok"] == 1, (rc, j, err))
+    for tag, files in (("A→B", [ev_w1, ev_w2]), ("B→A", [ev_w2, ev_w1])):
+        r = subprocess.run([sys.executable, ACCEPT, "--scenario", s_a, "--root", str(root_w), "--json",
+                            "--set", f"SELFTEST_TMP={tmp}", "--requests", files[0], "--requests", files[1]],
+                           capture_output=True, text=True)
+        check(g, f"同键不同候选 ID（{tag}）→ 退出码 2 并点名冲突 ID 与行号",
+              r.returncode == 2 and "多个候选 ID" in r.stderr and "evW1.jsonl:1" in r.stderr
+              and "evW2.jsonl:1" in r.stderr, (r.returncode, r.stderr[-200:]))
+    # 被替代的旧作业不计入预期：补跑返回前 0/1、返回后 1/1（验收目录只放新返回的结果）
+    d_c = _synthetic_scenario_dict()
+    d_c["id"] = "rc-accept-sup"
+    s_c = _write_scene(tmp, d_c, name="rc-accept-sup")
+    scn_c = Scenario.load(s_c, overrides={"SELFTEST_TMP": tmp})
+    cand_c = os.path.join(tmp, "cand_c.csv")
+    open(cand_c, "w").write("id,sequence\nsup,M" + "A" * 109 + "\n")
+    plan_c = SCH.plan(scn_c, cand_c, os.path.join(tmp, "plan_c"), protocol="s05")
+    rows_c = [json.loads(l) for l in open(plan_c["requests"]) if l.strip()]
+    root_c = pathlib.Path(tmp, "rootC")
+    for r in rows_c:
+        result(root_c, r["job_name"], r["seed"], cif=True, pae="good")
+    cache_c = identity.register(scn_c, os.path.join(tmp, "cache_c"), engine_key="primary", protocol="s05",
+                                results_glob=os.path.join(root_c, "**", "*summary_confidence_sample_0.json"),
+                                requests=[plan_c["requests"]])["cache"]
+    victim = rows_c[0]
+    os.remove(pdir(root_c, victim["job_name"], victim["seed"]) / f"{victim['job_name']}_full_data_sample_0.json")
+    plan_c2 = SCH.plan(scn_c, cand_c, os.path.join(tmp, "plan_c2"), protocol="s05", cache_paths=[cache_c])
+    first_only = str(pathlib.Path(tmp, "evFirstOnly.jsonl"))
+    with open(first_only, "w") as fh:
+        for r in (json.loads(l) for l in open(plan_c["evaluation"]) if l.strip()):
+            if r["job_name"] == victim["job_name"]:
+                fh.write(json.dumps(r) + "\n")
+    new_root = pathlib.Path(tmp, "rootCnew")
+    new_root.mkdir(exist_ok=True)
+    args_c = [sys.executable, ACCEPT, "--scenario", s_c, "--root", str(new_root), "--json",
+              "--set", f"SELFTEST_TMP={tmp}", "--requests", first_only, "--requests", plan_c2["evaluation"]]
+    r = subprocess.run(args_c, capture_output=True, text=True)
+    j = json.loads(r.stdout) if r.stdout.strip().startswith("{") else None
+    check(g, "被替代的旧作业行 + 最新完整清单（补跑返回前）→ 0/1，退出码 1（旧作业不计入预期）",
+          r.returncode == 1 and j is not None and j["n_new"] == 1 and j["n_ok"] == 0 and len(j["missing"]) == 1,
+          (r.returncode, j, r.stderr[-200:]))
+    new_row = next(x for x in (json.loads(l) for l in open(plan_c2["evaluation"]) if l.strip())
+                   if not x["reused"])
+    result(new_root, new_row["job_name"], new_row["seed"], cif=True, pae="good")
+    r = subprocess.run(args_c, capture_output=True, text=True)
+    j = json.loads(r.stdout) if r.stdout.strip().startswith("{") else None
+    check(g, "补跑返回后 → 1/1，退出码 0（验收与评估对同一组结果给出一致结论）",
+          r.returncode == 0 and j is not None and j["n_new"] == 1 and j["n_ok"] == 1, (r.returncode, j, r.stderr[-200:]))
 
 
 # ===================================================================== B. pack / recv

@@ -34,7 +34,7 @@ from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 from . import ipsae
 from . import results as R
 from .calibration import check_thresholds
-from .identity import file_sha256, finite
+from .identity import file_sha256, finite, _sha_ok
 from .scenario import Scenario
 
 INCOMPLETE = "INCOMPLETE"
@@ -126,29 +126,42 @@ def load_request_map(request_paths: List[str], scn: Optional[Scenario] = None
         if prev is None:
             out[mk] = {**row, "rows": [row]}
             continue
-        prev_fp, row_fp = prev.get("fingerprint"), row.get("fingerprint")
-        if (prev_fp is None) != (row_fp is None):
-            raise ValueError(f"请求清单中作业 {name!r}（seed {seed}）的登记一条带输入指纹、一条不带，无法确认"
-                             f"来源，拒绝归并（{prev.get('_line')} 与 {row.get('_line')}）——"
-                             "旧式缺指纹记录与新版记录混用时无法核对归属；请用最新完整清单")
-        if prev_fp != row_fp:
-            raise ValueError(f"请求清单中作业 {name!r}（seed {seed}）对应多个输入指纹，拒绝归并："
-                             f"{str(prev_fp)[:12]}… 与 {str(row_fp)[:12]}…"
-                             f"（{prev.get('_line')} 与 {row.get('_line')}）")
-        if prev.get("assembly") is not None and row.get("assembly") is not None \
-                and prev["assembly"] != row["assembly"]:
-            raise ValueError(f"请求清单中作业 {name!r}（seed {seed}）对应多个体系（{prev['assembly']!r} 与 "
-                             f"{row['assembly']!r}），拒绝归并（{prev.get('_line')} 与 {row.get('_line')}）——"
-                             "同一作业只能对应一个体系；合并清单前先核对同一作业的协议与体系")
-        if prev["reused"] != row["reused"]:
-            raise ValueError(f"请求清单中作业 {name!r}（seed {seed}）同时出现「本轮新提交」与「历史复用」两种"
-                             f"身份，拒绝归并（{prev.get('_line')} 与 {row.get('_line')}）——同一作业的归属有"
-                             "歧义（新结果与登记路径无法区分）；请使用覆盖本轮新提交与历史复用项的最新完整 "
-                             "evaluation.jsonl，不要合并首轮与复用轮清单")
         prev["rows"].append(row)
+    # 先移除明确被替代的旧作业，再对剩下的键做同键冲突核对（v0.9.36 P2-§3：被替代的旧行不参与冲突判定，
+    # 只移除已核实的同输入、同协议、同引擎、同 seed 的旧作业）
     dropped = superseded_keys(out)
     if dropped:
         out = {k: v for k, v in out.items() if k not in dropped}
+    for mk, meta in out.items():
+        rows_here = meta["rows"]
+        if len(rows_here) < 2:
+            continue
+        first, name, seed = rows_here[0], mk[2], mk[3]
+        for row in rows_here[1:]:
+            if first["id"] != row["id"]:
+                raise ValueError(f"请求清单中作业 {name!r}（seed {seed}）对应多个候选 ID（{first['id']!r} 与 "
+                                 f"{row['id']!r}），拒绝归并（{first.get('_line')} 与 {row.get('_line')}）——"
+                                 "同一历史作业只能对应一个候选；跨批次合并前先核对同一历史作业的候选 ID"
+                                 "（如需合并别名，须显式记录代表 ID 与别名，不得靠读到的第一行决定归属）")
+            prev_fp, row_fp = first.get("fingerprint"), row.get("fingerprint")
+            if (prev_fp is None) != (row_fp is None):
+                raise ValueError(f"请求清单中作业 {name!r}（seed {seed}）的登记一条带输入指纹、一条不带，无法确认"
+                                 f"来源，拒绝归并（{first.get('_line')} 与 {row.get('_line')}）——"
+                                 "旧式缺指纹记录与新版记录混用时无法核对归属；请用最新完整清单")
+            if prev_fp != row_fp:
+                raise ValueError(f"请求清单中作业 {name!r}（seed {seed}）对应多个输入指纹，拒绝归并："
+                                 f"{str(prev_fp)[:12]}… 与 {str(row_fp)[:12]}…"
+                                 f"（{first.get('_line')} 与 {row.get('_line')}）")
+            if first.get("assembly") is not None and row.get("assembly") is not None \
+                    and first["assembly"] != row["assembly"]:
+                raise ValueError(f"请求清单中作业 {name!r}（seed {seed}）对应多个体系（{first['assembly']!r} 与 "
+                                 f"{row['assembly']!r}），拒绝归并（{first.get('_line')} 与 {row.get('_line')}）——"
+                                 "同一作业只能对应一个体系；合并清单前先核对同一作业的协议与体系")
+            if first["reused"] != row["reused"]:
+                raise ValueError(f"请求清单中作业 {name!r}（seed {seed}）同时出现「本轮新提交」与「历史复用」两种"
+                                 f"身份，拒绝归并（{first.get('_line')} 与 {row.get('_line')}）——同一作业的归属有"
+                                 "歧义（新结果与登记路径无法区分）；请使用覆盖本轮新提交与历史复用项的最新完整 "
+                                 "evaluation.jsonl，不要合并首轮与复用轮清单")
     return out
 
 
@@ -310,6 +323,10 @@ def reused_assets(request_paths: Optional[List[str]], *,
                     or not row.get("pae_path") or not row.get("structure_path"):
                 continue
             if not _seed_in(seeds, row.get("seed")):
+                continue
+            # 声明了配套文件路径就必须带有效哈希（v0.9.36 P2-§4.1）：异常登记的文件不得参与评估——
+            # 不进映射即「该文件不参与 ipSAE」，与旧格式（完全没登记配套文件）的兼容逻辑分开
+            if not _sha_ok(row.get("pae_sha256")) or not _sha_ok(row.get("structure_sha256")):
                 continue
             sp = os.path.abspath(os.path.expanduser(row["result_path"]))
             if not os.path.isfile(sp):

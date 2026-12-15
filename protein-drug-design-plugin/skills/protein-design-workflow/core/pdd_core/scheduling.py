@@ -141,8 +141,12 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
     for p in cache_audit:
         if p.get("kind") == "fatal":
             continue
-        if p.get("base_fingerprint") and p.get("seed") is not None and p.get("result_path"):
-            superseded_by_seed[(str(p["base_fingerprint"]), int(p["seed"]))].append(p)
+        seed_v = p.get("seed")
+        # 归属必须可信：seed 是整数（不再对已判坏的值调用 int()）、登记的作业名 / seed 与布局解析一致
+        # （v0.9.36 P2-§4.2：不可信的 seed 不得用于为补跑分配身份 → 归入「归属不到」，本轮新提交保守带标识）
+        if p.get("base_fingerprint") and isinstance(seed_v, int) and not isinstance(seed_v, bool) \
+                and p.get("result_path") and not p.get("untrusted_identity"):
+            superseded_by_seed[(str(p["base_fingerprint"]), int(seed_v))].append(p)
         else:
             unattributed.append(p)
     fallback_tag = isolation_tag(unattributed) if unattributed else None
@@ -209,8 +213,8 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
                         "base_fingerprint": row["base_fingerprint"], "reused": True,
                         "result_path": row["result_path"], "result_sha256": row["result_sha256"],
                         "cached_iptm": row["iptm"],
-                        **({"pae_path": row["pae_path"], "pae_sha256": row["pae_sha256"],
-                            "structure_path": row["structure_path"], "structure_sha256": row["structure_sha256"]}
+                        **({"pae_path": row["pae_path"], "pae_sha256": row.get("pae_sha256"),
+                            "structure_path": row["structure_path"], "structure_sha256": row.get("structure_sha256")}
                            if row.get("pae_path") and row.get("structure_path") else {})})
                     n_reused_rows += 1
             median = R.median_of_seed_medians(per_seed)

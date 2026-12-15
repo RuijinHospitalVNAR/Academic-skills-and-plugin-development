@@ -47,6 +47,11 @@
                复用轮清单时标签随 --requests 顺序翻转(10 条读数 / 0.50 / REVIEW ↔ 5 条 / 0.90 / PASS)。
                请使用覆盖本轮新提交与历史复用项的最新完整 evaluation.jsonl; 不同协议、不同 seed 与多条合法
                复用登记(指纹一致)的合并照常保留
+  * **同一键不得对应多个候选 ID(v0.9.36 P1-1)** = 同一条输入换用两个候选 ID 复用同一历史作业时, 合并清单会
+               让同一候选从 PASS 变成 DROP(预期 seed 数一起缩水)——三个入口统一拒绝并列出冲突 ID 与行号;
+               如需合并别名须显式记录代表 ID 与别名。**同键冲突核对与 superseded 替代关系由核心
+               `labeling.load_request_map` 统一处理**(v0.9.36 P2-§3): 被替代的旧作业不计入预期
+               (补跑返回前 0/1、返回后 1/1), 验收与评估对同一组结果给出一致结论
   * 结构不可用 = CIF 在但解析失败 / 没有聚合物残基(空文件、截断、写坏的 CIF), **或体系声明的链缺了**
                (链 id 错位 / 缺链的 CIF 能过解析与 token 计数, 到 ipSAE 按链对取读数才报错)。**实际解析**
                (复用核心 geometry 的 Biopython MMCIFParser), 不只查存在性——空 CIF 能过打包收包,
@@ -288,38 +293,27 @@ def main() -> int:
             p_engines = scn._protocol_engines(scn.protocol(proto))
             if p_engines and ekey not in p_engines:
                 manifest_problems.append(f"{where}: 协议 {proto!r} 的引擎是 {p_engines}，与清单行的 {ekey!r} 不匹配")
-    # 同一键多行：体系或输入身份冲突一律拒绝（合法的多份历史测量 = 体系与指纹都一致，照常保留）
-    by_tag: Dict[Tag, List[Dict[str, Any]]] = {}
-    for r in rows:
-        by_tag.setdefault((r["engine_key"], r["protocol"], r["job_name"], r["seed"], SAMPLE), []).append(r)
-    for tag, group in by_tag.items():
-        if len(group) < 2:
-            continue
-        lines_txt = "、".join(r.get("_line", "?") for r in group)
-        asms = {asm_of_row.get(r.get("_line", "?"), "") for r in group}
-        if len(asms) > 1:
-            manifest_problems.append(f"同一作业 {tag[2]!r}（seed {tag[3]}，{tag[0]}/{tag[1]}）在清单里出现多个体系 "
-                                     f"{sorted(asms)}（行: {lines_txt}）——同一作业只能对应一个体系，拒绝验收")
-        fps = {r.get("fingerprint") for r in group if r.get("fingerprint")}
-        if len(fps) > 1:
-            manifest_problems.append(f"同一作业 {tag[2]!r}（seed {tag[3]}，{tag[0]}/{tag[1]}）在清单里出现多个输入指纹 "
-                                     f"（行: {lines_txt}）——归属不明，拒绝验收")
-        # v0.9.35 P1-2 / P2：同一键不得混用「本轮新提交」与「历史复用」两种身份（归属有歧义：新结果与登记路径
-        # 无法区分）；指纹一条有一条无同样拒绝——与核心 label / geometry 同一口径
-        if len({bool(r["reused"]) for r in group}) > 1:
-            manifest_problems.append(f"同一作业 {tag[2]!r}（seed {tag[3]}，{tag[0]}/{tag[1]}）在清单里同时出现"
-                                     f"「本轮新提交」与「历史复用」两种身份（行: {lines_txt}）——归属有歧义，"
-                                     "请使用覆盖本轮新提交与历史复用项的最新完整 evaluation.jsonl，不要合并"
-                                     "首轮与复用轮清单")
-        fps_all = [r.get("fingerprint") for r in group]
-        if any(f is None for f in fps_all) and any(f is not None for f in fps_all):
-            manifest_problems.append(f"同一作业 {tag[2]!r}（seed {tag[3]}，{tag[0]}/{tag[1]}）的登记一条带输入指纹、"
-                                     f"一条不带（行: {lines_txt}）——无法确认来源，拒绝验收")
+    # 同一键多行的冲突核对（候选 ID / 体系 / 指纹 / 复用身份）与**被替代旧作业的移除**交给核心
+    # `labeling.load_request_map`——三个入口共用同一套清单校验（v0.9.36 P1-1 / P2-§3）
     if manifest_problems:
         print("输入错误: 清单行无法验收:", file=sys.stderr)
         for p in manifest_problems[:12]:
             print("  -", p, file=sys.stderr)
         return 2
+    try:
+        job_map = labeling.load_request_map(a.requests, scn=scn)
+    except ValueError as e:
+        print(f"输入错误: 清单行无法验收: {e}", file=sys.stderr)
+        return 2
+    n_before = len(rows)
+    rows = [r for r in rows if (r["engine_key"], r["protocol"], r["job_name"], r["seed"]) in job_map]
+    if not rows:
+        print("输入错误: 清单行全部被补跑行的 superseded 关系移除——没有可验收的作业；"
+              "请使用覆盖本轮新提交与历史复用项的最新完整 evaluation.jsonl", file=sys.stderr)
+        return 2
+    if len(rows) != n_before:
+        print(f"ℹ️ 清单里有 {n_before - len(rows)} 行是被补跑行 superseded 点名的旧作业，已从预期集合移除"
+              "（不计入验收；旧文件若随包出现按额外结果处理）", file=sys.stderr)
 
     engine_keys = sorted({r["engine_key"] for r in rows})
     # 各引擎按自己的输出布局扫描同一解包根：作业名全局唯一，按 (作业名, seed) 归属不会串引擎

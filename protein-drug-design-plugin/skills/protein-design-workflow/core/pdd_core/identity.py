@@ -416,18 +416,11 @@ def _summary_iptm(path: str, engine: Optional[Dict[str, Any]]) -> tuple:
         return None, str(e)
 
 
-def _row_problem(row: Dict[str, Any], result: str, engines: Optional[Dict[str, Dict[str, Any]]],
-                 summary_sha: Optional[str]) -> Optional[tuple]:
-    """单条登记记录的**文件级**体检：None = 可用；否则 (kind, reason)，kind ∈ recoverable / fatal。
+def _summary_problem(row: Dict[str, Any], result: str, summary_sha: Optional[str]) -> Optional[tuple]:
+    """summary 层面的核对（唯一会产生 fatal 的地方）：None = 通过；否则 (kind, reason)。
 
-    - 结果文件缺失 → recoverable（该 seed 本轮按新提交处理）；
-    - 登记的 summary 哈希缺失 / 格式非法 → recoverable（无法核验，**不跳过核验**）；
-    - 结果内容与登记哈希不符 → **fatal**（内容变化：无法判定哪一版有效，整批中止）；
-    - 缓存 iptm 与已核验的 summary 读数不一致 → recoverable（调度端不再用被改写的缓存值）；
-    - summary 文件名作业名 ≠ 目录作业名 → recoverable；
-    - 登记的 full_data / 结构：缺失、哈希变化（**不自动接受变化后的内容**）、full_data 无效 → recoverable；
-    - 给了引擎配置时按**当前布局**重新解析：登记的结构 / full_data 必须是布局会认领的那一份
-      （v0.9.32 登记的无编号 `other.cif` 这类旧记录在此被拦下，不再等到打标才发现不一致）。
+    分出来是为了**先于配套文件问题执行**（v0.9.36 P1-2）：同一次重跑同时改写 summary 与配套文件时，
+    应当整批中止的来源冲突不能被配套文件冲突降级成局部恢复。
     """
     if summary_sha is None:
         return "recoverable", "结果文件缺失"
@@ -436,50 +429,83 @@ def _row_problem(row: Dict[str, Any], result: str, engines: Optional[Dict[str, D
         return "recoverable", "登记的 summary 哈希缺失或格式非法（无法核验，不跳过核验）"
     if summary_sha != reg:
         return "fatal", f"缓存结果内容已改变: {result}"
+    return None
+
+
+def _row_problem(row: Dict[str, Any], result: str, engines: Optional[Dict[str, Dict[str, Any]]],
+                 summary_sha: Optional[str]) -> Optional[tuple]:
+    """单条登记记录的**文件级**体检：None = 可用；否则 (kind, reason, untrusted_identity)。
+
+    kind ∈ recoverable / fatal；第三项标记「登记的作业名 / seed 不可信」（v0.9.36 P2-§4.2）：调度端不得用
+    它为补跑分配身份（按归属不明处理）。
+
+    - 结果文件缺失 / summary 哈希缺失或格式非法 / 结果内容与登记哈希不符 → 见 `_summary_problem`；
+    - 缓存 iptm 与已核验的 summary 读数不一致 → recoverable（调度端不再用被改写的缓存值）；
+    - summary 文件名作业名 ≠ 目录作业名 → recoverable；
+    - **声明了配套文件路径就必须带有效哈希**（v0.9.36 P2-§4.1）：缺失 / 格式非法 / 内容不符 / full_data
+      无效 → recoverable（异常文件不得参与评估；完全没登记配套文件的历史结果保留现有兼容逻辑）；
+    - 给了引擎配置时按**当前布局**重新解析：登记的作业名、seed、结构、full_data 必须与布局解析一致
+      （v0.9.32 登记的无编号 `other.cif` 这类旧记录在此被拦下；seed / 作业名不一致按归属不明隔离）。
+    """
+    why = _summary_problem(row, result, summary_sha)
+    if why is not None:
+        return why[0], why[1], False
     engine = (engines or {}).get(row.get("engine_key"))
-    actual, why = _summary_iptm(result, engine)
-    if why is None:
+    actual, why_iptm = _summary_iptm(result, engine)
+    if why_iptm is None:
         if float(row["iptm"]) != actual:
-            return "recoverable", f"缓存 iptm {row['iptm']!r} 与已核验的 summary 读数 {actual} 不一致"
+            return "recoverable", f"缓存 iptm {row['iptm']!r} 与已核验的 summary 读数 {actual} 不一致", False
     elif engine is not None:
-        return "recoverable", f"缓存 iptm 无法与已核验的 summary 核对: {why}"
+        return "recoverable", f"缓存 iptm 无法与已核验的 summary 核对: {why_iptm}", False
     m = _SUMMARY_FILE_RE.match(os.path.basename(result))
     d = os.path.dirname(result)
     dir_job = os.path.basename(os.path.dirname(os.path.dirname(d)))  # <job>/seed_N/predictions/
     if m and dir_job and m.group("job") != dir_job:
-        return "recoverable", f"作业名错配：目录 {dir_job!r} ≠ 文件名 {m.group('job')!r}"
+        return "recoverable", f"作业名错配：目录 {dir_job!r} ≠ 文件名 {m.group('job')!r}", False
     pae = _abs_or_none(row.get("pae_path"))
     st = _abs_or_none(row.get("structure_path"))
-    if pae:
-        if not os.path.isfile(pae):
-            return "recoverable", "登记的 full_data 缺失"
-        if row.get("pae_sha256") and _safe_sha(pae) != row["pae_sha256"]:
-            return "recoverable", "登记的 full_data 内容已改变（哈希不符）"
-        why_fd = full_data_problem(pae)
-        if why_fd:
-            return "recoverable", f"登记的 full_data 无效: {why_fd}"
-    if st:
-        if not os.path.isfile(st):
-            return "recoverable", "登记的结构文件缺失"
-        if row.get("structure_sha256") and _safe_sha(st) != row["structure_sha256"]:
-            return "recoverable", "登记的结构内容已改变（哈希不符）"
+    for kind, path, sha, msgs in (
+            ("full_data", pae, row.get("pae_sha256"),
+             {"missing": "登记的 full_data 缺失",
+              "hash": "登记的 full_data 哈希缺失或格式非法（声明了路径就必须能核验，异常文件不得参与评估）",
+              "changed": "登记的 full_data 内容已改变（哈希不符）"}),
+            ("structure", st, row.get("structure_sha256"),
+             {"missing": "登记的结构文件缺失",
+              "hash": "登记的结构哈希缺失或格式非法（声明了路径就必须能核验，异常文件不得参与评估）",
+              "changed": "登记的结构内容已改变（哈希不符）"})):
+        if path is None:
+            continue                      # 完全没登记配套文件的历史结果：保留现有兼容逻辑
+        if not os.path.isfile(path):
+            return "recoverable", msgs["missing"], False
+        if not _sha_ok(sha):
+            return "recoverable", msgs["hash"], False
+        if _safe_sha(path) != sha:
+            return "recoverable", msgs["changed"], False
+        if kind == "full_data":
+            why_fd = full_data_problem(path)
+            if why_fd:
+                return "recoverable", f"登记的 full_data 无效: {why_fd}", False
     if engine is not None:
         try:
             recs = R.scan_records(result, engine, sample=0)
         except Exception as e:  # noqa: BLE001
-            return "recoverable", f"按当前引擎布局解析失败: {str(e)[:60]}"
+            return "recoverable", f"按当前引擎布局解析失败: {str(e)[:60]}", False
         if not recs:
-            return "recoverable", "结果文件不符合当前引擎布局（按 results 布局扫描不到）"
+            return "recoverable", "结果文件不符合当前引擎布局（按 results 布局扫描不到）", False
         rec = recs[0]
         if rec.get("name_mismatch"):
             mm = rec["name_mismatch"]
-            return "recoverable", f"作业名错配：目录 {mm['dir_job']!r} ≠ 文件名 {mm['file_job']!r}"
+            return "recoverable", f"作业名错配：目录 {mm['dir_job']!r} ≠ 文件名 {mm['file_job']!r}", False
+        if rec.get("job") != row.get("job_name") or int(rec["seed"]) != int(row["seed"]):
+            return ("recoverable",
+                    f"登记的作业名 / seed 与实际布局解析不一致（登记 {row.get('job_name')!r} seed {row.get('seed')}，"
+                    f"解析到 {rec.get('job')!r} seed {rec.get('seed')}）——归属不明，隔离该路径", True)
         if st and st != _abs_or_none(rec.get("structure")):
-            return "recoverable", (f"登记的结构不是当前布局会认领的结构（登记 {st}，布局解析到 "
-                                   f"{rec.get('structure')}）")
+            return ("recoverable", f"登记的结构不是当前布局会认领的结构（登记 {st}，布局解析到 "
+                                   f"{rec.get('structure')}）", False)
         if pae and pae != _abs_or_none(rec.get("full_data")):
-            return "recoverable", (f"登记的 full_data 不是当前布局会认领的文件（登记 {pae}，布局解析到 "
-                                   f"{rec.get('full_data')}）")
+            return ("recoverable", f"登记的 full_data 不是当前布局会认领的文件（登记 {pae}，布局解析到 "
+                                   f"{rec.get('full_data')}）", False)
     return None
 
 
@@ -523,6 +549,14 @@ def _read_cache_rows(paths: List[str]) -> tuple:
                         bad.append(f"{key}（{type(row[key]).__name__}）")
                 if not isinstance(row["result_sha256"], str):
                     bad.append(f"result_sha256（{type(row['result_sha256']).__name__}）")
+                # 可选字段：给了就必须是字符串（v0.9.36 P2-§4.2：engine_key=[] / pae_path=5 / pae_sha256=[]
+                # 这类类型异常必须在归组与路径处理**之前**转成诊断，不能让体检抛 TypeError）
+                for key in ("engine_key", "pae_path", "structure_path"):
+                    if key in row and (not isinstance(row[key], str) or not row[key]):
+                        bad.append(f"{key}（{type(row[key]).__name__}）")
+                for key in ("pae_sha256", "structure_sha256"):
+                    if key in row and not isinstance(row[key], str):
+                        bad.append(f"{key}（{type(row[key]).__name__}）")
                 if isinstance(row["seed"], bool) or not isinstance(row["seed"], int):
                     bad.append(f"seed（{type(row['seed']).__name__}）")
                 try:
@@ -589,12 +623,31 @@ def _scan_cache(paths: List[str], engines: Optional[Dict[str, Dict[str, Any]]] =
             if raise_fatal:
                 raise ValueError(msg)
             continue
+        summary_sha = _safe_sha(result) if os.path.isfile(result) else None
+        # ① 先核对同路径所有有效登记的 summary 哈希——fatal 优先于一切局部恢复（v0.9.36 P1-2）：
+        #    同一次重跑同时改写 summary 与配套文件时，必须整批中止，不能被配套文件冲突降级成局部隔离
+        fatal: List[tuple] = []
+        for it in group:
+            why = _summary_problem(it["row"], result, summary_sha)
+            if why is not None and why[0] == "fatal":
+                fatal.append((it, why[1]))
+        if fatal:
+            detail = "；".join(f"{it['cache']}:{it['line']} {why}" for it, why in fatal)
+            msg = f"同一结果 {result} 有登记的 summary 哈希与现文件矛盾（{detail}；来源: {srcs}）——必须中止"
+            for it, why in fatal:
+                problems.append({**it["base"], "kind": "fatal", "reason": f"{why}（来源: {srcs}）"})
+            if raise_fatal:
+                raise ValueError(msg)
+            continue
+        # ② 作业名 / seed 不一致 → 保守隔离（seed 不可信，不得用于补跑归属）
         ident = sorted({(str(it["row"]["job_name"]), str(it["row"]["seed"])) for it in group})
         if len(ident) > 1:
             msg = f"同一结果 {result} 的登记作业名 / seed 不一致（{ident}；来源: {srcs}）——保守隔离该路径"
             for it in group:
-                problems.append({**it["base"], "kind": "recoverable", "reason": msg})
+                problems.append({**it["base"], "kind": "recoverable", "reason": msg,
+                                 "untrusted_identity": True})
             continue
+        # ③ 配套文件登记冲突 → 保守隔离 + 审计记录
         conflicts = []
         for kind, pk, sk in (("full_data", "pae_path", "pae_sha256"),
                              ("structure", "structure_path", "structure_sha256")):
@@ -610,27 +663,14 @@ def _scan_cache(paths: List[str], engines: Optional[Dict[str, Dict[str, Any]]] =
             for it in group:
                 problems.append({**it["base"], "kind": "recoverable", "reason": msg})
             continue
-        summary_sha = _safe_sha(result) if os.path.isfile(result) else None
-        verdicts = []
-        fatal: List[tuple] = []
-        for it in group:
-            why = _row_problem(it["row"], result, engines, summary_sha)
-            verdicts.append((it, why))
-            if why is not None and why[0] == "fatal":
-                fatal.append((it, why[1]))
-        if fatal:
-            detail = "；".join(f"{it['cache']}:{it['line']} {why}" for it, why in fatal)
-            msg = f"同一结果 {result} 有登记的 summary 哈希与现文件矛盾（{detail}；来源: {srcs}）——必须中止"
-            for it, why in fatal:
-                problems.append({**it["base"], "kind": "fatal", "reason": f"{why}（来源: {srcs}）"})
-            if raise_fatal:
-                raise ValueError(msg)
-            continue
+        # ④ 逐行完整核对（iptm / 作业名错配 / 配套文件 / 布局）
+        verdicts = [(it, _row_problem(it["row"], result, engines, summary_sha)) for it in group]
         ok = [(it, _asset_registrations(it["row"])) for it, why in verdicts if why is None]
         if not ok:
             for it, why in verdicts:
                 if why is not None:
-                    problems.append({**it["base"], "kind": why[0], "reason": why[1]})
+                    problems.append({**it["base"], "kind": why[0], "reason": why[1],
+                                     "untrusted_identity": bool(why[2])})
             continue
         # 相容的多条登记：优先采用已通过核验且配套文件齐全的一条，只计一次（与传入顺序 / 行顺序无关）
         best = max(ok, key=lambda pair: (len(pair[1]),
