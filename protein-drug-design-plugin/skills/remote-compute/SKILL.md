@@ -298,7 +298,7 @@ python3 skills/remote-compute/scripts/accept_check.py --scenario <scenarios/<id>
   各项 JSON 字段一致（`name / applicable / executed / passed / not_executed / skipped / skip_reason`）；
   零条可验（全部复用 / 无新结果）时明确显示，不再虚报执行过
 
-- **改过这三个脚本就跑回归**：`python3 skills/remote-compute/scripts/selftest_rc.py`（合成数据：逐项验收 82 项 /
+- **改过这三个脚本就跑回归**：`python3 skills/remote-compute/scripts/selftest_rc.py`（合成数据：逐项验收 85 项 /
   打包收包 34 项 / 端到端 11 项，CI 同跑）；本机有 Docker 时加 `--docker <含 python3 的镜像>` 复现 §2.7 的
   `docker stop` 语义（8 项）
 
@@ -340,6 +340,15 @@ python3 skills/remote-compute/scripts/accept_check.py --scenario <scenarios/<id>
   别名须显式记录代表 ID 与别名，不得靠读到的第一行决定归属。**验收端与核心共用同一套清单校验**：同键候选 ID /
   体系 / 指纹 / 复用身份冲突一律退出 2；补跑行 `superseded` 点名的旧作业同样从验收的预期集合移除（补跑返回前
   0/1、返回后 1/1），验收与评估因此对同一组结果给出一致结论。
+- **被替代关系按记录核对，不能按作业名整组移除（v0.9.37 P1）**：两个候选共享历史作业名（或同一输入有独立复跑
+  路径）时，旧版按 `(引擎, 协议, 作业名, seed)` 整组移除会让另一候选从 5/5 缩成 3/3、中位与结论翻转，5 个全
+  重名时整行消失。`superseded` 现在保存 `fingerprint` / `base_fingerprint`，`load_request_map` 按记录判断
+  替代（不同输入不互替、同 seed 不同有效路径只排除被点名的那条、无路径旧行须身份齐全），移除后核对预期 seed
+  集合未被缩小（缺 seed 直接报错，请重新 `schedule` 生成完整清单）；**不要靠修改评分阈值规避**。
+- **身份未核实的异常结果不得顶替补跑（v0.9.37 P2）**：seed 被改错、缺配套哈希、缓存 `iptm` 被改、`engine_key`
+  缺失或未知时，异常路径会被隔离并写入 `superseded`；补跑返回前只扫新目录、扫共同父目录，或
+  `accept_check.py --need 1`，都保持 PENDING（0/1），补齐后才转为 PASS（1/1）。共享父目录里残留的旧异常
+  文件不要再靠改阈值或重新打包掩盖。
 - **同一键不得混用「本轮新提交」与「历史复用」两种身份（v0.9.35 P1-2）**：归属有歧义（新结果与登记路径无法
   区分）→ 验收退出 2、打标 / 几何拒绝，并列出冲突行；指纹一条有一条无同样拒绝。修复前沿用首行的 `reused`：
   合并首轮与复用轮清单时标签随 `--requests` 顺序翻转（10 条读数 / 0.50 / REVIEW ↔ 5 条 / 0.90 / PASS）。

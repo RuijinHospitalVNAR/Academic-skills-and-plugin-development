@@ -434,34 +434,47 @@ def _summary_problem(row: Dict[str, Any], result: str, summary_sha: Optional[str
 
 def _row_problem(row: Dict[str, Any], result: str, engines: Optional[Dict[str, Dict[str, Any]]],
                  summary_sha: Optional[str]) -> Optional[tuple]:
-    """单条登记记录的**文件级**体检：None = 可用；否则 (kind, reason, untrusted_identity)。
+    """单条登记记录的体检：None = 可用；否则 (kind, reason, untrusted_identity)。
 
-    kind ∈ recoverable / fatal；第三项标记「登记的作业名 / seed 不可信」（v0.9.36 P2-§4.2）：调度端不得用
-    它为补跑分配身份（按归属不明处理）。
+    kind ∈ recoverable / fatal；第三项标记「登记的作业名 / 引擎 / seed 不可信」（v0.9.36 P2-§4.2；
+    v0.9.37 P2-§3）：调度端不得用它为补跑指定 seed 归属。
 
-    - 结果文件缺失 / summary 哈希缺失或格式非法 / 结果内容与登记哈希不符 → 见 `_summary_problem`；
-    - 缓存 iptm 与已核验的 summary 读数不一致 → recoverable（调度端不再用被改写的缓存值）；
-    - summary 文件名作业名 ≠ 目录作业名 → recoverable；
-    - **声明了配套文件路径就必须带有效哈希**（v0.9.36 P2-§4.1）：缺失 / 格式非法 / 内容不符 / full_data
-      无效 → recoverable（异常文件不得参与评估；完全没登记配套文件的历史结果保留现有兼容逻辑）；
-    - 给了引擎配置时按**当前布局**重新解析：登记的作业名、seed、结构、full_data 必须与布局解析一致
-      （v0.9.32 登记的无编号 `other.cif` 这类旧记录在此被拦下；seed / 作业名不一致按归属不明隔离）。
+    **身份核对与文件可用性分开记录**（v0.9.37 P2-§3）：收集全部可恢复问题（以「；」连接），任一异常都
+    继续执行布局身份核对——修复前在 iptm 不一致 / 摘要不可读 / 作业名错配 / 配套文件问题处提前返回，跳过
+    后面的布局核对，被改错 seed 的记录因此不带 `untrusted_identity`，错误 seed 被用于补跑归属。
+      * 结果文件缺失 / summary 哈希缺失或格式非法 → 见 `_summary_problem`（fatal 已在 `_scan_cache` 优先处理）；
+      * 缓存 iptm 与已核验的 summary 读数不一致 → recoverable（调度端不再用被改写的缓存值）；
+      * summary 文件名作业名 ≠ 目录作业名 → recoverable；
+      * **声明了配套文件路径就必须带有效哈希**（v0.9.36 P2-§4.1）：缺失 / 格式非法 / 内容不符 / full_data
+        无效 → recoverable（异常文件不得参与评估；完全没登记配套文件的历史结果保留现有兼容逻辑）；
+      * 给了引擎配置（engines is not None）却找不到登记的引擎（缺 engine_key / 未知引擎）→ recoverable +
+        untrusted_identity（明确诊断，避免因找不到引擎配置而跳过布局核对、把未经核验的行放入复用集合）；
+      * 给了引擎配置时按**当前布局**重新解析：登记的作业名、seed、结构、full_data 必须与布局解析一致
+        （v0.9.32 登记的无编号 `other.cif` 这类旧记录在此被拦下；seed / 作业名不一致、布局无法解析或扫描
+        不到 → untrusted_identity=True：身份未被核实，不得用于指定补跑归属）。
     """
+    problems: List[str] = []
+    untrusted = False
     why = _summary_problem(row, result, summary_sha)
     if why is not None:
-        return why[0], why[1], False
+        problems.append(why[1])
     engine = (engines or {}).get(row.get("engine_key"))
-    actual, why_iptm = _summary_iptm(result, engine)
-    if why_iptm is None:
-        if float(row["iptm"]) != actual:
-            return "recoverable", f"缓存 iptm {row['iptm']!r} 与已核验的 summary 读数 {actual} 不一致", False
-    elif engine is not None:
-        return "recoverable", f"缓存 iptm 无法与已核验的 summary 核对: {why_iptm}", False
+    if engines is not None and engine is None:
+        problems.append(f"未知或缺少引擎配置（engine_key={row.get('engine_key')!r}），"
+                        "无法按当前布局核对作业名 / seed，隔离该路径")
+        untrusted = True
+    if why is None:
+        actual, why_iptm = _summary_iptm(result, engine)
+        if why_iptm is None:
+            if float(row["iptm"]) != actual:
+                problems.append(f"缓存 iptm {row['iptm']!r} 与已核验的 summary 读数 {actual} 不一致")
+        elif engine is not None:
+            problems.append(f"缓存 iptm 无法与已核验的 summary 核对: {why_iptm}")
     m = _SUMMARY_FILE_RE.match(os.path.basename(result))
     d = os.path.dirname(result)
     dir_job = os.path.basename(os.path.dirname(os.path.dirname(d)))  # <job>/seed_N/predictions/
     if m and dir_job and m.group("job") != dir_job:
-        return "recoverable", f"作业名错配：目录 {dir_job!r} ≠ 文件名 {m.group('job')!r}", False
+        problems.append(f"作业名错配：目录 {dir_job!r} ≠ 文件名 {m.group('job')!r}")
     pae = _abs_or_none(row.get("pae_path"))
     st = _abs_or_none(row.get("structure_path"))
     for kind, path, sha, msgs in (
@@ -476,37 +489,48 @@ def _row_problem(row: Dict[str, Any], result: str, engines: Optional[Dict[str, D
         if path is None:
             continue                      # 完全没登记配套文件的历史结果：保留现有兼容逻辑
         if not os.path.isfile(path):
-            return "recoverable", msgs["missing"], False
+            problems.append(msgs["missing"])
+            continue
         if not _sha_ok(sha):
-            return "recoverable", msgs["hash"], False
+            problems.append(msgs["hash"])
+            continue
         if _safe_sha(path) != sha:
-            return "recoverable", msgs["changed"], False
+            problems.append(msgs["changed"])
+            continue
         if kind == "full_data":
             why_fd = full_data_problem(path)
             if why_fd:
-                return "recoverable", f"登记的 full_data 无效: {why_fd}", False
+                problems.append(f"登记的 full_data 无效: {why_fd}")
     if engine is not None:
         try:
             recs = R.scan_records(result, engine, sample=0)
         except Exception as e:  # noqa: BLE001
-            return "recoverable", f"按当前引擎布局解析失败: {str(e)[:60]}", False
+            problems.append(f"按当前引擎布局解析失败: {str(e)[:60]}")
+            recs = []
         if not recs:
-            return "recoverable", "结果文件不符合当前引擎布局（按 results 布局扫描不到）", False
-        rec = recs[0]
-        if rec.get("name_mismatch"):
-            mm = rec["name_mismatch"]
-            return "recoverable", f"作业名错配：目录 {mm['dir_job']!r} ≠ 文件名 {mm['file_job']!r}", False
-        if rec.get("job") != row.get("job_name") or int(rec["seed"]) != int(row["seed"]):
-            return ("recoverable",
-                    f"登记的作业名 / seed 与实际布局解析不一致（登记 {row.get('job_name')!r} seed {row.get('seed')}，"
-                    f"解析到 {rec.get('job')!r} seed {rec.get('seed')}）——归属不明，隔离该路径", True)
-        if st and st != _abs_or_none(rec.get("structure")):
-            return ("recoverable", f"登记的结构不是当前布局会认领的结构（登记 {st}，布局解析到 "
-                                   f"{rec.get('structure')}）", False)
-        if pae and pae != _abs_or_none(rec.get("full_data")):
-            return ("recoverable", f"登记的 full_data 不是当前布局会认领的文件（登记 {pae}，布局解析到 "
-                                   f"{rec.get('full_data')}）", False)
-    return None
+            if not any("按当前引擎布局解析失败" in x for x in problems):
+                problems.append("结果文件不符合当前引擎布局（按 results 布局扫描不到）")
+            untrusted = True                      # 身份未能核实
+        else:
+            rec = recs[0]
+            if rec.get("name_mismatch"):
+                mm = rec["name_mismatch"]
+                problems.append(f"作业名错配：目录 {mm['dir_job']!r} ≠ 文件名 {mm['file_job']!r}")
+                untrusted = True
+            if rec.get("job") != row.get("job_name") or int(rec["seed"]) != int(row["seed"]):
+                problems.append(
+                    f"登记的作业名 / seed 与实际布局解析不一致（登记 {row.get('job_name')!r} seed "
+                    f"{row.get('seed')}，解析到 {rec.get('job')!r} seed {rec.get('seed')}）——归属不明，隔离该路径")
+                untrusted = True
+            if st and st != _abs_or_none(rec.get("structure")):
+                problems.append(f"登记的结构不是当前布局会认领的结构（登记 {st}，布局解析到 "
+                                f"{rec.get('structure')}）")
+            if pae and pae != _abs_or_none(rec.get("full_data")):
+                problems.append(f"登记的 full_data 不是当前布局会认领的文件（登记 {pae}，布局解析到 "
+                                f"{rec.get('full_data')}）")
+    if not problems:
+        return None
+    return "recoverable", "；".join(problems), untrusted
 
 
 def _read_cache_rows(paths: List[str]) -> tuple:
@@ -579,6 +603,25 @@ def _read_cache_rows(paths: List[str]) -> tuple:
     return items, problems
 
 
+def _hash_state(row: Dict[str, Any], key: str) -> tuple:
+    """登记哈希状态：(state, 展示串)。区分缺失键 / null / 空串 / 格式非法 / 有效哈希（v0.9.37 P2-§2）。
+
+    展示串永远是字符串：构造配套文件冲突集合并排序时不会把 str 与 None 放在一起比较（TypeError）。
+    """
+    if key not in row:
+        return "missing", "缺键"
+    value = row.get(key)
+    if value is None:
+        return "null", "null"
+    if not isinstance(value, str):
+        return "invalid", f"格式非法（{type(value).__name__}）"
+    if value == "":
+        return "empty", "空串"
+    if not _sha_ok(value):
+        return "invalid", f"格式非法（{value[:16]!r}）"
+    return "ok", value.lower()
+
+
 def _asset_registrations(row: Dict[str, Any]) -> Dict[str, tuple]:
     """登记的配套文件：{kind: (规范化路径, 登记哈希)}（只收登记了的）。"""
     out: Dict[str, tuple] = {}
@@ -599,8 +642,8 @@ def _scan_cache(paths: List[str], engines: Optional[Dict[str, Dict[str, Any]]] =
     甚至是否中止。相同文件的实际哈希只算一次。
       * 同路径对应多个指纹 → `fatal`（来源冲突）；任一**有效**登记的 summary 哈希与现文件矛盾 → `fatal`
         （内容变化）：两种顺序都按现有规则中止，并报告来源文件与行号；
-      * 同一路径的作业名 / seed 不一致，或同一种配套文件登记了不同的路径 / 哈希 → `recoverable`
-        （保守隔离该路径 + 审计记录）；
+      * 同一路径的作业名 / seed 不一致，或同一种配套文件登记了不同的路径 / 哈希状态（缺失 / null / 空串 /
+        格式非法 / 有效哈希分开记录并格式化为字符串）→ `recoverable`（保守隔离该路径 + 审计记录）；
       * 登记信息相容时，**优先采用已通过核验且配套文件齐全的一条，只计一次**（选择与传入顺序、行顺序无关）；
         不同路径的独立重复测量照常保留。
     问题分两类：`recoverable` 只隔离这一条，其余照常复用；`fatal` 整批中止。raise_fatal=True 时遇到
@@ -647,7 +690,9 @@ def _scan_cache(paths: List[str], engines: Optional[Dict[str, Dict[str, Any]]] =
                 problems.append({**it["base"], "kind": "recoverable", "reason": msg,
                                  "untrusted_identity": True})
             continue
-        # ③ 配套文件登记冲突 → 保守隔离 + 审计记录
+        # ③ 配套文件登记冲突 → 保守隔离 + 审计记录（v0.9.37 P2-§2：先区分缺失 / null / 空串 / 格式非法 /
+        #    有效哈希，诊断与排序全部用字符串——修复前同一路径「完整登记 + 缺哈希登记」合并时
+        #    sorted({(p, "sha"), (p, None)}) 比较 str 与 None 抛 TypeError）
         conflicts = []
         for kind, pk, sk in (("full_data", "pae_path", "pae_sha256"),
                              ("structure", "structure_path", "structure_sha256")):
@@ -655,9 +700,12 @@ def _scan_cache(paths: List[str], engines: Optional[Dict[str, Dict[str, Any]]] =
             for it in group:
                 p = _abs_or_none(it["row"].get(pk))
                 if p:
-                    regs.add((p, it["row"].get(sk)))
+                    state, label = _hash_state(it["row"], sk)
+                    regs.add((p, state, label))
             if len(regs) > 1:
-                conflicts.append(f"{kind} {sorted(regs)}")
+                shown = sorted(f"{p}（哈希 {label[:12]}…）" if state == "ok" else f"{p}（哈希{label}）"
+                               for p, state, label in regs)
+                conflicts.append(f"{kind} {shown}")
         if conflicts:
             msg = f"同一 summary 的配套文件登记冲突（{'；'.join(conflicts)}；来源: {srcs}）——保守隔离该路径"
             for it in group:

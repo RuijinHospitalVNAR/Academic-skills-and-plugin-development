@@ -3345,7 +3345,14 @@ def _test_identity_and_cache_priority() -> None:
         p4 = scheduling.plan(scn, cand("A"), os.path.join(tmp, "p4"), protocol="s05", cache_paths=[tampered])
         assert p4["submissions"] == 1 and p4["resubmitted_jobs"] == 1, p4
         new4 = next(r for r in jsonl(p4["evaluation"]) if not r["reused"])
-        assert new4.get("resubmit_tag") and not new4.get("superseded"), new4      # 不可信 seed 不用于补跑归属
+        # v0.9.37 P2-§3：不可信记录不用于指定补跑 seed 归属（保守运行标识），但已知异常路径要写入 superseded
+        # 以便打标 / 几何排除（修复前既不隔离身份，也不排除异常路径，补跑返回前旧文件可顶替 PASS）
+        assert new4.get("resubmit_tag") and new4.get("superseded"), new4
+        sup4 = new4["superseded"][0]
+        assert sup4["job_name"] == good[0]["job_name"] and sup4["result_path"] == good[0]["result_path"], sup4
+        assert sup4["fingerprint"] == good[0]["fingerprint"] and \
+            sup4["base_fingerprint"] == good[0]["base_fingerprint"], sup4
+        assert new4["seed"] == good[0]["seed"], (new4, good[0])
 
         # ---- ⑤ 可选字段类型异常：诊断而非 TypeError；调度不再对已判坏的 seed 调用 int() ----
         for name, mutate in (("engine_key=[]", lambda r: r.update(engine_key=[])),
@@ -3366,6 +3373,342 @@ def _test_identity_and_cache_priority() -> None:
             p5 = scheduling.plan(scn, cand("A"), os.path.join(tmp, f"p5_{abs(hash(name)) % 99999}"), protocol="s05",
                                  cache_paths=[path])                  # 不再 ValueError / TypeError
             assert p5["evaluation_reused_jobs"] == 4 and p5["submissions"] == 1, (name, p5)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+# ============================================================
+# 6g) 按记录核对替代关系 / 缺哈希合并诊断 / 身份未核实（v0.9.37）
+# ============================================================
+def _test_supersession_and_identity_trust() -> None:
+    from . import identity, scheduling
+    tmp = tempfile.mkdtemp(prefix="pdd_sup_")
+    try:
+        chains = {"A": 30, "B": 30}
+        seeds = [1000, 1001, 1002, 1003, 1004]
+        d = _synthetic_scenario_dict()
+        d["gates"] = {"s05": {"discard": 0.5, "review": 0.8, "source": "manual"}, "s1": {"source": "s00"}}
+        scn = Scenario.load(_write_scene(tmp, d), overrides={"SELFTEST_TMP": tmp})
+        thr = {"scenario": "selftest-demo", "engine_key": "primary",
+               "protocol": {"name": "s05", "seeds": seeds}, "status": "ready", "accepted": True,
+               "thresholds": {"s05_discard": {"value": 0.5}, "s05_review": {"value": 0.8},
+                              "s1_pool_floor": {"value": 0.4}, "s1_axis2_highconf": {"value": 0.6}}}
+        engines = {k: scn.engine(k) for k in scn.engines()}
+
+        def result(root: str, job: str, seed: int, iptm: float, *, full: bool = True) -> None:
+            dd = os.path.join(root, "primary_out", "g0", job, f"seed_{seed}", "predictions")
+            os.makedirs(dd, exist_ok=True)
+            with open(os.path.join(dd, f"{job}_summary_confidence_sample_0.json"), "w", encoding="utf-8") as fh:
+                json.dump({"iptm": iptm, "ptm": iptm}, fh)
+            _write_mmcif(os.path.join(dd, f"{job}_sample_0.cif"), chains, gap=5.0)
+            if full:
+                _write_full_data(os.path.join(dd, f"{job}_full_data_sample_0.json"), chains, 0.3, 4.0)
+
+        def jsonl(path: str) -> List[Dict[str, Any]]:
+            with open(path, encoding="utf-8") as fh:
+                return [json.loads(line) for line in fh if line.strip()]
+
+        def dump(path: str, rows: List[Dict[str, Any]]) -> str:
+            with open(path, "w", encoding="utf-8") as fh:
+                for r in rows:
+                    fh.write(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n")
+            return path
+
+        def cand(name: str, suffix: str) -> str:
+            p = os.path.join(tmp, f"{name}_{suffix}.csv")
+            with open(p, "w", encoding="utf-8") as fh:
+                fh.write(f"id,sequence\n{name},M" + suffix * 109 + "\n")
+            return p
+
+        def cand_ab() -> str:
+            p = os.path.join(tmp, "AB.csv")
+            with open(p, "w", encoding="utf-8") as fh:
+                fh.write("id,sequence\nA,M" + "A" * 109 + "\nB,M" + "C" * 109 + "\n")
+            return p
+
+        def summaries(root: str) -> str:
+            return os.path.join(root, "**", "*summary_confidence_sample_0.json")
+
+        def label_map(globs, reqs) -> Dict[str, Dict[str, Any]]:
+            return {r["candidate"]: r for r in labeling.label(scn, thr, globs, requests=reqs)}
+
+        def geo_map(root: str, reqs) -> Dict[str, Dict[str, Any]]:
+            recs = geometry.collect_records(scn, root, requests=reqs)
+            _, summ = geometry.evaluate_batch(scn, recs)
+            return {r["candidate"]: r for r in summ}
+
+        # ---- ① 两个不同输入（A/B）共享前 N 个历史作业名（N = 0 / 2 / 5）----
+        # v0.9.36 按作业名 + seed 整组移除：N=2 时 B 从 5/5 缩成 3/3、中位 0.10 → 0.90；
+        # N=5 时 B 整行消失。修复后按记录核对输入指纹 / 规范化路径，只排除真正被替代的旧路径。
+        for n_shared in (0, 2, 5):
+            tag = f"sh{n_shared}"
+            p_a0 = scheduling.plan(scn, cand("A", "A"), os.path.join(tmp, f"{tag}_pa0"), protocol="s05")
+            p_b0 = scheduling.plan(scn, cand("B", "C"), os.path.join(tmp, f"{tag}_pb0"), protocol="s05")
+
+            def patch(rows: List[Dict[str, Any]], base_dir: str, n: int = n_shared) -> List[Dict[str, Any]]:
+                out = []
+                for i, r in enumerate(rows):
+                    r = dict(r)
+                    if i < n:
+                        legacy = f"legacy--s05--primary--seed{r['seed']}"
+                        r["job_name"] = legacy
+                        ip = r.get("input")
+                        if ip and not os.path.isabs(ip):
+                            ip = os.path.join(base_dir, ip)
+                        if ip and os.path.isfile(ip):
+                            with open(ip, encoding="utf-8") as fh:
+                                job = json.load(fh)                 # job 输入 JSON 是列表
+                            for item in (job if isinstance(job, list) else [job]):
+                                if isinstance(item, dict):
+                                    item["name"] = legacy
+                            with open(ip, "w", encoding="utf-8") as fh:
+                                json.dump(job, fh)
+                    out.append(r)
+                return out
+
+            req_a = patch(jsonl(p_a0["requests"]), os.path.dirname(p_a0["requests"]))
+            req_b = patch(jsonl(p_b0["requests"]), os.path.dirname(p_b0["requests"]))
+            root_a, root_b = os.path.join(tmp, f"{tag}_ha"), os.path.join(tmp, f"{tag}_hb")
+            vals_b = [0.10, 0.10, 0.10, 0.90, 0.90]
+            for r in req_a:
+                result(root_a, r["job_name"], r["seed"], 0.90)
+            for r, v in zip(req_b, vals_b):
+                result(root_b, r["job_name"], r["seed"], v)
+            req_a_p = dump(os.path.join(os.path.dirname(p_a0["requests"]), f"{tag}_reqa.jsonl"), req_a)
+            req_b_p = dump(os.path.join(os.path.dirname(p_b0["requests"]), f"{tag}_reqb.jsonl"), req_b)
+            cache_a = identity.register(scn, os.path.join(tmp, f"{tag}_ca"), engine_key="primary",
+                                        protocol="s05", results_glob=summaries(root_a),
+                                        requests=[req_a_p])["cache"]
+            cache_b = identity.register(scn, os.path.join(tmp, f"{tag}_cb"), engine_key="primary",
+                                        protocol="s05", results_glob=summaries(root_b),
+                                        requests=[req_b_p])["cache"]
+            for r in req_a[:n_shared]:
+                os.remove(os.path.join(root_a, "primary_out", "g0", r["job_name"], f"seed_{r['seed']}",
+                                       "predictions", f"{r['job_name']}_full_data_sample_0.json"))
+            pj = scheduling.plan(scn, cand_ab(), os.path.join(tmp, f"{tag}_joint"), protocol="s05",
+                                 cache_paths=[cache_a, cache_b])
+            ev = jsonl(pj["evaluation"])
+            assert sum(1 for r in ev if r["reused"]) == 10 - n_shared and \
+                sum(1 for r in ev if not r["reused"]) == n_shared, (n_shared, pj)
+            assert sum(1 for r in ev if r["id"] == "A") == 5 and \
+                sum(1 for r in ev if r["id"] == "B") == 5, (n_shared, ev)
+            if not n_shared:
+                out = label_map([summaries(root_a), summaries(root_b)], [pj["evaluation"]])
+                assert out["B"]["n_seeds"] == 5 and out["B"]["n_readings"] == 5 \
+                    and out["B"]["median_iptm"] == 0.10 and out["B"]["s05"] == "DROP", out["B"]
+                assert out["A"]["n_seeds"] == 5 and out["A"]["median_iptm"] == 0.90 \
+                    and out["A"]["s05"] == "PASS", out["A"]
+                gb = geo_map(root_a, [pj["evaluation"]])
+                assert gb["B"]["n_seeds"] == 5 and gb["B"]["geometry_status"] == "PASS", gb["B"]
+                continue
+            new_rows = [r for r in ev if not r["reused"]]
+            assert all(r.get("resubmit_tag") and r.get("superseded") for r in new_rows), (n_shared, new_rows)
+            for r in new_rows:
+                assert all(e.get("fingerprint") and e.get("base_fingerprint") and e.get("result_path")
+                           and e["result_path"].startswith(os.path.abspath(root_a))
+                           for e in r["superseded"]), (n_shared, r)
+            new_root = os.path.join(tmp, f"{tag}_new")
+            for r in new_rows:
+                result(new_root, r["job_name"], r["seed"], 0.90)
+            globs = [summaries(root_a), summaries(root_b), summaries(new_root)]
+            out = label_map(globs, [pj["evaluation"]])
+            # B 在双方联合运行时必须与单独评估一致（5/5、5 条读数、中位 0.10、DROP），不得缩成 3/3
+            assert out["B"]["n_seeds"] == 5 and out["B"]["n_expected_seeds"] == 5 \
+                and out["B"]["n_readings"] == 5 and out["B"]["median_iptm"] == 0.10 \
+                and out["B"]["s05"] == "DROP", (n_shared, out["B"])
+            assert out["A"]["n_seeds"] == 5 and out["A"]["n_expected_seeds"] == 5 \
+                and out["A"]["n_readings"] == 5 and out["A"]["median_iptm"] == 0.90 \
+                and out["A"]["s05"] == "PASS", (n_shared, out["A"])
+            g = geo_map(new_root, [pj["evaluation"]])
+            assert g["B"]["n_seeds"] == 5 and g["B"]["n_expected_seeds"] == 5 \
+                and g["B"]["n_missing_results"] == 0 and g["B"]["geometry_status"] == "PASS", \
+                (n_shared, g["B"])
+            assert g["A"]["n_seeds"] == 5 and g["A"]["geometry_status"] == "PASS", (n_shared, g["A"])
+            pr = scheduling.plan(scn, cand_ab(), os.path.join(tmp, f"{tag}_jr"), protocol="s05",
+                                 cache_paths=[cache_b, cache_a])
+            evr = jsonl(pr["evaluation"])
+
+            def sig(rows: List[Dict[str, Any]]) -> List[Any]:
+                return sorted((r["id"], r["seed"], r["job_name"], bool(r["reused"]),
+                               tuple(sorted(e.get("result_path", "")
+                                            for e in (r.get("superseded") or []))))
+                              for r in rows)
+
+            assert sig(ev) == sig(evr), n_shared           # 交换两个缓存顺序结果一致
+
+        # ---- ② 同一输入的独立复跑（同 seed 两条有效路径）：只排除被点名的旧路径 ----
+        p0 = scheduling.plan(scn, cand("A", "A"), os.path.join(tmp, "ind_p0"), protocol="s05")
+        rows0 = jsonl(p0["requests"])
+        r1 = os.path.join(tmp, "ind_r1")
+        vals = {1000: 0.10, 1001: 0.10, 1002: 0.10, 1003: 0.90, 1004: 0.90}
+        for r in rows0:
+            result(r1, r["job_name"], r["seed"], vals[r["seed"]])
+        c1 = identity.register(scn, os.path.join(tmp, "ind_c1"), engine_key="primary", protocol="s05",
+                               results_glob=summaries(r1), requests=[p0["requests"]])["cache"]
+        arow0 = rows0[0]
+        os.remove(os.path.join(r1, "primary_out", "g0", arow0["job_name"], f"seed_{arow0['seed']}",
+                               "predictions", f"{arow0['job_name']}_full_data_sample_0.json"))
+        r2 = os.path.join(tmp, "ind_r2")
+        result(r2, arow0["job_name"], arow0["seed"], 0.90)
+        c2 = identity.register(scn, os.path.join(tmp, "ind_c2"), engine_key="primary", protocol="s05",
+                               results_glob=summaries(r2), requests=[p0["requests"]])["cache"]
+        pa = scheduling.plan(scn, cand("A", "A"), os.path.join(tmp, "ind_pa"), protocol="s05", cache_paths=[c1])
+        eva = jsonl(pa["evaluation"])
+        new_a = [r for r in eva if not r["reused"]]
+        assert sum(1 for r in eva if r["reused"]) == 4 and len(new_a) == 1 \
+            and pa["resubmitted_jobs"] == 1, pa
+        exp_old = os.path.abspath(os.path.join(r1, "primary_out", "g0", arow0["job_name"],
+                                               f"seed_{arow0['seed']}", "predictions",
+                                               f"{arow0['job_name']}_summary_confidence_sample_0.json"))
+        sup_a = new_a[0].get("superseded") or []
+        assert len(sup_a) == 1 and sup_a[0].get("result_path") == exp_old, (sup_a, exp_old)
+        r3 = os.path.join(tmp, "ind_r3")
+        for r in new_a:
+            result(r3, r["job_name"], r["seed"], 0.10)
+        c3 = identity.register(scn, os.path.join(tmp, "ind_c3"), engine_key="primary", protocol="s05",
+                               results_glob=summaries(r3), requests=[pa["requests"]])["cache"]
+        pb = scheduling.plan(scn, cand("A", "A"), os.path.join(tmp, "ind_pb"), protocol="s05",
+                             cache_paths=[c1, c2])
+        evb = jsonl(pb["evaluation"])
+        seed1000 = [r for r in evb if r["seed"] == 1000]
+        assert len(evb) == 5 and all(r["reused"] for r in evb) and len(seed1000) == 1 \
+            and seed1000[0]["result_path"].startswith(os.path.abspath(r2)), evb
+        globs3 = [summaries(r1), summaries(r2), summaries(r3)]
+        for tag, reqs in (("补跑→复用", [pa["evaluation"], pb["evaluation"]]),
+                          ("复用→补跑", [pb["evaluation"], pa["evaluation"]])):
+            out = label_map(globs3, reqs)["A"]
+            assert out["n_seeds"] == 5 and out["n_expected_seeds"] == 5 and out["n_readings"] == 6 \
+                and out["median_iptm"] == 0.50 and out["s05"] == "REVIEW", (tag, out)
+        pall = scheduling.plan(scn, cand("A", "A"), os.path.join(tmp, "ind_pall"), protocol="s05",
+                               cache_paths=[c1, c2, c3])
+        evall = jsonl(pall["evaluation"])
+        assert len(evall) == 6 and all(r["reused"] for r in evall), evall
+        out = label_map(globs3, [pall["evaluation"]])["A"]
+        assert out["n_seeds"] == 5 and out["n_readings"] == 6 and out["median_iptm"] == 0.50 \
+            and out["s05"] == "REVIEW", out
+
+        # ---- ③ 预期 seed 集合不得被缩小；信息不足时拒绝含糊的合并 ----
+        self_row = dict(evb[0])
+        self_row["superseded"] = [{
+            "job_name": self_row["job_name"], "result_path": self_row["result_path"],
+            "fingerprint": self_row["fingerprint"], "base_fingerprint": self_row["base_fingerprint"],
+            "result_sha256": self_row.get("result_sha256")}]
+        shrink = dump(os.path.join(tmp, "shrink.jsonl"), [self_row] + evb[1:])
+        _expect_error(labeling.load_request_map, [shrink], scn, needle="预期数被缩小",
+                      what="移除唯一 seed 行")
+        bad_entry = dict(evb[0])
+        bad_entry["superseded"] = [{
+            "job_name": evb[0]["job_name"], "result_path": evb[0]["result_path"],
+            "fingerprint": evb[0]["fingerprint"], "base_fingerprint": None}]
+        amb1 = dump(os.path.join(tmp, "amb1.jsonl"), [bad_entry] + evb[1:])
+        _expect_error(labeling.load_request_map, [amb1], scn, needle="拒绝含糊的合并",
+                      what="条目指纹不完整")
+
+        # ---- ④ 同一路径完整登记 + 缺哈希登记：诊断不抛 TypeError，保留无关有效记录 ----
+        p2 = scheduling.plan(scn, cand("A", "A"), os.path.join(tmp, "s2_p0"), protocol="s05")
+        rows2 = jsonl(p2["requests"])
+        root2 = os.path.join(tmp, "s2_root")
+        for r in rows2:
+            result(root2, r["job_name"], r["seed"], 0.90)
+        good = identity.register(scn, os.path.join(tmp, "s2_good"), engine_key="primary", protocol="s05",
+                                 results_glob=summaries(root2), requests=[p2["requests"]])["cache"]
+        good_rows = jsonl(good)
+        for mode in ("missing", "null", "empty"):
+            mut = dict(good_rows[0])
+            if mode == "missing":
+                mut.pop("pae_sha256", None)
+            elif mode == "null":
+                mut["pae_sha256"] = None
+            else:
+                mut["pae_sha256"] = ""
+            cgood = dump(os.path.join(tmp, f"s2_{mode}_good.jsonl"), good_rows)
+            cbad = dump(os.path.join(tmp, f"s2_{mode}_bad.jsonl"), [mut])
+            cmf = dump(os.path.join(tmp, f"s2_{mode}_fwd.jsonl"), good_rows + [mut])
+            cmr = dump(os.path.join(tmp, f"s2_{mode}_rev.jsonl"), [mut] + good_rows)
+            for k, (tag, paths) in enumerate((("good,bad", [cgood, cbad]), ("bad,good", [cbad, cgood]),
+                                              ("合并正序", [cmf]), ("合并逆序", [cmr]))):
+                probs = identity.audit_cache(paths, engines=engines)      # 不得抛 TypeError
+                assert not any(p.get("kind") == "fatal" for p in probs), (mode, tag, probs)
+                assert any("pae_sha256" in str(p.get("reason")) or "哈希" in str(p.get("reason"))
+                           for p in probs), (mode, tag, probs)
+                pp = scheduling.plan(scn, cand("A", "A"), os.path.join(tmp, f"p2_{mode}_{k}"),
+                                     protocol="s05", cache_paths=paths)
+                assert pp["evaluation_reused_jobs"] >= 4, (mode, tag, pp)  # 无关有效记录仍保留
+            if mode == "missing":
+                sp = good_rows[0]["result_path"]
+                with open(sp, encoding="utf-8") as fh:
+                    orig = fh.read()
+                with open(sp, "w", encoding="utf-8") as fh:
+                    json.dump({"iptm": 0.11, "ptm": 0.11}, fh)
+                try:
+                    probs_f = identity.audit_cache([cgood, cbad], engines=engines)
+                    assert any(p.get("kind") == "fatal" for p in probs_f), probs_f
+                    _expect_error(scheduling.plan, scn, cand("A", "A"), os.path.join(tmp, "s2_fatal"),
+                                  protocol="s05", cache_paths=[cgood, cbad], needle="必须中止",
+                                  what="缺哈希合并 + summary 哈希矛盾")
+                finally:
+                    with open(sp, "w", encoding="utf-8") as fh:
+                        fh.write(orig)
+
+        # ---- ⑤ 身份未核实（seed 被改 / 缺哈希 / 缓存 iptm 被改 / engine 缺失或未知）----
+        # 补跑返回前两种扫描范围都保持 PENDING（旧异常文件不得顶替）；异常路径写入 superseded 供排除。
+        p3 = scheduling.plan(scn, cand("A", "A"), os.path.join(tmp, "s3_p0"), protocol="s05")
+        rows3 = jsonl(p3["requests"])
+        root3 = os.path.join(tmp, "s3_hist")
+        for r in rows3:
+            result(root3, r["job_name"], r["seed"], 0.90)
+        good3 = identity.register(scn, os.path.join(tmp, "s3_good"), engine_key="primary", protocol="s05",
+                                  results_glob=summaries(root3), requests=[p3["requests"]])["cache"]
+        rows_good3 = jsonl(good3)
+        variants = (
+            ("①a seed改错+缺pae_sha256", {"seed": 1001}, True),
+            ("①b seed改错+缺pae_sha256+改iptm", {"seed": 1001, "iptm": 0.10}, True),
+            ("②a seed改错+缺engine_key", {"seed": 1001, "_pop": ["engine_key"]}, False),
+            ("②b seed改错+未知engine_key", {"seed": 1001, "engine_key": "ghost"}, False),
+        )
+        for idx, (name, mut, drop_pae) in enumerate(variants):
+            rows_v = [dict(r) for r in rows_good3]
+            row0 = rows_v[0]
+            for k, v in mut.items():
+                if k == "_pop":
+                    for kk in v:
+                        row0.pop(kk, None)
+                else:
+                    row0[k] = v
+            if drop_pae:
+                row0.pop("pae_sha256", None)
+            cpath = dump(os.path.join(tmp, f"s3_c{idx}.jsonl"), rows_v)
+            probs = identity.audit_cache([cpath], engines=engines)
+            mine = [p for p in probs if p.get("result_path") == rows_good3[0]["result_path"]]
+            assert len(mine) >= 1 and all(p.get("kind") == "recoverable" for p in mine) \
+                and any(p.get("untrusted_identity") for p in mine), (name, mine)
+            pp = scheduling.plan(scn, cand("A", "A"), os.path.join(tmp, f"s3_p{idx}"), protocol="s05",
+                                 cache_paths=[cpath])
+            ev = jsonl(pp["evaluation"])
+            new3 = [r for r in ev if not r["reused"]]
+            assert sum(1 for r in ev if r["reused"]) == 4 and len(new3) == 1 \
+                and pp["resubmitted_jobs"] == 1, (name, pp)
+            assert new3[0].get("resubmit_tag") and new3[0].get("superseded") \
+                and all(e.get("result_path") and e.get("fingerprint") and e.get("base_fingerprint")
+                        for e in new3[0]["superseded"]), (name, new3[0])
+            new_root = os.path.join(tmp, f"s3_new{idx}")
+            os.makedirs(new_root, exist_ok=True)
+            for tag, globs in (("空新目录", [summaries(new_root)]),
+                               ("共同父目录", [summaries(root3), summaries(new_root)])):
+                out = label_map(globs, [pp["evaluation"]])["A"]
+                assert out["s05"] == "PENDING" and out["n_seeds"] == 4 \
+                    and out["n_expected_seeds"] == 5 and out["n_readings"] == 4, (name, tag, out)
+            gn = geo_map(new_root, [pp["evaluation"]])["A"]
+            assert gn["n_seeds"] == 4 and gn["n_expected_seeds"] == 5 \
+                and gn["n_missing_results"] == 1 and gn["geometry_status"] == "PENDING", (name, gn)
+            for r in new3:
+                result(new_root, r["job_name"], r["seed"], 0.90)
+            out = label_map([summaries(root3), summaries(new_root)], [pp["evaluation"]])["A"]
+            assert out["n_seeds"] == 5 and out["n_expected_seeds"] == 5 and out["n_readings"] == 5 \
+                and out["median_iptm"] == 0.90 and out["s05"] == "PASS", (name, out)
+            gf = geo_map(new_root, [pp["evaluation"]])["A"]
+            assert gf["n_seeds"] == 5 and gf["n_expected_seeds"] == 5 \
+                and gf["n_missing_results"] == 0 and gf["geometry_status"] == "PASS", (name, gf)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -3527,6 +3870,8 @@ def run(verbose: bool = True) -> int:
                         _test_order_independence),
                        ("[6f] 候选 ID 冲突 / 组合改写 fatal 优先 / 配套文件哈希要求 / 登记身份与布局核对",
                         _test_identity_and_cache_priority),
+                       ("[6g] 按记录核对替代关系（0/2/5 历史重名 + 独立复跑）/ 缺哈希合并诊断 / 身份未核实保守隔离",
+                        _test_supersession_and_identity_trust),
                        ("[7] AF3 MSA 内联与路径 / 落盘校验 / 内容指纹 / 对照按协议取 seeds", _test_af3_msa),
                        ("[8] 几何四态判定（缺读数/解析失败 → INCOMPLETE；补跑未齐 → PENDING；按输入指纹分组）",
                         _test_geometry_states),

@@ -693,6 +693,44 @@ def group_accept(tmp: str) -> None:
           r.returncode == 0 and j is not None and j["n_new"] == 1 and j["n_ok"] == 1, (r.returncode, j, r.stderr[-200:]))
 
 
+    # A24 身份未核实（v0.9.37 P2-§3）：seed 被改且缺 pae 哈希 → 保守隔离；补跑返回前两种扫描范围都 0/1
+    d_t = _synthetic_scenario_dict()
+    d_t["id"] = "rc-accept-trust"
+    s_t = _write_scene(tmp, d_t, name="rc-accept-trust")
+    scn_t = Scenario.load(s_t, overrides={"SELFTEST_TMP": tmp})
+    cand_t = os.path.join(tmp, "cand_t.csv")
+    open(cand_t, "w").write("id,sequence\ntrust,M" + "A" * 109 + "\n")
+    plan_t = SCH.plan(scn_t, cand_t, os.path.join(tmp, "plan_t"), protocol="s05")
+    rows_t = [json.loads(l) for l in open(plan_t["requests"]) if l.strip()]
+    root_t = pathlib.Path(tmp, "rootT")
+    for r in rows_t:
+        result(root_t, r["job_name"], r["seed"], cif=True, pae="good")
+    cache_t = identity.register(scn_t, os.path.join(tmp, "cache_t"), engine_key="primary", protocol="s05",
+                                results_glob=os.path.join(root_t, "**", "*summary_confidence_sample_0.json"),
+                                requests=[plan_t["requests"]])["cache"]
+    rows_cache = [json.loads(l) for l in open(cache_t) if l.strip()]
+    rows_cache[0]["seed"] = 1001 if rows_cache[0]["seed"] != 1001 else 1002
+    rows_cache[0].pop("pae_sha256", None)
+    bad_cache = os.path.join(tmp, "cache_t_bad.jsonl")
+    with open(bad_cache, "w") as fh:
+        for r in rows_cache:
+            fh.write(json.dumps(r) + "\n")
+    plan_t2 = SCH.plan(scn_t, cand_t, os.path.join(tmp, "plan_t2"), protocol="s05", cache_paths=[bad_cache])
+    ev_t = plan_t2["evaluation"]
+    new_t = next(r for r in (json.loads(l) for l in open(ev_t) if l.strip()) if not r["reused"])
+    new_root = pathlib.Path(tmp, "rootTnew")
+    new_root.mkdir(exist_ok=True)
+    rc, j, err = run(s_t, ev_t, str(new_root))
+    check(g, "身份异常补跑返回前（空新目录）→ 0/1，退出码 1",
+          rc == 1 and j is not None and j["n_new"] == 1 and j["n_ok"] == 0, (rc, j, err))
+    rc, j, err = run(s_t, ev_t, str(root_t), "--allow-extra")
+    check(g, "身份异常补跑返回前（共同父目录含旧异常文件）→ 0/1，退出码 1（旧文件不得顶替）",
+          rc == 1 and j is not None and j["n_new"] == 1 and j["n_ok"] == 0, (rc, j, err))
+    result(new_root, new_t["job_name"], new_t["seed"], cif=True, pae="good")
+    rc, j, err = run(s_t, ev_t, str(new_root))
+    check(g, "身份异常补齐后 → 1/1，退出码 0",
+          rc == 0 and j is not None and j["n_new"] == 1 and j["n_ok"] == 1, (rc, j, err))
+
 # ===================================================================== B. pack / recv
 def group_archive(tmp: str) -> None:
     g = "B"

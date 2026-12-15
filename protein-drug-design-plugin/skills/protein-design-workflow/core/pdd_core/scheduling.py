@@ -137,17 +137,24 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
     # 被隔离的记录按 (base_fingerprint, seed) 归到补跑作业名下；归属不到（行损坏 / 缺字段）的记录无法排除
     # 它属于本轮某个补跑 seed——保守起见本轮全部新提交都带运行标识
     superseded_by_seed: Dict[Tuple[str, int], List[Dict[str, Any]]] = defaultdict(list)
+    # v0.9.37 P2-§3：身份未核实的记录（untrusted_identity：seed / 作业名被改、未知引擎、布局无法解析等）
+    # 不得用于指定补跑 seed 归属，但仍按输入指纹（base_fingerprint）把已知的异常路径写进同 base 新提交行
+    # 的 superseded——打标 / 几何按路径排除旧文件，补跑结果回来前旧文件不能顶替
+    isolated_by_base: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     unattributed: List[Dict[str, Any]] = []
     for p in cache_audit:
         if p.get("kind") == "fatal":
             continue
         seed_v = p.get("seed")
-        # 归属必须可信：seed 是整数（不再对已判坏的值调用 int()）、登记的作业名 / seed 与布局解析一致
-        # （v0.9.36 P2-§4.2：不可信的 seed 不得用于为补跑分配身份 → 归入「归属不到」，本轮新提交保守带标识）
+        # 归属必须可信：seed 是整数（不再对已判坏的值调用 int()）、登记的作业名 / 引擎 / 输入指纹与 seed
+        # 都经布局核实（v0.9.36 P2-§4.2；v0.9.37 P2-§3：不可信的记录不得用于指定补跑归属 → 归入「归属
+        # 不到」，本轮新提交保守带标识）
         if p.get("base_fingerprint") and isinstance(seed_v, int) and not isinstance(seed_v, bool) \
                 and p.get("result_path") and not p.get("untrusted_identity"):
             superseded_by_seed[(str(p["base_fingerprint"]), int(seed_v))].append(p)
         else:
+            if p.get("base_fingerprint") and p.get("result_path"):
+                isolated_by_base[str(p["base_fingerprint"])].append(p)
             unattributed.append(p)
     fallback_tag = isolation_tag(unattributed) if unattributed else None
     by_base: Dict[str, Dict[int, List[Dict[str, Any]]]] = defaultdict(lambda: defaultdict(list))
@@ -253,6 +260,15 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
                 # 作业名携带输入指纹短标识：候选 id 相同但输入改变时不会与旧结果同名。
                 raw_name = f"{candidate['id']}--{protocol}--{key}--seed{seed}--{job_fingerprint_tag(base)}"
                 sup = superseded_by_seed.get((base, int(seed)), [])
+                iso = isolated_by_base.get(base, [])
+                entries: List[Dict[str, Any]] = []
+                seen_sup = set()
+                for e in sup + iso:
+                    k = (str(e.get("cache")), str(e.get("line")), str(e.get("job_name")), str(e.get("seed")),
+                         str(e.get("result_path")))
+                    if k not in seen_sup:
+                        seen_sup.add(k)
+                        entries.append(e)
                 tag = isolation_tag(sup) if sup else fallback_tag
                 if tag:
                     # 补跑与被替代的旧文件可区分（v0.9.34 P1）：作业名带运行标识，旧作业名的结果不会再被
@@ -272,9 +288,15 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
                        "seed": seed, "job_name": name, "input": os.path.abspath(input_path), **ids}
                 if tag:
                     row["resubmit_tag"] = tag
+                if entries:
+                    # v0.9.37 P1-§1：保留被替代记录的 fingerprint / base_fingerprint（不同输入的记录不可相互
+                    # 替代；打标 / 几何按记录核对替代关系，只排除确实被替代的那个结果路径）
                     row["superseded"] = [{"job_name": e.get("job_name"), "result_path": e.get("result_path"),
-                                          "result_sha256": e.get("result_sha256"), "cache": e.get("cache"),
-                                          "line": e.get("line"), "reason": e.get("reason")} for e in sup]
+                                          "result_sha256": e.get("result_sha256"),
+                                          "fingerprint": e.get("fingerprint"),
+                                          "base_fingerprint": e.get("base_fingerprint"),
+                                          "cache": e.get("cache"), "line": e.get("line"),
+                                          "reason": e.get("reason")} for e in entries]
                 if pae_policies[key][0]:
                     row["pae_required"] = True
                     row["pae_run_flag"] = pae_policies[key][1]

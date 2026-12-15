@@ -101,10 +101,13 @@ def load_request_map(request_paths: List[str], scn: Optional[Scenario] = None
     **同一四元组不得同时出现「本轮新提交」与「历史复用」两种身份**（v0.9.35 P1-2）：归属有歧义（新结果与
     登记路径无法区分）时拒绝并指出冲突行——修复前沿用首行的 `reused`，合并首轮与复用轮清单时标签随
     `--requests` 顺序翻转（10 条读数 / 0.50 / REVIEW ↔ 5 条 / 0.90 / PASS）。指纹一条有一条无同样拒绝。
-    **明确被替代的旧作业从清单里整体移除**（v0.9.35 P2-§3）：补跑行 `superseded` 点名的旧作业名不再计入
-    预期集合、不再合成缺失记录（合并首轮与补跑轮清单时几何不再多报一条 seed 缺失）。
+    **明确被替代的旧作业按记录移除**（v0.9.35 P2-§3；v0.9.37 P1-§1）：补跑行 `superseded` 点名的旧记录不再
+    计入预期集合、不再合成缺失记录；核对被替代记录的 `fingerprint` / `base_fingerprint`（新版条目）与规范化
+    结果路径及已登记哈希，**只排除确实被替代的那个旧结果**——另一候选的同名同 seed 历史作业、同一输入的
+    独立复跑路径必须保留（v0.9.36 按作业名 + seed 整组移除曾让另一候选从 5/5 缩成 3/3、中位数 0.10 → 0.90）。
+    旧版条目缺输入指纹 / 旧提交行无法核实时拒绝合并（带来源行与冲突说明），不靠猜测定归属。
     """
-    out: Dict[ManifestKey, Dict[str, Any]] = {}
+    rows_all: List[Dict[str, Any]] = []
     for req in _iter_requests(request_paths):
         name = req.get("job_name")
         if not name:
@@ -113,25 +116,58 @@ def load_request_map(request_paths: List[str], scn: Optional[Scenario] = None
             if key not in req:
                 raise ValueError(f"清单行 {req.get('_line', '?')} 缺少 {key}（job_name={name!r}）")
         seed = _req_seed(req)
-        mk = (req.get("engine_key"), req.get("protocol"), name, seed)
-        row = {"id": req["id"], "job_name": name, "protocol": req["protocol"], "engine_key": req["engine_key"],
-               "assembly": _effective_assembly(scn, req), "fingerprint": req.get("fingerprint"),
-               "base_fingerprint": req.get("base_fingerprint"), "seed": seed,
-               "reused": bool(req.get("reused")),
-               "result_path": req.get("result_path"), "result_sha256": req.get("result_sha256"),
-               "pae_path": req.get("pae_path"), "pae_sha256": req.get("pae_sha256"),
-               "structure_path": req.get("structure_path"), "structure_sha256": req.get("structure_sha256"),
-               "superseded": req.get("superseded") or [], "_line": req.get("_line")}
+        rows_all.append({
+            "id": req["id"], "job_name": name, "protocol": req["protocol"], "engine_key": req["engine_key"],
+            "assembly": _effective_assembly(scn, req), "fingerprint": req.get("fingerprint"),
+            "base_fingerprint": req.get("base_fingerprint"), "seed": seed,
+            "reused": bool(req.get("reused")),
+            "result_path": req.get("result_path"), "result_sha256": req.get("result_sha256"),
+            "pae_path": req.get("pae_path"), "pae_sha256": req.get("pae_sha256"),
+            "structure_path": req.get("structure_path"), "structure_sha256": req.get("structure_sha256"),
+            "superseded": req.get("superseded") or [], "_line": req.get("_line")})
+    # 按**记录**核对替代关系（v0.9.37 P1-§1）：移除被点名的旧记录，再按剩余有效记录重建分组并核对冲突
+    targets = _supersession_targets(rows_all)
+    kept: List[Dict[str, Any]] = []
+    dropped_seeds: Dict[Tuple[Any, ...], Set[int]] = {}
+    for row in rows_all:
+        mk = (row["engine_key"], row["protocol"], row["job_name"], row["seed"])
+        drop = False
+        for src, entry in targets.get(mk, []):
+            if _superseded_decision(row, src, entry):
+                drop = True
+                break
+        if drop:
+            if row.get("seed") is not None:
+                gk = (row["id"], row.get("base_fingerprint"), row["engine_key"], row["protocol"])
+                dropped_seeds.setdefault(gk, set()).add(int(row["seed"]))
+            continue
+        kept.append(row)
+    # v0.9.37 P1-§1：按记录移除后，核对每个候选 × 输入版本 × 引擎 × 协议的预期 seed 集合没有缩小——
+    # 移除旧记录只能替换同一 seed，不能让某个 seed 从清单里消失（修复前 A 补跑会把 B 同名行整组删掉，
+    # B 从 5 个 seed 缩成 3 个，打标/几何仍报 3/3 通过，仅凭缺失数为零无法确认候选数据完整）。
+    # 合法的重复读数（同 seed 多份）不改变 seed 集合，不报错。
+    if dropped_seeds:
+        kept_seeds: Dict[Tuple[Any, ...], Set[int]] = {}
+        for row in kept:
+            if row.get("seed") is not None:
+                gk = (row["id"], row.get("base_fingerprint"), row["engine_key"], row["protocol"])
+                kept_seeds.setdefault(gk, set()).add(int(row["seed"]))
+        for gk, ds in dropped_seeds.items():
+            lost = sorted(int(x) for x in ds - kept_seeds.get(gk, set()))
+            if lost:
+                base_txt = str(gk[1])[:12] + "…" if gk[1] else str(gk[1])
+                raise ValueError(
+                    f"按记录移除被替代行后，候选 {gk[0]!r}（输入 {base_txt} · {gk[2]} / {gk[3]}）的预期 seed 集合"
+                    f"缺少 {lost}——预期数被缩小，不能确认候选数据完整；请重新运行 schedule 生成完整 "
+                    "evaluation.jsonl，不要合并会丢掉记录的清单")
+    out: Dict[ManifestKey, Dict[str, Any]] = {}
+    for row in kept:
+        mk = (row["engine_key"], row["protocol"], row["job_name"], row["seed"])
         prev = out.get(mk)
         if prev is None:
             out[mk] = {**row, "rows": [row]}
-            continue
-        prev["rows"].append(row)
-    # 先移除明确被替代的旧作业，再对剩下的键做同键冲突核对（v0.9.36 P2-§3：被替代的旧行不参与冲突判定，
-    # 只移除已核实的同输入、同协议、同引擎、同 seed 的旧作业）
-    dropped = superseded_keys(out)
-    if dropped:
-        out = {k: v for k, v in out.items() if k not in dropped}
+        else:
+            prev["rows"].append(row)
     for mk, meta in out.items():
         rows_here = meta["rows"]
         if len(rows_here) < 2:
@@ -165,20 +201,96 @@ def load_request_map(request_paths: List[str], scn: Optional[Scenario] = None
     return out
 
 
-def superseded_keys(job_map: Dict[ManifestKey, Dict[str, Any]]) -> Set[ManifestKey]:
-    """明确被替代的旧作业（v0.9.35 P2-§3）：补跑行 `superseded` 里点名的 (引擎, 协议, 作业名, seed)。
+def _norm_manifest_path(path: Optional[str]) -> Optional[str]:
+    return os.path.abspath(os.path.expanduser(path)) if isinstance(path, str) and path else None
 
-    这些键整体从清单里移除——不计入预期集合、不合成缺失记录、不按登记路径读取。作业名精确匹配，
-    同 seed 的**合法独立复跑**（另一个作业名）不受影响。
+
+def _supersession_targets(rows: List[Dict[str, Any]]
+                          ) -> Dict[ManifestKey, List[Tuple[Dict[str, Any], Dict[str, Any]]]]:
+    """补跑行 `superseded` 点名的目标键 → [(补跑行, 条目)]（v0.9.37 P1-§1）。
+
+    目标键的 seed 取补跑行自己的 seed（被替代旧作业与补跑作业同 seed），引擎 / 协议取补跑行。
+    条目未带 job_name 或补跑行没有 seed → 不构成替代目标（不静默移除任何行）。
     """
-    out: Set[ManifestKey] = set()
-    for meta in job_map.values():
-        for row in meta["rows"]:
-            for entry in row.get("superseded") or []:
-                name = entry.get("job_name") if isinstance(entry, dict) else None
-                if name and row.get("seed") is not None:
-                    out.add((meta["engine_key"], meta["protocol"], name, int(row["seed"])))
+    out: Dict[ManifestKey, List[Tuple[Dict[str, Any], Dict[str, Any]]]] = {}
+    for src in rows:
+        if src.get("seed") is None:
+            continue
+        for entry in src.get("superseded") or []:
+            if not isinstance(entry, dict):
+                continue
+            name = entry.get("job_name")
+            if not name:
+                continue
+            mk = (src["engine_key"], src["protocol"], str(name), int(src["seed"]))
+            out.setdefault(mk, []).append((src, entry))
     return out
+
+
+def _superseded_decision(row: Dict[str, Any], src: Dict[str, Any], entry: Dict[str, Any]) -> bool:
+    """清单行 `row` 是否被补跑行 `src` 的 superseded 条目 `entry` 确切替代（v0.9.37 P1-§1）。
+
+    True=移除该行；False=不是该条目替代的旧记录（另一候选、不同输入、或同一输入的独立复跑路径，保留）；
+    无法确认归属时抛 ValueError（带来源行与冲突说明）——拒绝含糊的合并，不靠猜测定归属。
+    """
+    e_fp, e_base = entry.get("fingerprint"), entry.get("base_fingerprint")
+    where = (f"清单行 {row.get('_line')}（候选 {row.get('id')!r} 作业 {row.get('job_name')!r} seed "
+             f"{row.get('seed')} result_path={row.get('result_path')!r}）与补跑行 {src.get('_line')}（候选 "
+             f"{src.get('id')!r} 作业 {src.get('job_name')!r} seed {src.get('seed')}）的 superseded 记录"
+             f"（作业 {entry.get('job_name')!r}，缓存来源 {entry.get('cache')}:{entry.get('line')}）")
+    if e_fp is not None or e_base is not None:
+        if not (isinstance(e_fp, str) and e_fp and isinstance(e_base, str) and e_base):
+            raise ValueError(f"{where}带不完整的输入指纹（fingerprint={e_fp!r} base_fingerprint={e_base!r}），"
+                             "无法核对输入身份，拒绝含糊的合并；请用最新完整 evaluation.jsonl")
+        exp_fp, exp_base, fp_source = e_fp, e_base, "被替代条目"
+    else:
+        # 旧版条目没有保存被替代记录的输入指纹：退而用补跑行自己的输入指纹（同一输入补跑）
+        s_fp, s_base = src.get("fingerprint"), src.get("base_fingerprint")
+        if isinstance(s_fp, str) and s_fp and isinstance(s_base, str) and s_base:
+            exp_fp, exp_base, fp_source = s_fp, s_base, "补跑行"
+        else:
+            exp_fp = exp_base = fp_source = None
+    r_fp, r_base = row.get("fingerprint"), row.get("base_fingerprint")
+    row_fp_ok = isinstance(r_fp, str) and bool(r_fp) and isinstance(r_base, str) and bool(r_base)
+    if exp_fp is not None:
+        if not row_fp_ok:
+            # 旧版缺指纹行无法核实输入身份；路径已明确不同的可安全保留，其余拒绝
+            rp0, ep0 = _norm_manifest_path(row.get("result_path")), _norm_manifest_path(entry.get("result_path"))
+            if rp0 is not None and ep0 is not None and rp0 != ep0:
+                return False
+            raise ValueError(f"{where}的清单行缺少完整输入指纹（fingerprint={r_fp!r} base_fingerprint={r_base!r}），"
+                             f"无法与{fp_source}的输入身份核对，拒绝含糊的合并；请用最新完整 evaluation.jsonl")
+        if r_fp != exp_fp or r_base != exp_base:
+            return False                  # 不同输入的记录不可相互替代（另一候选 / 另一版输入）：保留
+    # 同一输入内替代关系只能发生在同一个候选 ID 上
+    if row.get("id") != src.get("id"):
+        raise ValueError(f"{where}指向不同候选 ID（{row.get('id')!r} 与 {src.get('id')!r}），无法确认替代归属，"
+                         "拒绝含糊的合并——跨批次合并前先核对同一作业的候选 ID")
+    rp = _norm_manifest_path(row.get("result_path"))
+    ep = _norm_manifest_path(entry.get("result_path"))
+    rsha, esha = row.get("result_sha256"), entry.get("result_sha256")
+    hashes_ok = isinstance(rsha, str) and bool(rsha) and isinstance(esha, str) and bool(esha)
+    if rp is not None:
+        # 有结果路径的历史复用行：核对规范化路径 / 已登记哈希，只排除该结果路径
+        if ep is None:
+            raise ValueError(f"{where}缺被替代结果的路径，无法区分同一输入的独立复跑路径，拒绝含糊的合并；"
+                             "请用最新完整 evaluation.jsonl")
+        if rp != ep:
+            return False                  # 另一个路径的独立复跑：保留
+        if hashes_ok and rsha != esha:
+            raise ValueError(f"{where}指向同一路径但登记哈希不一致（{rsha[:12]}… 与 {esha[:12]}…）——登记冲突，"
+                             "无法确认替代归属，拒绝含糊的合并")
+        if not hashes_ok and exp_fp is None:
+            raise ValueError(f"{where}的旧版条目没有输入指纹且登记哈希不全，无法核对输入身份，拒绝含糊的合并；"
+                             "请用最新完整 evaluation.jsonl 重新生成清单")
+        return True
+    if row.get("reused"):
+        raise ValueError(f"{where}登记为历史复用却缺少 result_path，无法核对被替代路径，拒绝含糊的合并")
+    # 没有结果路径的旧提交行：输入指纹（条目或补跑行）、引擎、协议、作业名、seed 均须核实（键已匹配）
+    if exp_fp is None:
+        raise ValueError(f"{where}的旧版条目没有输入指纹，无法核实旧提交行的输入身份，拒绝含糊的合并；"
+                         "请用最新完整 evaluation.jsonl 重新生成清单")
+    return True
 
 
 def superseded_paths(job_map: Dict[ManifestKey, Dict[str, Any]]) -> Set[str]:
