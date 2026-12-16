@@ -3713,6 +3713,215 @@ def _test_supersession_and_identity_trust() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+
+# ============================================================
+# 6h) 身份未经核验为默认状态 / 同路径坏副本不排除已核验登记 / 多清单合并按记录消费（v0.9.38）
+# ============================================================
+def _test_identity_default_unverified() -> None:
+    from . import identity, scheduling
+    tmp = tempfile.mkdtemp(prefix="pdd_trust_")
+    try:
+        chains = {"A": 30, "B": 30}
+        seeds = [1000, 1001, 1002, 1003, 1004]
+        d = _synthetic_scenario_dict()
+        d["gates"] = {"s05": {"discard": 0.5, "review": 0.8, "source": "manual"}, "s1": {"source": "s00"}}
+        scn = Scenario.load(_write_scene(tmp, d), overrides={"SELFTEST_TMP": tmp})
+        thr = {"scenario": "selftest-demo", "engine_key": "primary",
+               "protocol": {"name": "s05", "seeds": seeds}, "status": "ready", "accepted": True,
+               "thresholds": {"s05_discard": {"value": 0.5}, "s05_review": {"value": 0.8},
+                              "s1_pool_floor": {"value": 0.4}, "s1_axis2_highconf": {"value": 0.6}}}
+        engines = {k: scn.engine(k) for k in scn.engines()}
+
+        def result(root: str, job: str, seed: int, iptm: float) -> str:
+            dd = os.path.join(root, "primary_out", "g0", job, f"seed_{seed}", "predictions")
+            os.makedirs(dd, exist_ok=True)
+            with open(os.path.join(dd, f"{job}_summary_confidence_sample_0.json"), "w", encoding="utf-8") as fh:
+                json.dump({"iptm": iptm, "ptm": iptm}, fh)
+            _write_mmcif(os.path.join(dd, f"{job}_sample_0.cif"), chains, gap=5.0)
+            fd = os.path.join(dd, f"{job}_full_data_sample_0.json")
+            _write_full_data(fd, chains, 0.3, 4.0)
+            return fd
+
+        def jsonl(path: str) -> List[Dict[str, Any]]:
+            with open(path, encoding="utf-8") as fh:
+                return [json.loads(line) for line in fh if line.strip()]
+
+        def dump(path: str, rows: List[Dict[str, Any]]) -> str:
+            with open(path, "w", encoding="utf-8") as fh:
+                for r in rows:
+                    fh.write(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n")
+            return path
+
+        cand = os.path.join(tmp, "A.csv")
+        with open(cand, "w", encoding="utf-8") as fh:
+            fh.write("id,sequence\nA,M" + "A" * 109 + "\n")
+
+        def summaries(root: str) -> str:
+            return os.path.join(root, "**", "*summary_confidence_sample_0.json")
+
+        def plan(name: str, caches: Optional[List[str]] = None) -> Dict[str, Any]:
+            return scheduling.plan(scn, cand, os.path.join(tmp, name), protocol="s05", cache_paths=caches or [])
+
+        def register(name: str, root: str, reqs: List[str]) -> str:
+            return identity.register(scn, os.path.join(tmp, name), engine_key="primary", protocol="s05",
+                                     results_glob=summaries(root), requests=reqs)["cache"]
+
+        def label_one(globs, reqs) -> Dict[str, Any]:
+            return {r["candidate"]: r for r in labeling.label(scn, thr, globs, requests=reqs)}["A"]
+
+        def geo_one(root: str, reqs) -> Dict[str, Any]:
+            recs = geometry.collect_records(scn, root, requests=reqs)
+            _, summ = geometry.evaluate_batch(scn, recs)
+            return {r["candidate"]: r for r in summ}["A"]
+
+        def pending_before(name: str, new_root: str, old_root: str, ev: str, victim_path: str) -> None:
+            """补跑返回前：只扫新目录 / 扫共同父目录都保持 PENDING 4/5，几何缺 1。"""
+            for tag, globs in (("空新目录", [summaries(new_root)]), ("共同父目录", [summaries(old_root), summaries(new_root)])):
+                out = label_one(globs, [ev])
+                assert out["s05"] == "PENDING" and out["n_seeds"] == 4 and out["n_expected_seeds"] == 5 \
+                    and out["n_readings"] == 4, (name, tag, out)
+                g = geo_one(tmp if tag == "共同父目录" else new_root, [ev])
+                assert g["n_seeds"] == 4 and g["n_expected_seeds"] == 5 and g["n_missing_results"] == 1 \
+                    and g["geometry_status"] == "PENDING", (name, tag, g)
+
+        # 基线：5 个 seed 的完整登记（seed 1000 的记录是后续各变体的篡改对象）
+        p0 = plan("p0")
+        rows0 = jsonl(p0["requests"])
+        root0 = os.path.join(tmp, "root0")
+        full0 = {r["seed"]: result(root0, r["job_name"], r["seed"], 0.90) for r in rows0}
+        good = jsonl(register("c0", root0, [p0["requests"]]))
+        assert len(good) == 5 and identity.audit_cache([os.path.join(tmp, "c0", "cache.jsonl")], engines=engines) == []
+        victim = next(r for r in good if r["seed"] == 1000)
+        victim_idx = next(i for i, r in enumerate(good) if r["seed"] == 1000)   # 登记顺序按目录扫描，不按 seed
+        job0 = next(r for r in rows0 if r["seed"] == 1000)["job_name"]
+
+        # ---- ① 身份未经核验是默认状态：结构损坏 / 类型异常的早退分支不再按自报 seed 归属 ----
+        # v0.9.37 的早退分支（缺字段 / 类型非法）不带 untrusted_identity，调度器按自报 seed 归属：seed 被改成
+        # 1001 且 pae_sha256=null 的行挂到已有有效结果的 1001 上，真正要补的 1000 沿用旧作业名且无补跑标识，
+        # 旧文件在补跑前就能让扫共同父目录的打标 / 几何 / 验收全部通过
+        variants = (
+            ("仅 seed 错位", {"seed": 1001}, ()),
+            ("仅哈希 null", {"pae_sha256": None}, ()),
+            ("seed 错位 + 删哈希键", {"seed": 1001}, ("pae_sha256",)),
+            ("seed 错位 + 哈希 null", {"seed": 1001, "pae_sha256": None}, ()),
+            ("seed 错位 + iptm 存成字符串", {"seed": 1001, "iptm": "0.9"}, ()),
+            ("seed 错位 + engine_key 空数组", {"seed": 1001, "engine_key": []}, ()),
+        )
+        for i, (name, mut, pop) in enumerate(variants):
+            rows_v = [dict(r) for r in good]
+            for k, v in mut.items():
+                rows_v[victim_idx][k] = v
+            for k in pop:
+                rows_v[victim_idx].pop(k, None)
+            cpath = dump(os.path.join(tmp, f"v{i}.jsonl"), rows_v)
+            probs = identity.audit_cache([cpath], engines=engines)
+            mine = [p for p in probs if p.get("result_path") == victim["result_path"]]
+            assert len(probs) == 1 and len(mine) == 1 and mine[0]["kind"] == "recoverable" \
+                and mine[0].get("untrusted_identity") is True and mine[0].get("identity_verified") is False, (name, probs)
+            pp = plan(f"vp{i}", [cpath])
+            ev = jsonl(pp["evaluation"])
+            new = [r for r in ev if not r["reused"]]
+            assert sum(1 for r in ev if r["reused"]) == 4 and len(new) == 1 and new[0]["seed"] == 1000 \
+                and pp["resubmitted_jobs"] == 1 and new[0].get("resubmit_tag"), (name, pp)
+            assert new[0]["job_name"] != job0 and "--r" in new[0]["job_name"] and new[0]["job_name"].startswith(job0), \
+                (name, new[0]["job_name"])
+            sup = new[0]["superseded"]
+            assert len(sup) == 1 and sup[0]["result_path"] == victim["result_path"] \
+                and sup[0]["fingerprint"] == victim["fingerprint"] \
+                and sup[0]["base_fingerprint"] == victim["base_fingerprint"], (name, sup)
+            assert all(a.get("identity_verified") is False for a in pp["cache_audit"]), (name, pp["cache_audit"])
+            new_root = os.path.join(tmp, f"vnew{i}")
+            os.makedirs(new_root, exist_ok=True)
+            pending_before(name, new_root, root0, pp["evaluation"], victim["result_path"])
+            for r in new:
+                result(new_root, r["job_name"], r["seed"], 0.90)
+            out = label_one([summaries(root0), summaries(new_root)], [pp["evaluation"]])
+            assert out["n_seeds"] == 5 and out["n_expected_seeds"] == 5 and out["n_readings"] == 5 \
+                and out["median_iptm"] == 0.90 and out["s05"] == "PASS", (name, out)
+            g = geo_one(new_root, [pp["evaluation"]])
+            assert g["n_seeds"] == 5 and g["n_missing_results"] == 0 and g["geometry_status"] == "PASS", (name, g)
+
+        # ---- ② 同一路径既有已核验登记又有坏副本：只隔离坏副本，不排除已核验的复用路径 ----
+        # v0.9.37 把坏副本（seed=null）的同一路径写进 1004 补跑行的 superseded，排除集合跨 seed 生效，
+        # 1000 的已核验读数被打标 / 几何跳过——新作业全部收齐后仍 4/5
+        four = [r for r in good if r["seed"] != 1004]
+        c_four = dump(os.path.join(tmp, "four.jsonl"), four)
+        c_bad = dump(os.path.join(tmp, "bad.jsonl"), [dict(victim, seed=None)])
+        for k, paths in enumerate(([c_four], [c_four, c_bad], [c_bad, c_four])):
+            probs = identity.audit_cache(paths, engines=engines)
+            if len(paths) == 1:
+                assert probs == [], probs
+            else:
+                assert len(probs) == 1 and probs[0].get("duplicate_of_verified") is True \
+                    and probs[0].get("identity_verified") is False and "路径不排除" in probs[0]["reason"], probs
+            pp = plan(f"cp{k}", paths)
+            ev = jsonl(pp["evaluation"])
+            new = [r for r in ev if not r["reused"]]
+            assert sum(1 for r in ev if r["reused"]) == 4 and len(new) == 1 and new[0]["seed"] == 1004 \
+                and pp["submissions"] == 1, (k, pp)
+            assert not new[0].get("superseded") and not new[0].get("resubmit_tag"), (k, new[0])
+            assert bool([a for a in pp["cache_audit"] if a.get("duplicate_of_verified")]) == (len(paths) > 1), pp["cache_audit"]
+            new_root = os.path.join(tmp, f"cnew{k}")
+            for r in new:
+                result(new_root, r["job_name"], r["seed"], 0.90)
+            out = label_one([summaries(new_root)], [pp["evaluation"]])       # 只扫新目录也能看到复用读数
+            assert out["n_seeds"] == 5 and out["n_expected_seeds"] == 5 and out["n_readings"] == 5 \
+                and out["s05"] == "PASS", (k, out)
+            g = geo_one(new_root, [pp["evaluation"]])
+            assert g["n_seeds"] == 5 and g["n_missing_results"] == 0 and g["geometry_status"] == "PASS", (k, g)
+        # 坏副本的输入指纹 / summary 哈希格式有效却与已核验登记不同 → 来源冲突，按现有严重冲突规则中止
+        for j, conf in enumerate((dict(victim, seed=None, fingerprint="f" * 64),
+                                  dict(victim, seed=None, result_sha256="a" * 64))):
+            c_conf = dump(os.path.join(tmp, f"conf{j}.jsonl"), [conf])
+            probs = identity.audit_cache([c_four, c_conf], engines=engines)
+            assert any(p.get("kind") == "fatal" and "来源冲突" in p["reason"] for p in probs), (j, probs)
+            _expect_error(scheduling.plan, scn, cand, os.path.join(tmp, f"conflict{j}"), protocol="s05",
+                          cache_paths=[c_four, c_conf], needle="必须中止", what=f"坏副本与已核验登记矛盾 {j}")
+
+        # ---- ③ 旧提交 + 补跑 + 同名独立复跑三份清单合并：按记录消费，被替代的旧提交不再回到预期集合 ----
+        four_b = dump(os.path.join(tmp, "four_b.jsonl"), [r for r in good if r["seed"] != 1000])   # 1001–1004 有效
+        first = plan("first", [four_b])
+        assert first["submissions"] == 1 and jsonl(first["requests"])[0]["job_name"] == job0
+        indep = os.path.join(tmp, "indep")
+        for r in jsonl(first["requests"]):
+            result(indep, r["job_name"], r["seed"], 0.90)
+        c_other = register("c_other", indep, [first["requests"]])
+        repeat = plan("repeat", [four_b, c_other])
+        assert repeat["submissions"] == 0 and repeat["evaluation_reused_jobs"] == 5
+        prev = os.path.join(tmp, "prev")
+        for r in jsonl(first["requests"]):
+            result(prev, r["job_name"], r["seed"], 0.90)
+        c_orig = register("c_orig", prev, [first["requests"]])
+        os.remove(os.path.join(prev, "primary_out", "g0", job0, "seed_1000", "predictions", f"{job0}_full_data_sample_0.json"))
+        latest = plan("latest", [four_b, c_orig])
+        new_l = [r for r in jsonl(latest["evaluation"]) if not r["reused"]]
+        assert len(new_l) == 1 and new_l[0].get("resubmit_tag") and len(new_l[0]["superseded"]) == 1 \
+            and os.path.abspath(new_l[0]["superseded"][0]["result_path"]) == os.path.abspath(
+                victim["result_path"].replace(root0, prev)), (new_l, victim)
+        m_new = os.path.join(tmp, "m_new")
+        for r in new_l:
+            result(m_new, r["job_name"], r["seed"], 0.90)
+        globs_m = [summaries(root0), summaries(indep), summaries(prev), summaries(m_new)]
+        for tag, plans, n_read in (("仅补跑", [latest], 5), ("首次提交+补跑", [first, latest], 5),
+                                   ("补跑+独立复跑", [latest, repeat], 6),
+                                   ("首次提交+补跑+独立复跑", [first, latest, repeat], 6),
+                                   ("独立复跑+补跑+首次提交", [repeat, latest, first], 6)):
+            reqs = [p["evaluation"] for p in plans]
+            jm = labeling.load_request_map(reqs, scn=scn)
+            n_new = sum(1 for meta in jm.values() for r in meta["rows"] if not r["reused"])
+            assert n_new == 1, (tag, n_new)            # 旧提交行已移除，只剩本轮补跑的 1 条新提交
+            assert (labeling.superseded_paths(jm) == {os.path.abspath(os.path.expanduser(
+                        os.path.join(prev, "primary_out", "g0", job0, "seed_1000", "predictions",
+                                     f"{job0}_summary_confidence_sample_0.json")))}), (tag, labeling.superseded_paths(jm))
+            out = label_one(globs_m, reqs)
+            assert out["n_seeds"] == 5 and out["n_expected_seeds"] == 5 and out["n_readings"] == n_read \
+                and out["median_iptm"] == 0.90 and out["s05"] == "PASS", (tag, out)
+            g = geo_one(tmp, reqs)
+            assert g["n_seeds"] == 5 and g["n_missing_results"] == 0 and g["geometry_status"] == "PASS", (tag, g)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def run(verbose: bool = True) -> int:
     fails: List[str] = []
 
@@ -3872,6 +4081,8 @@ def run(verbose: bool = True) -> int:
                         _test_identity_and_cache_priority),
                        ("[6g] 按记录核对替代关系（0/2/5 历史重名 + 独立复跑）/ 缺哈希合并诊断 / 身份未核实保守隔离",
                         _test_supersession_and_identity_trust),
+                       ("[6h] 身份未经核验为默认状态（类型异常早退不归属）/ 同路径坏副本不排除已核验登记 / 多清单合并按记录消费",
+                        _test_identity_default_unverified),
                        ("[7] AF3 MSA 内联与路径 / 落盘校验 / 内容指纹 / 对照按协议取 seeds", _test_af3_msa),
                        ("[8] 几何四态判定（缺读数/解析失败 → INCOMPLETE；补跑未齐 → PENDING；按输入指纹分组）",
                         _test_geometry_states),

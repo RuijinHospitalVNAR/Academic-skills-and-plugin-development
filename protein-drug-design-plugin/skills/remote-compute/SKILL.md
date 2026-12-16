@@ -298,7 +298,7 @@ python3 skills/remote-compute/scripts/accept_check.py --scenario <scenarios/<id>
   各项 JSON 字段一致（`name / applicable / executed / passed / not_executed / skipped / skip_reason`）；
   零条可验（全部复用 / 无新结果）时明确显示，不再虚报执行过
 
-- **改过这三个脚本就跑回归**：`python3 skills/remote-compute/scripts/selftest_rc.py`（合成数据：逐项验收 85 项 /
+- **改过这三个脚本就跑回归**：`python3 skills/remote-compute/scripts/selftest_rc.py`（合成数据：逐项验收 108 项 /
   打包收包 34 项 / 端到端 11 项，CI 同跑）；本机有 Docker 时加 `--docker <含 python3 的镜像>` 复现 §2.7 的
   `docker stop` 语义（8 项）
 
@@ -347,8 +347,21 @@ python3 skills/remote-compute/scripts/accept_check.py --scenario <scenarios/<id>
   集合未被缩小（缺 seed 直接报错，请重新 `schedule` 生成完整清单）；**不要靠修改评分阈值规避**。
 - **身份未核实的异常结果不得顶替补跑（v0.9.37 P2）**：seed 被改错、缺配套哈希、缓存 `iptm` 被改、`engine_key`
   缺失或未知时，异常路径会被隔离并写入 `superseded`；补跑返回前只扫新目录、扫共同父目录，或
-  `accept_check.py --need 1`，都保持 PENDING（0/1），补齐后才转为 PASS（1/1）。共享父目录里残留的旧异常
-  文件不要再靠改阈值或重新打包掩盖。
+  `accept_check.py`（回执 `n_new=1, n_ok=0`、退出 1；`--need` 只接受 summary / struct / ipsae 打包档位，不是
+  任务数），都保持 PENDING（0/1），补齐后才转为 PASS（1/1）。共享父目录里残留的旧异常文件不要再靠改阈值或
+  重新打包掩盖。
+- **身份未经核验是默认状态，类型异常的早退分支也不归属（v0.9.38 P1）**：seed 被改错且 `pae_sha256=null` /
+  `iptm` 存成字符串 / `engine_key=[]` 这类结构损坏的缓存行，旧版在结构检查处早退、不带不可信标记，调度器按
+  自报 seed 归属，真正要补的 seed 沿用旧作业名且无补跑标识——补跑返回前扫共同父目录就 OK / PASS 5/5、验收
+  1/1。现在只有按当前布局核实过作业名与 seed 的记录（`identity_verified`）才能按 seed 归属，其余按输入指纹
+  隔离并写进 `superseded`；六种变体在补跑前两种扫描范围都是 PENDING 4/5、几何缺 1、验收 0/1。
+- **同一结果路径既有完整登记又有坏副本时只隔离坏副本（v0.9.38 P2-§2）**：坏副本（`seed=null`）的路径另有
+  已核验的完整登记 → 路径照常复用，不再写进 `superseded`（修复前排除集合跨 seed 生效，新作业全部收齐后仍
+  4/5）；坏副本的指纹 / summary 哈希与已核验登记矛盾 → 来源冲突中止。若同一路径既出现在复用行又出现在
+  `superseded`，计划会直接报错——先核对原始登记并重新生成计划，仅缩小扫描范围不能解决。
+- **多份清单合并时验收只要求本轮补跑（v0.9.38 P2-§3）**：旧提交 + 补跑 + 同名独立复跑三份调度器原生清单
+  合并，验收按来源文件 + 行号消费核心保留行，被替代的旧提交不再多算（修复前 1/2、退出 1）；五种合并顺序都
+  是 1/1、打标 5/5、6 份读数。仍建议只用最新完整 `evaluation.jsonl`。
 - **同一键不得混用「本轮新提交」与「历史复用」两种身份（v0.9.35 P1-2）**：归属有歧义（新结果与登记路径无法
   区分）→ 验收退出 2、打标 / 几何拒绝，并列出冲突行；指纹一条有一条无同样拒绝。修复前沿用首行的 `reused`：
   合并首轮与复用轮清单时标签随 `--requests` 顺序翻转（10 条读数 / 0.50 / REVIEW ↔ 5 条 / 0.90 / PASS）。

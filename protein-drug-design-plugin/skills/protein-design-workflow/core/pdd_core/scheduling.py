@@ -145,12 +145,19 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
     for p in cache_audit:
         if p.get("kind") == "fatal":
             continue
+        if p.get("duplicate_of_verified"):
+            # 坏副本（v0.9.38 P2-§2）：其路径另有已核验的完整登记——只隔离这一条，既不归属也不写进任何
+            # 补跑行的 superseded（修复前同一路径既复用又被排除，打标 / 几何跳过已核验的读数，新作业全部
+            # 收齐后仍 4/5）
+            continue
         seed_v = p.get("seed")
-        # 归属必须可信：seed 是整数（不再对已判坏的值调用 int()）、登记的作业名 / 引擎 / 输入指纹与 seed
-        # 都经布局核实（v0.9.36 P2-§4.2；v0.9.37 P2-§3：不可信的记录不得用于指定补跑归属 → 归入「归属
-        # 不到」，本轮新提交保守带标识）
+        # 归属必须**正面核实**（v0.9.38 P1）：身份未经核验是默认状态，只有 identity_verified（按当前布局
+        # 核实登记的作业名与 seed 一致）且 seed 是整数的记录才可按 seed 精确归属。修复前用「没有
+        # untrusted_identity」代替核实——结构损坏 / 类型异常（seed 改错且 pae_sha256=null、iptm 存成字符串、
+        # engine_key=[]）的早退分支不带该标记，被按自报 seed 归属，真正要补的 seed 沿用旧作业名且无补跑
+        # 标识，旧文件在补跑前就能让三个入口通过
         if p.get("base_fingerprint") and isinstance(seed_v, int) and not isinstance(seed_v, bool) \
-                and p.get("result_path") and not p.get("untrusted_identity"):
+                and p.get("result_path") and p.get("identity_verified"):
             superseded_by_seed[(str(p["base_fingerprint"]), int(seed_v))].append(p)
         else:
             if p.get("base_fingerprint") and p.get("result_path"):
@@ -320,6 +327,21 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
         decisions.append({**alias, "engine_key": "", "protocol": protocol,
                           "decision": "duplicate_sequence", "n_cached": 0, "n_reused": 0,
                           "n_submit": 0, "target_seeds": 0, "note": "复用 representative 的全部同协议结果"})
+    # 写计划前核对：有效复用路径与被隔离路径（superseded）的交集必须为空（v0.9.38 P2-§2）——同一路径既被
+    # 复用又被排除时，打标 / 几何会跳过已核验的读数，补跑齐了仍缺 1 份；这种计划不能交给运行端
+    _reuse_paths = {os.path.abspath(os.path.expanduser(r["result_path"])) for r in evaluation
+                    if r.get("reused") and isinstance(r.get("result_path"), str) and r["result_path"]}
+    _excluded: Dict[str, str] = {}
+    for r in submissions:
+        for e in r.get("superseded") or []:
+            path = e.get("result_path") if isinstance(e, dict) else None
+            if isinstance(path, str) and path:
+                _excluded.setdefault(os.path.abspath(os.path.expanduser(path)), r["job_name"])
+    _both = sorted(_reuse_paths & set(_excluded))
+    if _both:
+        raise ValueError("计划内部冲突：以下结果路径既是有效复用路径又被写进补跑行的 superseded（排除路径）："
+                         + "；".join(f"{p}（补跑作业 {_excluded[p]!r}）" for p in _both[:5])
+                         + "——请核对原始登记并重新生成计划；仅缩小扫描范围不能解决这种冲突")
     _write_csv(os.path.join(out_dir, "decisions.csv"), decisions,
                ["id", "sequence", "representative", "engine_key", "protocol", "decision",
                 "n_cached", "n_seeds_cached", "n_reused", "n_submit", "target_seeds", "cached_iptm_median",
@@ -350,7 +372,10 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
             # 保留缓存文件名 / 行号 / 结果路径，合并多个缓存时仍能定位来源
             "cache_audit": [{"cache": p.get("cache"), "line": p.get("line"), "job_name": p.get("job_name"),
                              "seed": p.get("seed"), "result_path": p.get("result_path"),
-                             "kind": p.get("kind"), "reason": p.get("reason")} for p in cache_audit],
+                             "kind": p.get("kind"), "reason": p.get("reason"),
+                             "identity_verified": bool(p.get("identity_verified")),
+                             **({"duplicate_of_verified": True} if p.get("duplicate_of_verified") else {})}
+                            for p in cache_audit],
             # 补跑作业（作业名带运行标识 --r<tag>，与被替代的旧文件可区分）
             "resubmitted_jobs": n_resubmitted,
             "pae_run_flag": next((f for on, f in pae_policies.values() if on), None),

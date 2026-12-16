@@ -305,8 +305,13 @@ def main() -> int:
     except ValueError as e:
         print(f"输入错误: 清单行无法验收: {e}", file=sys.stderr)
         return 2
+    # 按**记录**消费核心保留行（v0.9.38 P2-§3）：修复前按四元组回选原始行——独立复跑（同名同 seed 的
+    # 历史复用行）让原键继续存在，被补跑替代的旧提交行因而重新进入待回传集合（n_new 多算 1 份、退出 1）。
+    # 现在按来源文件 + 行号 + 复用身份回选核心实际保留的每一行，各行自己的 pae_required / pae_run_flag 原样保留
+    kept_records = {(meta_row.get("_line"), bool(meta_row.get("reused")))
+                    for meta in job_map.values() for meta_row in meta["rows"]}
     n_before = len(rows)
-    rows = [r for r in rows if (r["engine_key"], r["protocol"], r["job_name"], r["seed"]) in job_map]
+    rows = [r for r in rows if (r.get("_line"), bool(r.get("reused"))) in kept_records]
     if not rows:
         print("输入错误: 清单行全部被补跑行的 superseded 关系移除——没有可验收的作业；"
               "请使用覆盖本轮新提交与历史复用项的最新完整 evaluation.jsonl", file=sys.stderr)

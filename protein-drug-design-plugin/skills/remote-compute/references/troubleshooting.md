@@ -117,7 +117,16 @@ hy3 = `handoff-hy3-cd3e.md` · pdd = `handoff-pdd-plugin-dev.md`
 |---|---|---|
 | P1 补跑按作业名整组移除，吞掉另一候选的有效读数：A/B 共享前 2 个历史作业名 → B 单独 5/5、5 条读数、0.10、DROP；联合计划补跑 2 个重名 A 后 B 变 3/3、0.90、PASS、验收 True/True、几何缺 0；5 个全重名时 B 整行消失。同一输入同 seed 两条有效路径（独立复跑）也被一并删掉（5/5、0.10、DROP → 其余 2 条大读数丢失） | 用户 5 组对照表；本地复现（`/tmp/rc_verify/repro_p137.py` §1，核心 selftest [6g]）；v0.9.36 对照复现 N=2 B 3/3 0.90 PASS、N=5 KeyError 'B' | `superseded` 条目保存 `fingerprint` / `base_fingerprint`；`load_request_map` 按记录判断替代（不同输入不可互替、同输入不同路径的独立复跑保留、无路径旧行须输入指纹 / 引擎 / 协议 / 作业名 / seed 均可核实，资料不足拒绝含糊合并）；移除后重建分组并核对预期 seed 集合未被缩小（缺 seed 抛错并提示重新 `schedule`）。回归含 0 / 2 / 5 历史重名与同输入不同有效路径，断言 B 与单独评估一致 |
 | P2 同一路径完整登记与缺哈希登记合并抛 `TypeError`：配对登记一条有有效哈希、另一条 `pae_sha256` 缺失 / null / 空串 → 两种缓存顺序与两种行顺序都在 `sorted(regs)` 混排 str 与 None 时失败；summary 哈希矛盾仍能中止 | 用户对照表；本地复现（`repro_p137.py` §2，核心 [6g]） | `_hash_state(row, key)` 区分缺键 / null / 空串 / 格式非法 / 有效哈希；配套文件冲突集合用字符串三元组格式化（不再比较不同类型）；缺失哈希不参与评估，无关有效记录保留；summary 的 `fatal` 仍优先处理并中止 |
-| P2 身份未核实，异常文件可填补跑结果：真实 seed 1000 登记改成 1001 且缺 `pae_sha256`（或再改缓存 ipTM）/ 同错误但 `engine_key` 缺失或为未知引擎 → 补跑返回前 `label` 只扫空新目录 PENDING 4 条，扫共同父目录 OK / PASS 5 条、geometry 4/5；补跑标识 0 | 用户对照表；本地复现（`repro_p137.py` §3，核心 [6g]、selftest_rc A24） | `_row_problem` 收集式返回，身份核对与文件可用性分开：`iptm` / 配套文件异常不再提前返回，任一异常都执行布局核对；`engine_key` 缺失 / 未知给出明确诊断并按不可信隔离；异常路径写入 `superseded` 供打标 / 几何排除；补跑返回前两种扫描范围（含 `accept_check.py --need 1`）均 PENDING（0/1），补齐后 5/5 PASS、1/1、几何 PASS |
+| P2 身份未核实，异常文件可填补跑结果：真实 seed 1000 登记改成 1001 且缺 `pae_sha256`（或再改缓存 ipTM）/ 同错误但 `engine_key` 缺失或为未知引擎 → 补跑返回前 `label` 只扫空新目录 PENDING 4 条，扫共同父目录 OK / PASS 5 条、geometry 4/5；补跑标识 0 | 用户对照表；本地复现（`repro_p137.py` §3，核心 [6g]、selftest_rc A24） | `_row_problem` 收集式返回，身份核对与文件可用性分开：`iptm` / 配套文件异常不再提前返回，任一异常都执行布局核对；`engine_key` 缺失 / 未知给出明确诊断并按不可信隔离；异常路径写入 `superseded` 供打标 / 几何排除；补跑返回前两种扫描范围（验收回执 `n_new=1, n_ok=0`）均 PENDING（0/1），补齐后 5/5 PASS、1/1、几何 PASS |
+
+### 0k. v0.9.37 复核新增（2026-12-16，用户复查 §1–§4）
+
+| 发现 | 证据 | 落点 |
+|---|---|---|
+| P1 一条缓存同时有错误 seed 和非法字段类型（`pae_sha256=null` / `iptm` 字符串 / `engine_key=[]`），扫描范围含旧结果：无新回传，验收仍 1/1，打标 5/5 PASS、几何 5/5 缺 0。单项错误（仅 seed 错位 / 仅 null / 错位 + 删键）都有补跑标识且 PENDING 4/5，唯独「错位 + null」无标识 | 用户对照表；用户回归脚本 `test_01_pending`（v0.9.37 失败 1/8）；核心 selftest [6h] ① 六种变体；selftest_rc A24 四种变体 | `_read_cache_rows` 结构损坏 / 类型异常早退分支带 `untrusted_identity=True, identity_verified=False`；`_row_problem` 返回正面核实标记 `identity_verified`（布局核对作业名与 seed 一致才 True）；调度器只凭它按 seed 归属，其余按输入指纹隔离并写 `superseded`。补跑前两种扫描范围 label/geometry PENDING 4/5、accept 0/1；补齐后 5/5、1/1 |
+| P2 同一路径有完整登记与损坏副本（`seed=null`），同输入另有 seed 要提交：新作业已全部收齐，打标 / 几何仍 4/5（甲乙两种顺序一致） | 用户对照表；`test_03_overlap`（v0.9.37 失败 2/3）；核心 [6h] ② | `_judge_copies_of_verified`：对同一规范化路径的全部来源一次判定——已核验登记的来源 / 布局 / 哈希齐全且坏副本无相矛盾的有效证据 → `duplicate_of_verified=True`，只隔离坏副本；指纹 / summary 哈希格式有效却不同 → `fatal` 来源冲突中止；调度器跳过坏副本，写计划前核对复用路径 ∩ 隔离路径 = ∅ |
+| P2 旧提交 + 补跑 + 同名独立复跑三份清单合并：验收 1/2 退出 1（两种顺序），核心打标 5/5、6 读数 | 用户对照表；`test_02_manifest_union`（v0.9.37 失败 2/5）；核心 [6h] ③；selftest_rc A25 五种顺序 × 两种扫描范围 | `accept_check.py` 按来源文件 + 行号 + 复用身份回选 `load_request_map` 实际保留的每一行（`pae_required` / `pae_run_flag` 原样保留），不再按四元组回选原始行 |
+| P3 文档写 `accept_check.py --need 1`：参数错误退出 2（`--need` 只接受 summary / struct / ipsae 打包档位） | 用户本地执行；五处文档 | 统一改为「验收回执 `n_new=1, n_ok=0`、退出 1；`--need` 是打包档位」（README 中英 / 核心 README / SKILL / 本表） |
 
 ## A. 连接与环境
 

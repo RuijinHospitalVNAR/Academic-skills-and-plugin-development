@@ -434,10 +434,12 @@ def _summary_problem(row: Dict[str, Any], result: str, summary_sha: Optional[str
 
 def _row_problem(row: Dict[str, Any], result: str, engines: Optional[Dict[str, Dict[str, Any]]],
                  summary_sha: Optional[str]) -> Optional[tuple]:
-    """单条登记记录的体检：None = 可用；否则 (kind, reason, untrusted_identity)。
+    """单条登记记录的体检：None = 可用；否则 (kind, reason, untrusted_identity, identity_verified)。
 
     kind ∈ recoverable / fatal；第三项标记「登记的作业名 / 引擎 / seed 不可信」（v0.9.36 P2-§4.2；
-    v0.9.37 P2-§3）：调度端不得用它为补跑指定 seed 归属。
+    v0.9.37 P2-§3）：调度端不得用它为补跑指定 seed 归属。第四项是**正面核实**标记（v0.9.38 P1）：只有
+    按当前引擎布局重新解析、且登记的作业名与 seed 都与布局一致时为 True——调度端只凭这一项（而不是
+    「没有发现不可信」）允许按 seed 精确归属；未做布局核对（engines=None）或任何提前返回的分支都是 False。
 
     **身份核对与文件可用性分开记录**（v0.9.37 P2-§3）：收集全部可恢复问题（以「；」连接），任一异常都
     继续执行布局身份核对——修复前在 iptm 不一致 / 摘要不可读 / 作业名错配 / 配套文件问题处提前返回，跳过
@@ -455,6 +457,7 @@ def _row_problem(row: Dict[str, Any], result: str, engines: Optional[Dict[str, D
     """
     problems: List[str] = []
     untrusted = False
+    verified = False
     why = _summary_problem(row, result, summary_sha)
     if why is not None:
         problems.append(why[1])
@@ -517,11 +520,14 @@ def _row_problem(row: Dict[str, Any], result: str, engines: Optional[Dict[str, D
                 mm = rec["name_mismatch"]
                 problems.append(f"作业名错配：目录 {mm['dir_job']!r} ≠ 文件名 {mm['file_job']!r}")
                 untrusted = True
-            if rec.get("job") != row.get("job_name") or int(rec["seed"]) != int(row["seed"]):
+            job_ok = rec.get("job") == row.get("job_name") and int(rec["seed"]) == int(row["seed"])
+            if not job_ok:
                 problems.append(
                     f"登记的作业名 / seed 与实际布局解析不一致（登记 {row.get('job_name')!r} seed "
                     f"{row.get('seed')}，解析到 {rec.get('job')!r} seed {rec.get('seed')}）——归属不明，隔离该路径")
                 untrusted = True
+            # 布局核实通过（目录作业名 = 文件名作业名 = 登记作业名，seed 一致）才允许按 seed 精确归属
+            verified = job_ok and not rec.get("name_mismatch")
             if st and st != _abs_or_none(rec.get("structure")):
                 problems.append(f"登记的结构不是当前布局会认领的结构（登记 {st}，布局解析到 "
                                 f"{rec.get('structure')}）")
@@ -530,7 +536,7 @@ def _row_problem(row: Dict[str, Any], result: str, engines: Optional[Dict[str, D
                                 f"{rec.get('full_data')}）")
     if not problems:
         return None
-    return "recoverable", "；".join(problems), untrusted
+    return "recoverable", "；".join(problems), untrusted, verified
 
 
 def _read_cache_rows(paths: List[str]) -> tuple:
@@ -552,20 +558,27 @@ def _read_cache_rows(paths: List[str]) -> tuple:
             for n, line in enumerate(fh, 1):
                 if not line.strip():
                     continue
+                # **身份未经核验是默认状态**（v0.9.38 P1）：行结构损坏 / 缺字段 / 类型异常的记录没有走过布局
+                # 核对，一律带 untrusted_identity=True、identity_verified=False——修复前这些早退分支不带该标记，
+                # 调度器按其自报 seed 归属（seed 被改成 1001 且 pae_sha256=null 的行被挂到已有有效结果的 1001
+                # 上），真正要补的 1000 沿用旧作业名且无补跑标识，旧文件在补跑前就能让验收 / 打标 / 几何通过
                 try:
                     row = json.loads(line)
                 except ValueError as e:
                     problems.append({**_cache_base(path, n, {}), "kind": "recoverable",
-                                     "reason": f"行不是 JSON: {e}"})
+                                     "reason": f"行不是 JSON: {e}",
+                                     "untrusted_identity": True, "identity_verified": False})
                     continue
                 if not isinstance(row, dict):
                     problems.append({**_cache_base(path, n, {}), "kind": "recoverable",
-                                     "reason": "行不是 JSON 对象"})
+                                     "reason": "行不是 JSON 对象",
+                                     "untrusted_identity": True, "identity_verified": False})
                     continue
                 base = _cache_base(path, n, row)
                 missing = [k for k in _CACHE_REQUIRED if k not in row]
                 if missing:
-                    problems.append({**base, "kind": "recoverable", "reason": f"行缺少必需字段: {missing}"})
+                    problems.append({**base, "kind": "recoverable", "reason": f"行缺少必需字段: {missing}",
+                                     "untrusted_identity": True, "identity_verified": False})
                     continue
                 bad: List[str] = []
                 for key in ("fingerprint", "base_fingerprint", "result_path", "job_name"):
@@ -594,7 +607,8 @@ def _read_cache_rows(paths: List[str]) -> tuple:
                     bad.append(f"format_version（{type(row.get('format_version')).__name__}）")
                     fv = None
                 if bad:
-                    problems.append({**base, "kind": "recoverable", "reason": f"字段类型非法: {bad}"})
+                    problems.append({**base, "kind": "recoverable", "reason": f"字段类型非法: {bad}",
+                                     "untrusted_identity": True, "identity_verified": False})
                     continue
                 if fv != FORMAT_VERSION:
                     continue  # 旧规则指纹：不可能匹配，跳过（不算问题）
@@ -648,6 +662,10 @@ def _scan_cache(paths: List[str], engines: Optional[Dict[str, Dict[str, Any]]] =
         不同路径的独立重复测量照常保留。
     问题分两类：`recoverable` 只隔离这一条，其余照常复用；`fatal` 整批中止。raise_fatal=True 时遇到
     fatal 直接抛 ValueError（load_cache 口径）；False 时照实记进问题列表（audit_cache 只读口径，不抛异常）。
+    **身份未经核验是默认状态**（v0.9.38 P1）：每条问题记录都带 `identity_verified`——只有按当前布局核实
+    作业名与 seed 都一致的记录为 True，调度端只凭它按 seed 精确归属；结构损坏 / 类型异常 / 配套文件冲突
+    等提前返回的分支一律 False 并标 `untrusted_identity=True`。同一路径既有已核验登记又有坏副本时按
+    `_judge_copies_of_verified` 判定（v0.9.38 P2-§2）。
     """
     items, problems = _read_cache_rows(paths)
     groups: Dict[str, List[Dict[str, Any]]] = {}
@@ -688,7 +706,7 @@ def _scan_cache(paths: List[str], engines: Optional[Dict[str, Dict[str, Any]]] =
             msg = f"同一结果 {result} 的登记作业名 / seed 不一致（{ident}；来源: {srcs}）——保守隔离该路径"
             for it in group:
                 problems.append({**it["base"], "kind": "recoverable", "reason": msg,
-                                 "untrusted_identity": True})
+                                 "untrusted_identity": True, "identity_verified": False})
             continue
         # ③ 配套文件登记冲突 → 保守隔离 + 审计记录（v0.9.37 P2-§2：先区分缺失 / null / 空串 / 格式非法 /
         #    有效哈希，诊断与排序全部用字符串——修复前同一路径「完整登记 + 缺哈希登记」合并时
@@ -709,7 +727,9 @@ def _scan_cache(paths: List[str], engines: Optional[Dict[str, Dict[str, Any]]] =
         if conflicts:
             msg = f"同一 summary 的配套文件登记冲突（{'；'.join(conflicts)}；来源: {srcs}）——保守隔离该路径"
             for it in group:
-                problems.append({**it["base"], "kind": "recoverable", "reason": msg})
+                # 这组登记没有走过布局核对：身份未经核验（v0.9.38 P1）
+                problems.append({**it["base"], "kind": "recoverable", "reason": msg,
+                                 "untrusted_identity": True, "identity_verified": False})
             continue
         # ④ 逐行完整核对（iptm / 作业名错配 / 配套文件 / 布局）
         verdicts = [(it, _row_problem(it["row"], result, engines, summary_sha)) for it in group]
@@ -718,14 +738,61 @@ def _scan_cache(paths: List[str], engines: Optional[Dict[str, Dict[str, Any]]] =
             for it, why in verdicts:
                 if why is not None:
                     problems.append({**it["base"], "kind": why[0], "reason": why[1],
-                                     "untrusted_identity": bool(why[2])})
+                                     "untrusted_identity": bool(why[2]),
+                                     "identity_verified": bool(why[3])})
             continue
         # 相容的多条登记：优先采用已通过核验且配套文件齐全的一条，只计一次（与传入顺序 / 行顺序无关）
         best = max(ok, key=lambda pair: (len(pair[1]),
                                          str(pair[1].get("full_data", ("", ""))[1] or ""),
                                          str(pair[1].get("structure", ("", ""))[1] or "")))
         usable.setdefault(best[0]["row"]["fingerprint"], []).append(best[0]["row"])
+    _judge_copies_of_verified(usable, problems, raise_fatal=raise_fatal)
     return usable, problems
+
+
+def _judge_copies_of_verified(usable: Dict[str, List[Dict[str, Any]]], problems: List[Dict[str, Any]], *,
+                              raise_fatal: bool) -> None:
+    """同一规范化路径既有**已核验的完整登记**又有结构损坏的副本时，先对这条路径的所有来源作一次判定
+    （v0.9.38 P2-§2）。
+
+    修复前：坏副本（如 `seed=null`）在结构检查处被隔离并按输入指纹写进同 base 新提交行的 `superseded`，
+    排除路径集合跨 seed 生效，同一路径上**已核验的复用记录**被打标 / 几何一并跳过——新作业全部收齐后仍 4/5。
+      * 坏副本的输入指纹 / 基础指纹 / summary 哈希若**格式有效却与已核验登记不同** → 来源冲突，按现有严重
+        冲突规则 `fatal` 中止（结构损坏不得把原本会中止的矛盾降级成局部隔离）；
+      * 其余（字段相同、缺失或格式非法——没有相矛盾的有效证据）→ 只隔离这条坏副本
+        （`duplicate_of_verified=True`）：路径照常复用，不进 `superseded`、不排除。
+    """
+    verified: Dict[str, Dict[str, Any]] = {}
+    for rows in usable.values():
+        for row in rows:
+            rp = _abs_or_none(row.get("result_path"))
+            if rp:
+                verified[rp] = row
+    if not verified:
+        return
+    for p in problems:
+        rp = _abs_or_none(p.get("result_path")) if isinstance(p.get("result_path"), str) else None
+        if not rp or rp not in verified:
+            continue
+        v = verified[rp]
+        conflicts = []
+        for label, mine, theirs in (("输入指纹", p.get("fingerprint"), v.get("fingerprint")),
+                                    ("基础指纹", p.get("base_fingerprint"), v.get("base_fingerprint"))):
+            if isinstance(mine, str) and mine and mine != theirs:
+                conflicts.append(f"{label} {mine[:12]}… ≠ 已核验登记 {str(theirs)[:12]}…")
+        sha = p.get("result_sha256")
+        if _sha_ok(sha) and sha.lower() != str(v.get("result_sha256")).lower():
+            conflicts.append("summary 哈希 ≠ 已核验登记（内容来源冲突）")
+        where = f"{p.get('cache')}:{p.get('line')}"
+        if conflicts:
+            msg = (f"同一结果 {rp} 的损坏登记（{where}：{p.get('reason')}）与已核验的完整登记矛盾"
+                   f"（{'；'.join(conflicts)}）——来源冲突，必须中止")
+            p.update(kind="fatal", reason=msg, untrusted_identity=True, identity_verified=False)
+            if raise_fatal:
+                raise ValueError(msg)
+            continue
+        p["duplicate_of_verified"] = True
+        p["reason"] = (f"{p.get('reason')}；该路径另有已核验的完整登记（{where}），只隔离这条坏副本，路径不排除")
 
 
 def load_cache(paths: List[str], *, problems: Optional[List[Dict[str, Any]]] = None,
@@ -758,7 +825,10 @@ def audit_cache(paths: List[str], engines: Optional[Dict[str, Dict[str, Any]]] =
         已核验的 summary 不一致、作业名错配、登记的 full_data / 结构缺失 · 哈希变化 · 无效 · 不是当前布局会
         认领的文件、行格式损坏 / 字段类型非法、同一路径的作业名或配套文件登记冲突）：调用方**只隔离这一条
         （或这一条路径）**，正常缓存继续复用——不为升级重跑全部历史批次；
-      * `kind=fatal`——必须整批中止（同路径多个指纹、任一有效登记的 summary 哈希与现文件矛盾、缓存文件读不到）。
+      * `kind=fatal`——必须整批中止（同路径多个指纹、任一有效登记的 summary 哈希与现文件矛盾、缓存文件读不到、
+        同一路径的损坏副本与已核验登记指纹 / 哈希矛盾）；
+      * `identity_verified`——按当前布局核实过作业名与 seed（调度端只凭它精确归属；v0.9.38 P1）；
+        `duplicate_of_verified=True`——坏副本，其路径另有已核验的完整登记，只隔离这一条、路径不排除（v0.9.38 P2-§2）。
     检查项与 `load_cache` 完全同源（同一趟扫描），读不到的行也照实报告，**不抛异常**（类型异常转成诊断）。
     """
     return _scan_cache(paths, engines, raise_fatal=False)[1]

@@ -709,27 +709,90 @@ def group_accept(tmp: str) -> None:
                                 results_glob=os.path.join(root_t, "**", "*summary_confidence_sample_0.json"),
                                 requests=[plan_t["requests"]])["cache"]
     rows_cache = [json.loads(l) for l in open(cache_t) if l.strip()]
-    rows_cache[0]["seed"] = 1001 if rows_cache[0]["seed"] != 1001 else 1002
-    rows_cache[0].pop("pae_sha256", None)
-    bad_cache = os.path.join(tmp, "cache_t_bad.jsonl")
-    with open(bad_cache, "w") as fh:
-        for r in rows_cache:
-            fh.write(json.dumps(r) + "\n")
-    plan_t2 = SCH.plan(scn_t, cand_t, os.path.join(tmp, "plan_t2"), protocol="s05", cache_paths=[bad_cache])
-    ev_t = plan_t2["evaluation"]
-    new_t = next(r for r in (json.loads(l) for l in open(ev_t) if l.strip()) if not r["reused"])
-    new_root = pathlib.Path(tmp, "rootTnew")
-    new_root.mkdir(exist_ok=True)
-    rc, j, err = run(s_t, ev_t, str(new_root))
-    check(g, "身份异常补跑返回前（空新目录）→ 0/1，退出码 1",
-          rc == 1 and j is not None and j["n_new"] == 1 and j["n_ok"] == 0, (rc, j, err))
-    rc, j, err = run(s_t, ev_t, str(root_t), "--allow-extra")
-    check(g, "身份异常补跑返回前（共同父目录含旧异常文件）→ 0/1，退出码 1（旧文件不得顶替）",
-          rc == 1 and j is not None and j["n_new"] == 1 and j["n_ok"] == 0, (rc, j, err))
-    result(new_root, new_t["job_name"], new_t["seed"], cif=True, pae="good")
-    rc, j, err = run(s_t, ev_t, str(new_root))
-    check(g, "身份异常补齐后 → 1/1，退出码 0",
-          rc == 0 and j is not None and j["n_new"] == 1 and j["n_ok"] == 1, (rc, j, err))
+    # A24 扩展（v0.9.38 P1）：结构损坏 / 类型异常的早退分支（显式 null / iptm 字符串 / engine_key 空数组）
+    # 与删键一样不得按自报 seed 归属——修复前只有删键那条带补跑标识，null 那条旧文件可顶替
+    for v_name, v_mut, v_pop in (("删哈希键", {}, ("pae_sha256",)),
+                                 ("哈希 null", {"pae_sha256": None}, ()),
+                                 ("iptm 存成字符串", {"iptm": "0.9"}, ("pae_sha256",)),
+                                 ("engine_key 空数组", {"engine_key": []}, ())):
+        rows_v = [dict(r) for r in rows_cache]
+        rows_v[0]["seed"] = 1001 if rows_v[0]["seed"] != 1001 else 1002
+        for k, v in v_mut.items():
+            rows_v[0][k] = v
+        for k in v_pop:
+            rows_v[0].pop(k, None)
+        bad_cache = os.path.join(tmp, f"cache_t_bad_{len(v_mut)}_{len(v_pop)}.jsonl")
+        with open(bad_cache, "w") as fh:
+            for r in rows_v:
+                fh.write(json.dumps(r) + "\n")
+        plan_t2 = SCH.plan(scn_t, cand_t, os.path.join(tmp, f"plan_t2_{len(v_mut)}_{len(v_pop)}"),
+                           protocol="s05", cache_paths=[bad_cache])
+        ev_t = plan_t2["evaluation"]
+        new_t = next(r for r in (json.loads(l) for l in open(ev_t) if l.strip()) if not r["reused"])
+        check(g, f"{v_name}：新提交带补跑标识并点名异常旧路径",
+              bool(new_t.get("resubmit_tag")) and bool(new_t.get("superseded")), new_t)
+        new_root = pathlib.Path(tmp, "rootTnew")
+        new_root.mkdir(exist_ok=True)
+        rc, j, err = run(s_t, ev_t, str(new_root))
+        check(g, f"{v_name}：补跑返回前（空新目录）→ 0/1，退出码 1",
+              rc == 1 and j is not None and j["n_new"] == 1 and j["n_ok"] == 0, (rc, j, err))
+        rc, j, err = run(s_t, ev_t, str(root_t), "--allow-extra")
+        check(g, f"{v_name}：补跑返回前（共同父目录含旧异常文件）→ 0/1，退出码 1（旧文件不得顶替）",
+              rc == 1 and j is not None and j["n_new"] == 1 and j["n_ok"] == 0, (rc, j, err))
+        result(new_root, new_t["job_name"], new_t["seed"], cif=True, pae="good")
+        rc, j, err = run(s_t, ev_t, str(new_root))
+        check(g, f"{v_name}：补齐后 → 1/1，退出码 0",
+              rc == 0 and j is not None and j["n_new"] == 1 and j["n_ok"] == 1, (rc, j, err))
+        shutil.rmtree(new_root)
+
+    # A25 多份清单合并（v0.9.38 P2-§3）：旧提交 + 补跑 + 同名独立复跑三份调度器原生清单合并时，验收只要求
+    # 本轮补跑的 1 份（修复前按四元组回选原始行，独立复跑让原键继续存在，被替代的旧提交重新进入待回传集合 → 1/2）
+    rows_all = [json.loads(l) for l in open(cache_t) if l.strip()]
+    four = os.path.join(tmp, "four.jsonl")
+    with open(four, "w") as fh:
+        for r in rows_all:
+            if r["seed"] != rows_all[0]["seed"]:
+                fh.write(json.dumps(r) + "\n")
+    seed0 = rows_all[0]["seed"]
+    plan_f = SCH.plan(scn_t, cand_t, os.path.join(tmp, "plan_f"), protocol="s05", cache_paths=[four])
+    scope = pathlib.Path(tmp, "scopeT")            # 本用例独立的三份结果目录（共同父目录扫描范围只含它们）
+    indep = scope / "independent"
+    for r in (json.loads(l) for l in open(plan_f["requests"]) if l.strip()):
+        result(indep, r["job_name"], r["seed"], cif=True, pae="good")
+    c_other = identity.register(scn_t, os.path.join(tmp, "cache_other"), engine_key="primary", protocol="s05",
+                                results_glob=os.path.join(indep, "**", "*summary_confidence_sample_0.json"),
+                                requests=[plan_f["requests"]])["cache"]
+    plan_r = SCH.plan(scn_t, cand_t, os.path.join(tmp, "plan_r"), protocol="s05", cache_paths=[four, c_other])
+    prev = scope / "previous"
+    for r in (json.loads(l) for l in open(plan_f["requests"]) if l.strip()):
+        result(prev, r["job_name"], r["seed"], cif=True, pae="good")
+    c_orig = identity.register(scn_t, os.path.join(tmp, "cache_orig"), engine_key="primary", protocol="s05",
+                               results_glob=os.path.join(prev, "**", "*summary_confidence_sample_0.json"),
+                               requests=[plan_f["requests"]])["cache"]
+    job0 = json.loads(open(plan_f["requests"]).readline())["job_name"]
+    (pdir(prev, job0, seed0) / f"{job0}_full_data_sample_0.json").unlink()   # 只删本测试在临时目录生成的配套文件
+    plan_l = SCH.plan(scn_t, cand_t, os.path.join(tmp, "plan_l"), protocol="s05", cache_paths=[four, c_orig])
+    ev_l = plan_l["evaluation"]
+    new_l = next(r for r in (json.loads(l) for l in open(ev_l) if l.strip()) if not r["reused"])
+    latest_root = scope / "latest"
+    result(latest_root, new_l["job_name"], new_l["seed"], cif=True, pae="good")
+
+    def run_multi(scn: str, evs, root: str, *extra: str):
+        args = [item for ev in evs for item in ("--requests", ev)]
+        r = subprocess.run([sys.executable, ACCEPT, "--scenario", scn, *args, "--root", root,
+                            "--set", f"SELFTEST_TMP={tmp}", "--json", *extra], capture_output=True, text=True)
+        return r.returncode, (json.loads(r.stdout) if r.stdout.strip().startswith("{") else None), r.stderr[-300:]
+
+    for tag, evs in (("仅补跑", [ev_l]), ("首次提交+补跑", [plan_f["evaluation"], ev_l]),
+                     ("补跑+独立复跑", [ev_l, plan_r["evaluation"]]),
+                     ("首次提交+补跑+独立复跑", [plan_f["evaluation"], ev_l, plan_r["evaluation"]]),
+                     ("独立复跑+补跑+首次提交", [plan_r["evaluation"], ev_l, plan_f["evaluation"]])):
+        rc, j, err = run_multi(s_t, evs, str(latest_root))
+        check(g, f"清单合并「{tag}」→ 只要求回传本轮补跑 1 份：1/1，退出码 0",
+              rc == 0 and j is not None and j["n_new"] == 1 and j["n_ok"] == 1, (rc, j, err))
+        rc, j, err = run_multi(s_t, evs, str(scope), "--allow-extra")
+        check(g, f"清单合并「{tag}」扫共同父目录 → 仍 1/1，退出码 0（旧作业不再多算）",
+              rc == 0 and j is not None and j["n_new"] == 1 and j["n_ok"] == 1, (rc, j, err))
 
 # ===================================================================== B. pack / recv
 def group_archive(tmp: str) -> None:
