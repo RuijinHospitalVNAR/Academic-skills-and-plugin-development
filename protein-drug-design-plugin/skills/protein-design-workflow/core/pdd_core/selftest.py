@@ -48,7 +48,7 @@ import os
 import re
 import shutil
 import tempfile
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from . import calibration, engine_inputs, geometry, labeling, schema
 from .scenario import Scenario, ScenarioError
@@ -2871,11 +2871,12 @@ def _test_ipsae() -> None:
         req_r0 = [json.loads(line) for line in open(plan_r0["requests"], encoding="utf-8") if line.strip()]
         bfp_r = req_r0[0]["base_fingerprint"]
         by_seed_a = {r["seed"]: r for r in rows_a}
+        fp_by_seed = {r["seed"]: r["fingerprint"] for r in req_r0}   # 真实的逐 seed 指纹（64 位十六进制；v0.9.39）
         legacy_cache = os.path.join(tmp, "legacy_cache.jsonl")
         with open(legacy_cache, "w", encoding="utf-8") as fh:
             for s in range(1000, 1005):
                 ra = by_seed_a[s]
-                fh.write(json.dumps({**req_r0[0], "seed": s, "fingerprint": f"{bfp_r[:24]}-{s}",
+                fh.write(json.dumps({**req_r0[0], "seed": s, "fingerprint": fp_by_seed[s],
                                      "job_name": ra["job_name"],   # 登记的作业名必须与结果文件的作业一致（v0.9.36 布局核对）
                                      "format_version": identity.FORMAT_VERSION, "iptm": 0.9,
                                      "result_path": ra["result_path"], "result_sha256": ra["result_sha256"]},
@@ -3682,7 +3683,7 @@ def _test_supersession_and_identity_trust() -> None:
             mine = [p for p in probs if p.get("result_path") == rows_good3[0]["result_path"]]
             assert len(mine) >= 1 and all(p.get("kind") == "recoverable" for p in mine) \
                 and any(p.get("untrusted_identity") for p in mine), (name, mine)
-            pp = scheduling.plan(scn, cand("A", "A"), os.path.join(tmp, f"s3_p{idx}"), protocol="s05",
+            pp = scheduling.plan(scn, cand("A", "A"), os.path.join(tmp, f"s3_var{idx}"), protocol="s05",
                                  cache_paths=[cpath])
             ev = jsonl(pp["evaluation"])
             new3 = [r for r in ev if not r["reused"]]
@@ -3910,14 +3911,253 @@ def _test_identity_default_unverified() -> None:
             jm = labeling.load_request_map(reqs, scn=scn)
             n_new = sum(1 for meta in jm.values() for r in meta["rows"] if not r["reused"])
             assert n_new == 1, (tag, n_new)            # 旧提交行已移除，只剩本轮补跑的 1 条新提交
-            assert (labeling.superseded_paths(jm) == {os.path.abspath(os.path.expanduser(
+            # 排除集合按物理文件身份记（v0.9.39 P1-§2）
+            assert labeling.superseded_paths(jm) == {identity.file_key(
                         os.path.join(prev, "primary_out", "g0", job0, "seed_1000", "predictions",
-                                     f"{job0}_summary_confidence_sample_0.json")))}), (tag, labeling.superseded_paths(jm))
+                                     f"{job0}_summary_confidence_sample_0.json"))}, (tag, labeling.superseded_paths(jm))
             out = label_one(globs_m, reqs)
             assert out["n_seeds"] == 5 and out["n_expected_seeds"] == 5 and out["n_readings"] == n_read \
                 and out["median_iptm"] == 0.90 and out["s05"] == "PASS", (tag, out)
             g = geo_one(tmp, reqs)
             assert g["n_seeds"] == 5 and g["n_missing_results"] == 0 and g["geometry_status"] == "PASS", (tag, g)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+# ============================================================
+# 6i) 物理文件身份（软链接 / 硬链接别名）/ 双指纹归属核对 / 坏路径字段 / 复用输出目录 / 无效摘要格式（v0.9.39）
+# ============================================================
+def _test_physical_identity_and_fingerprint_checks() -> None:
+    from . import identity, scheduling
+    tmp = tempfile.mkdtemp(prefix="pdd_phys_")
+    try:
+        chains = {"A": 30, "B": 30}
+        seeds = [1000, 1001, 1002, 1003, 1004]
+        d = _synthetic_scenario_dict()
+        d["gates"] = {"s05": {"discard": 0.5, "review": 0.8, "source": "manual"}, "s1": {"source": "s00"}}
+        scn = Scenario.load(_write_scene(tmp, d), overrides={"SELFTEST_TMP": tmp})
+        thr = {"scenario": "selftest-demo", "engine_key": "primary",
+               "protocol": {"name": "s05", "seeds": seeds}, "status": "ready", "accepted": True,
+               "thresholds": {"s05_discard": {"value": 0.5}, "s05_review": {"value": 0.8},
+                              "s1_pool_floor": {"value": 0.4}, "s1_axis2_highconf": {"value": 0.6}}}
+        engines = {k: scn.engine(k) for k in scn.engines()}
+
+        def result(root: str, job: str, seed: int, iptm: float) -> str:
+            dd = os.path.join(root, "primary_out", "g0", job, f"seed_{seed}", "predictions")
+            os.makedirs(dd, exist_ok=True)
+            with open(os.path.join(dd, f"{job}_summary_confidence_sample_0.json"), "w", encoding="utf-8") as fh:
+                json.dump({"iptm": iptm, "ptm": iptm}, fh)
+            _write_mmcif(os.path.join(dd, f"{job}_sample_0.cif"), chains, gap=5.0)
+            fd = os.path.join(dd, f"{job}_full_data_sample_0.json")
+            _write_full_data(fd, chains, 0.3, 4.0)
+            return fd
+
+        def jsonl(path: str) -> List[Dict[str, Any]]:
+            with open(path, encoding="utf-8") as fh:
+                return [json.loads(line) for line in fh if line.strip()]
+
+        def dump(path: str, rows: List[Dict[str, Any]]) -> str:
+            with open(path, "w", encoding="utf-8") as fh:
+                for r in rows:
+                    fh.write(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n")
+            return path
+
+        def cand_file(name: str, letter: str) -> str:
+            p = os.path.join(tmp, f"{name}.csv")
+            with open(p, "w", encoding="utf-8") as fh:
+                fh.write(f"id,sequence\n{name},M" + letter * 109 + "\n")
+            return p
+
+        cand_a = cand_file("A", "A")
+        cand_b = cand_file("B", "G")
+
+        def summaries(root: str) -> str:
+            return os.path.join(root, "**", "*summary_confidence_sample_0.json")
+
+        def plan(name: str, cand: str = cand_a, caches: Optional[List[str]] = None) -> Dict[str, Any]:
+            return scheduling.plan(scn, cand, os.path.join(tmp, name), protocol="s05", cache_paths=caches or [])
+
+        def register(name: str, root: str, reqs: List[str]) -> str:
+            return identity.register(scn, os.path.join(tmp, name), engine_key="primary", protocol="s05",
+                                     results_glob=summaries(root), requests=reqs)["cache"]
+
+        def label_rows(globs, reqs) -> Dict[str, Dict[str, Any]]:
+            return {r["candidate"]: r for r in labeling.label(scn, thr, globs, requests=reqs)}
+
+        def geo_rows(root: str, reqs) -> Dict[str, Dict[str, Any]]:
+            recs = geometry.collect_records(scn, root, requests=reqs)
+            _, summ = geometry.evaluate_batch(scn, recs)
+            return {r["candidate"]: r for r in summ}
+
+        # 基线：A 的 5 个 seed（H，0.90）
+        p0 = plan("p0")
+        rows0 = jsonl(p0["requests"])
+        root_h = os.path.join(tmp, "rootH")
+        for r in rows0:
+            result(root_h, r["job_name"], r["seed"], 0.90)
+        c_h = register("cH", root_h, [p0["requests"]])
+        good = jsonl(c_h)
+        assert identity.audit_cache([c_h], engines=engines) == []
+        # L：独立文件、同作业名、低读数 0.05
+        root_l = os.path.join(tmp, "rootL")
+        for r in rows0:
+            result(root_l, r["job_name"], r["seed"], 0.05)
+        c_l = register("cL", root_l, [p0["requests"]])
+        # 软链接目录 → 同一物理文件；硬链接副本 → 同一物理文件；H2：独立生成且同值（真正独立的重复测量）
+        alias = os.path.join(tmp, "aliasH")
+        os.symlink(root_h, alias)
+        c_s = register("cS", alias, [p0["requests"]])
+        hard = os.path.join(tmp, "hardH")
+        shutil.copytree(root_h, hard, copy_function=os.link)
+        c_hd = register("cHd", hard, [p0["requests"]])
+        root_h2 = os.path.join(tmp, "rootH2")
+        for r in rows0:
+            result(root_h2, r["job_name"], r["seed"], 0.90)
+        c_h2 = register("cH2", root_h2, [p0["requests"]])
+        phys = set()
+        for r in jsonl(c_h):
+            st = os.stat(r["result_path"])
+            phys.add((st.st_dev, st.st_ino))
+        assert len(phys) == 5
+
+        # ---- ① 别名只算一份；独立同值读数保留（v0.9.39 P1-§2）----
+        # 修复前按绝对路径字符串分组 / 去重：H 经别名再登记一次就被当成独立读数计两次（10 → 15，中位 0.475 → 0.90，DROP → PASS）
+        for k, (paths, n_expect) in enumerate((([c_h, c_l], 10), ([c_h, c_h, c_l], 10), ([c_h, c_s, c_l], 10),
+                                               ([c_l, c_s, c_h], 10), ([c_h, c_hd, c_l], 10), ([c_h, c_h2, c_l], 15))):
+            pp = plan(f"alias{k}", caches=paths)
+            assert pp["evaluation_reused_jobs"] == n_expect and pp["submissions"] == 0, (k, pp)
+            ev = jsonl(pp["evaluation"])
+            phys_eval = set()
+            for r in ev:
+                st = os.stat(r["result_path"])
+                phys_eval.add((st.st_dev, st.st_ino))
+            assert len(phys_eval) == n_expect, (k, len(phys_eval))
+            out = label_rows([summaries(root_l)], [pp["evaluation"]])["A"]        # 只扫新目录，复用行并入读取
+            median, verdict = (0.475, "DROP") if n_expect == 10 else (0.90, "PASS")
+            assert out["n_seeds"] == 5 and out["n_expected_seeds"] == 5 and out["n_readings"] == n_expect \
+                and abs(out["median_iptm"] - median) < 1e-9 and out["s05"] == verdict, (k, out)
+            # 重叠 glob（真实目录 + 软链接目录 + 硬链接目录）不得重复计数
+            out2 = label_rows([summaries(root_h), summaries(alias), summaries(hard), summaries(root_l)], [pp["evaluation"]])["A"]
+            assert out2["n_readings"] == n_expect, (k, out2)
+            g = geo_rows(alias, [pp["evaluation"]])["A"]
+            assert g["n_seeds"] == 5 and g["n_missing_results"] == 0 and g["geometry_status"] == "PASS", (k, g)
+
+        # ---- ② 基础指纹错配：两道检查（v0.9.39 P1-§3）----
+        p_b = plan("pB", cand=cand_b)
+        rows_b = jsonl(p_b["requests"])
+        root_b = os.path.join(tmp, "rootB")
+        for r in rows_b:
+            result(root_b, r["job_name"], r["seed"], 0.90)
+        b_all = jsonl(register("cB", root_b, [p_b["requests"]]))
+        b4 = dump(os.path.join(tmp, "b4.jsonl"), [r for r in b_all if r["seed"] != 1000])
+        exp_b = next(r for r in rows_b if r["seed"] == 1000)
+        a_rec = next(r for r in good if r["seed"] == 1000)
+        assert a_rec["fingerprint"] != exp_b["fingerprint"]
+        c_first = dump(os.path.join(tmp, "first.jsonl"), [a_rec])
+        wrong = dict(a_rec, base_fingerprint=exp_b["base_fingerprint"])
+        c_mixed = dump(os.path.join(tmp, "mixed.jsonl"), [wrong])
+        c_broken = dump(os.path.join(tmp, "broken.jsonl"), [dict(wrong, seed=None)])
+        c_other = dump(os.path.join(tmp, "other.jsonl"), [dict(wrong, fingerprint=exp_b["fingerprint"])])
+        for name, extra in (("clean", [c_first]), ("single", [c_mixed])):
+            pp = plan(f"fp_{name}", cand=cand_b, caches=[b4, *extra])
+            ev = jsonl(pp["evaluation"])
+            new = [r for r in ev if not r["reused"]]
+            assert pp["submissions"] == 1 and len(new) == 1 and new[0]["seed"] == 1000 \
+                and new[0]["fingerprint"] == exp_b["fingerprint"], (name, pp)
+            assert all(r["fingerprint"] == next(x for x in rows_b if x["seed"] == r["seed"])["fingerprint"]
+                       for r in ev), name                                     # B 的评估行不再混入 A 的指纹
+            if name == "single":
+                assert new[0].get("resubmit_tag") and new[0].get("superseded") \
+                    and new[0]["superseded"][0]["result_path"] == a_rec["result_path"], (name, new[0])
+            else:
+                assert pp["resubmitted_jobs"] == 0 and not new[0].get("superseded"), (name, new[0])
+            if name == "single":
+                audit = [a for a in pp["cache_audit"] if a.get("seed") == 1000]
+                assert len(audit) == 1 and "重算结果不一致" in audit[0]["reason"] \
+                    and audit[0]["cache"] == c_mixed, (name, pp["cache_audit"])
+            else:
+                assert pp["cache_audit"] == [], (name, pp["cache_audit"])
+            new_root = os.path.join(tmp, f"fpnew_{name}")
+            os.makedirs(new_root, exist_ok=True)
+            out = label_rows([summaries(new_root)], [pp["evaluation"]])["B"]
+            assert out["s05"] == "PENDING" and out["n_seeds"] == 4 and out["n_expected_seeds"] == 5 \
+                and out["n_readings"] == 4, (name, out)
+        for j, (paths, needle) in enumerate((([b4, c_first, c_mixed], "基础指纹"), ([b4, c_mixed, c_first], "基础指纹"),
+                                             ([b4, c_first, c_broken], "来源冲突"), ([b4, c_first, c_other], "输入指纹"))):
+            probs = identity.audit_cache(paths, engines=engines)
+            assert any(p.get("kind") == "fatal" and needle in p["reason"] for p in probs), (j, probs)
+            _expect_error(scheduling.plan, scn, cand_b, os.path.join(tmp, f"fpconf{j}"), protocol="s05",
+                          cache_paths=paths, needle="来源冲突", what=f"同物理结果指纹矛盾 {j}")
+
+        # ---- ③ 非字符串 result_path：原值留在审计、不进排除集合、保留补跑标识、补齐后可评估（v0.9.39 P2-§5）----
+        for i, bad in enumerate((123, ["x"], {"a": 1})):
+            rows_v = [dict(r) for r in good]
+            rows_v[0]["result_path"] = bad
+            cpath = dump(os.path.join(tmp, f"badpath{i}.jsonl"), rows_v)
+            probs = identity.audit_cache([cpath], engines=engines)
+            assert len(probs) == 1 and probs[0]["result_path"] == bad and "字段类型非法" in probs[0]["reason"], (bad, probs)
+            pp = plan(f"badpath{i}", caches=[cpath])
+            assert pp["submissions"] == 1 and pp["resubmitted_jobs"] == 1, (bad, pp)
+            new = [r for r in jsonl(pp["evaluation"]) if not r["reused"]]
+            assert len(new) == 1 and new[0].get("resubmit_tag"), (bad, new)
+            for e in new[0].get("superseded") or []:
+                assert not e.get("result_path") or isinstance(e["result_path"], str), (bad, e)
+            audit = [a for a in pp["cache_audit"] if a.get("result_path") == bad]
+            assert len(audit) == 1 and audit[0]["line"] == 1, (bad, pp["cache_audit"])
+            new_root = os.path.join(tmp, f"badnew{i}")
+            for r in new:
+                result(new_root, r["job_name"], r["seed"], 0.90)
+            for tag, globs in (("空新目录", [summaries(new_root)]), ("共同父目录", [summaries(root_h), summaries(new_root)])):
+                out = label_rows(globs, [pp["evaluation"]])["A"]
+                assert out["n_seeds"] == 5 and out["n_expected_seeds"] == 5 and out["n_readings"] == 5 \
+                    and out["s05"] == "PASS", (bad, tag, out)
+            g = geo_rows(new_root, [pp["evaluation"]])["A"]
+            assert g["n_seeds"] == 5 and g["n_missing_results"] == 0 and g["geometry_status"] == "PASS", (bad, g)
+        # 历史清单行 / superseded 条目里的坏路径：带文件与行号的诊断，不抛异常堆栈
+        pp_ok = plan("cleanplan")
+        rows_m = jsonl(pp_ok["evaluation"])
+        rows_m[0]["result_path"] = 123
+        bad_manifest = dump(os.path.join(tmp, "bad_manifest.jsonl"), rows_m)
+        _expect_error(labeling.load_request_map, [bad_manifest], scn, needle="不是字符串", what="历史清单坏路径")
+        rows_m2 = jsonl(pp_ok["evaluation"])
+        rows_m2[0]["superseded"] = [{"job_name": "x", "result_path": 123, "fingerprint": "f" * 64,
+                                    "base_fingerprint": "b" * 64}]
+        assert labeling.superseded_paths(labeling.load_request_map(
+            [dump(os.path.join(tmp, "bad_sup.jsonl"), rows_m2)], scn=scn)) == set()
+
+        # ---- ④ 复用输出目录：清单外旧任务直接拒绝；新目录照常（v0.9.39 P2-§4）----
+        c_four = dump(os.path.join(tmp, "four.jsonl"), [r for r in good if r["seed"] != 1000])
+        reuse_dir = os.path.join(tmp, "reuse_out")
+        first = scheduling.plan(scn, cand_a, reuse_dir, protocol="s05")
+        assert first["submissions"] == 5
+        for label, caches in (("复用 4 补 1", [c_four]), ("全部复用", [c_h])):
+            _expect_error(scheduling.plan, scn, cand_a, reuse_dir, protocol="s05", cache_paths=caches,
+                          needle="清单之外的旧任务", what=f"复用输出目录 {label}")
+        fresh = scheduling.plan(scn, cand_a, os.path.join(tmp, "fresh_out"), protocol="s05", cache_paths=[c_four])
+        assert fresh["submissions"] == 1
+        found = {os.path.abspath(p) for p in glob.glob(os.path.join(fresh["jobs"], "**", "*.json"), recursive=True)}
+        assert found == {os.path.abspath(r["input"]) for r in jsonl(fresh["requests"])}, found
+        # 同一目录、同一份缓存重跑（幂等）：作业名一致 → 不算残留
+        again = scheduling.plan(scn, cand_a, os.path.join(tmp, "fresh_out"), protocol="s05", cache_paths=[c_four])
+        assert again["submissions"] == 1
+
+        # ---- ⑤ 损坏副本的无效摘要：格式非法不算证据；有效且不同仍中止（v0.9.39 P3-§6）----
+        victim = next(r for r in good if r["seed"] == 1000)
+        for key in ("fingerprint", "base_fingerprint", "result_sha256"):
+            c_bad = dump(os.path.join(tmp, f"trunc_{key}.jsonl"), [dict(victim, seed=None, **{key: "truncated"})])
+            probs = identity.audit_cache([c_h, c_bad], engines=engines)
+            assert all(p.get("kind") == "recoverable" for p in probs) and any(p.get("duplicate_of_verified") for p in probs), \
+                (key, probs)
+            pp = plan(f"trunc_{key}", caches=[c_h, c_bad])
+            assert (pp["submissions"], pp["evaluation_reused_jobs"]) == (0, 5), (key, pp)
+        for j, conf in enumerate((dict(victim, seed=None, fingerprint="f" * 64),
+                                  dict(victim, seed=None, base_fingerprint="a" * 64),
+                                  dict(victim, seed=None, result_sha256="a" * 64))):
+            c_conf = dump(os.path.join(tmp, f"validdiff{j}.jsonl"), [conf])
+            probs = identity.audit_cache([c_h, c_conf], engines=engines)
+            assert any(p.get("kind") == "fatal" for p in probs), (j, probs)
+            _expect_error(scheduling.plan, scn, cand_a, os.path.join(tmp, f"validdiff{j}"), protocol="s05",
+                          cache_paths=[c_h, c_conf], needle="必须中止", what=f"有效但矛盾的摘要 {j}")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -4083,6 +4323,8 @@ def run(verbose: bool = True) -> int:
                         _test_supersession_and_identity_trust),
                        ("[6h] 身份未经核验为默认状态（类型异常早退不归属）/ 同路径坏副本不排除已核验登记 / 多清单合并按记录消费",
                         _test_identity_default_unverified),
+                       ("[6i] 物理文件身份（软链接 / 硬链接别名只算一份）/ 双指纹归属两道核对 / 坏路径字段不进排除集合 / 复用输出目录拒绝残留 / 无效摘要格式不算证据",
+                        _test_physical_identity_and_fingerprint_checks),
                        ("[7] AF3 MSA 内联与路径 / 落盘校验 / 内容指纹 / 对照按协议取 seeds", _test_af3_msa),
                        ("[8] 几何四态判定（缺读数/解析失败 → INCOMPLETE；补跑未齐 → PENDING；按输入指纹分组）",
                         _test_geometry_states),

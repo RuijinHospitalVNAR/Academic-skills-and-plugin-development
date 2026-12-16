@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import glob
 import hashlib
 import json
 import os
@@ -12,7 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from . import engine_inputs as E
 from . import results as R
 from .calibration import GATE_KEYS, SCHEDULING_GATE_KEYS, check_thresholds, scenario_thresholds  # noqa: F401  (GATE_KEYS 再导出)
-from .identity import fingerprints, job_fingerprint_tag, load_cache
+from .identity import file_key, fingerprints, fingerprints_for_seeds, job_fingerprint_tag, load_cache
 from .scenario import Scenario
 from .seqio import check_protein, read_fasta
 
@@ -160,7 +161,10 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
                 and p.get("result_path") and p.get("identity_verified"):
             superseded_by_seed[(str(p["base_fingerprint"]), int(seed_v))].append(p)
         else:
-            if p.get("base_fingerprint") and p.get("result_path"):
+            # 只有非空合法路径才进入按路径排除的集合（v0.9.39 P2-§5）：result_path 为数字 / 数组 / 对象的
+            # 损坏行仍保留在 cache_audit（原值 + 行号）并让本轮新提交带补跑标识，但不写进 superseded——
+            # 修复前原类型被原样写入清单，验收 1/1 之后 label / geometry 在路径函数上抛 TypeError
+            if p.get("base_fingerprint") and isinstance(p.get("result_path"), str) and p["result_path"]:
                 isolated_by_base[str(p["base_fingerprint"])].append(p)
             unattributed.append(p)
     fallback_tag = isolation_tag(unattributed) if unattributed else None
@@ -191,6 +195,7 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
     # evaluation = 已复用的历史作业 + 新提交作业 → label / geometry 的完整预期结果集合
     #              （只拿 requests 打标会把复用的 seed 漏掉：目标 5 个 seed、复用 1 个、提交 4 个 → 4/4）
     decisions, submissions, requests, evaluation = [], [], [], []
+    pending_inputs: List[Tuple[str, Dict[str, Any], Dict[str, Any]]] = []
     n_reused_rows = 0
     # PAE 政策：引擎声明 pae_required_min_seeds 且协议 seed 数达到阈值 → 该协议全部作业必须带 PAE 计算
     #（ipSAE 第二轴的原料；缺 PAE 的结果在 cache --requests 登记时会被拒绝）
@@ -213,7 +218,31 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
                               msa_dir=os.path.join(out_dir, "msa"))
             ids = fingerprints(scn, job, key, protocol, pool[0])
             base = ids["base_fingerprint"]
-            observed = by_base.get(base, {})
+            observed = dict(by_base.get(base, {}))
+            # **第二道检查**（v0.9.39 P1-§3）：把缓存用于本轮候选之前，用当前输入与对应 seed 重算预期
+            # 指纹，只接受一致的记录——登记的 base_fingerprint 与本候选一致、但 fingerprint / 作业名 /
+            # 结果路径仍属于另一候选的记录不得计入（修复前 B 由 PENDING 4/5 变 OK / PASS 5/5）。输入只
+            # 规范化一次（不按 seed 重复读取 MSA 等大文件）；不一致的记录隔离并明确补跑。
+            exp_fp = fingerprints_for_seeds(scn, job, key, protocol, sorted(set(pool) | set(observed)))
+            misfit = [(seed, row) for seed, readings in observed.items() for row in readings
+                      if row.get("fingerprint") != exp_fp.get(str(seed))]
+            if misfit:
+                observed = {seed: [r for r in readings if r.get("fingerprint") == exp_fp.get(str(seed))]
+                            for seed, readings in observed.items()}
+                observed = {seed: readings for seed, readings in observed.items() if readings}
+                for seed, row in misfit:
+                    rec = {"cache": row.get("_cache"), "line": row.get("_line"),
+                           "job_name": row.get("job_name"), "seed": int(seed),
+                           "result_path": row.get("result_path"), "result_sha256": row.get("result_sha256"),
+                           "fingerprint": row.get("fingerprint"), "base_fingerprint": row.get("base_fingerprint"),
+                           "kind": "recoverable",
+                           "reason": (f"登记指纹与当前候选 {candidate['id']!r} 的输入 × seed {seed} 重算结果不一致"
+                                      f"（登记 fingerprint {str(row.get('fingerprint'))[:12]}…，重算 "
+                                      f"{exp_fp.get(str(seed), '?')[:12]}…）——该结果不属于本候选的这个 seed，"
+                                      "隔离该记录并补跑；对来源可疑的缓存请用原始提交清单重新登记"),
+                           "untrusted_identity": False, "identity_verified": True}
+                    cache_audit.append(rec)
+                    superseded_by_seed[(base, int(seed))].append(rec)
             # 与打标共用「同 seed 先取中位，再对 seed 取中位」：重复运行次数不参与统计
             per_seed = {seed: [_num(row["iptm"], f"缓存 iptm（{row['job_name']} seed {row['seed']}）")
                                for row in readings]
@@ -289,7 +318,7 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
                                   msa_dir=os.path.join(out_dir, "msa"))
                 ids = fingerprints(scn, job, key, protocol, seed)
                 input_path = os.path.join(job_dir, name + ".json")
-                E.dump_job(job, engine, input_path)
+                pending_inputs.append((input_path, job, engine))   # 清单外旧任务检查通过后再写（v0.9.39 P2-§4）
                 row = {"id": candidate["id"], "sequence": candidate["sequence"],
                        "engine_key": key, "protocol": protocol, "assembly": asm_name,
                        "seed": seed, "job_name": name, "input": os.path.abspath(input_path), **ids}
@@ -298,7 +327,9 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
                 if entries:
                     # v0.9.37 P1-§1：保留被替代记录的 fingerprint / base_fingerprint（不同输入的记录不可相互
                     # 替代；打标 / 几何按记录核对替代关系，只排除确实被替代的那个结果路径）
-                    row["superseded"] = [{"job_name": e.get("job_name"), "result_path": e.get("result_path"),
+                    row["superseded"] = [{"job_name": e.get("job_name"),
+                                          "result_path": e.get("result_path") if isinstance(e.get("result_path"), str)
+                                          and e.get("result_path") else None,
                                           "result_sha256": e.get("result_sha256"),
                                           "fingerprint": e.get("fingerprint"),
                                           "base_fingerprint": e.get("base_fingerprint"),
@@ -329,19 +360,43 @@ def plan(scn: Scenario, candidates_path: str, out_dir: str, *, protocol: str,
                           "n_submit": 0, "target_seeds": 0, "note": "复用 representative 的全部同协议结果"})
     # 写计划前核对：有效复用路径与被隔离路径（superseded）的交集必须为空（v0.9.38 P2-§2）——同一路径既被
     # 复用又被排除时，打标 / 几何会跳过已核验的读数，补跑齐了仍缺 1 份；这种计划不能交给运行端
-    _reuse_paths = {os.path.abspath(os.path.expanduser(r["result_path"])) for r in evaluation
+    # 判定用物理文件身份（软链接 / 硬链接别名与真实路径是同一个文件，v0.9.39 P1-§2）
+    _reuse_paths = {file_key(r["result_path"]): r["result_path"] for r in evaluation
                     if r.get("reused") and isinstance(r.get("result_path"), str) and r["result_path"]}
-    _excluded: Dict[str, str] = {}
+    _excluded: Dict[Tuple[Any, ...], str] = {}
+    _excluded_paths: Dict[Tuple[Any, ...], str] = {}
     for r in submissions:
         for e in r.get("superseded") or []:
             path = e.get("result_path") if isinstance(e, dict) else None
             if isinstance(path, str) and path:
-                _excluded.setdefault(os.path.abspath(os.path.expanduser(path)), r["job_name"])
-    _both = sorted(_reuse_paths & set(_excluded))
+                k = file_key(path)
+                _excluded.setdefault(k, r["job_name"])
+                _excluded_paths.setdefault(k, path)
+    _both = sorted(set(_reuse_paths) & set(_excluded))
     if _both:
-        raise ValueError("计划内部冲突：以下结果路径既是有效复用路径又被写进补跑行的 superseded（排除路径）："
-                         + "；".join(f"{p}（补跑作业 {_excluded[p]!r}）" for p in _both[:5])
+        raise ValueError("计划内部冲突：以下结果（物理同一文件）既是有效复用路径又被写进补跑行的 superseded"
+                         "（排除路径）："
+                         + "；".join(f"{_reuse_paths[k]}（补跑作业 {_excluded[k]!r}，排除登记 "
+                                     f"{_excluded_paths[k]}）" for k in _both[:5])
                          + "——请核对原始登记并重新生成计划；仅缩小扫描范围不能解决这种冲突")
+    # **复用输出目录时的清单外旧任务检查**（v0.9.39 P2-§4）：--out 已存在时，作业目录里不在本轮清单内的
+    # 旧输入文件会随整目录同步混入派单——修复前覆盖清单后旧文件仍留在目录（清单 0 份、目录 5 份）。
+    # 遇到清单外任务直接拒绝并说明位置，保留历史文件、不自动清空用户目录；请为每次计划使用新的 --out。
+    planned = {os.path.abspath(p) for p, _, _ in pending_inputs}
+    stray: List[str] = []
+    for key in engines:
+        jd = os.path.join(out_dir, "jobs", key)
+        if not os.path.isdir(jd):
+            continue
+        for f in glob.glob(os.path.join(jd, "**", "*.json"), recursive=True):
+            if os.path.abspath(f) not in planned:
+                stray.append(os.path.abspath(f))
+    if stray:
+        raise ValueError(f"输出目录 {out_dir} 的作业目录含本轮清单之外的旧任务输入文件 {len(stray)} 份（如 "
+                         + "；".join(stray[:5]) + "）——复用输出目录会混入旧任务；请为本次计划使用新的 --out "
+                         "目录，或核对后手动移走旧文件（本轮未写入清单与输入）")
+    for input_path, job_, engine_ in pending_inputs:
+        E.dump_job(job_, engine_, input_path)
     _write_csv(os.path.join(out_dir, "decisions.csv"), decisions,
                ["id", "sequence", "representative", "engine_key", "protocol", "decision",
                 "n_cached", "n_seeds_cached", "n_reused", "n_submit", "target_seeds", "cached_iptm_median",

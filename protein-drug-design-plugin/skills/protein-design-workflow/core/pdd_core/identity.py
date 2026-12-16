@@ -8,7 +8,7 @@ import json
 import os
 import re
 from functools import lru_cache
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from . import results as R
 from .scenario import Scenario
@@ -80,11 +80,15 @@ def normalized_payload(job: Dict[str, Any], engine: Dict[str, Any]) -> Dict[str,
     return out
 
 
-def fingerprints(scn: Scenario, job: Dict[str, Any], engine_key: str, protocol: str,
-                 seed: int) -> Dict[str, str]:
+def fingerprint_body(scn: Scenario, job: Dict[str, Any], engine_key: str, protocol: str) -> Dict[str, Any]:
+    """不带 seed 的身份正文（基础指纹 = 其哈希；带 seed 指纹 = 正文 + seed 的哈希）。
+
+    payload 已去掉 seed / modelSeeds，所以同一输入的全部 seed 共用一个基础指纹——调度端据此**只规范化
+    一次**输入（MSA 等大文件只读一次），再逐 seed 重算预期指纹。
+    """
     engine = scn.engine(engine_key)
     p = scn.protocol(protocol)
-    base = {
+    return {
         "format_version": FORMAT_VERSION,
         "scenario": scn.data["id"],
         "engine": {"name": engine["name"], "dialect": engine["dialect"],
@@ -95,7 +99,24 @@ def fingerprints(scn: Scenario, job: Dict[str, Any], engine_key: str, protocol: 
                      "samples": scn.protocol_samples(protocol)},
         "payload": normalized_payload(job, engine),
     }
+
+
+def fingerprints(scn: Scenario, job: Dict[str, Any], engine_key: str, protocol: str,
+                 seed: int) -> Dict[str, str]:
+    base = fingerprint_body(scn, job, engine_key, protocol)
     return {"base_fingerprint": _hash(base), "fingerprint": _hash({**base, "seed": int(seed)})}
+
+
+def fingerprints_for_seeds(scn: Scenario, job: Dict[str, Any], engine_key: str, protocol: str,
+                           seeds: Iterable[int]) -> Dict[str, str]:
+    """{seed: 带 seed 指纹}——输入只规范化一次（v0.9.39 P1-§3）。
+
+    调度端用**当前候选的输入**逐 seed 重算预期指纹，只接受登记指纹一致的缓存记录：一条缓存的基础指纹
+    被改成另一候选的、而带 seed 指纹 / 作业名 / 结果路径仍属于原候选时，仅按基础指纹取历史结果会把
+    别人的结果计入本候选（B 由 PENDING 4/5 变 OK / PASS 5/5，且随缓存顺序翻转）。
+    """
+    base = fingerprint_body(scn, job, engine_key, protocol)
+    return {str(int(sd)): _hash({**base, "seed": int(sd)}) for sd in seeds}
 
 
 def iter_input_jobs(path: str) -> Iterable[Dict[str, Any]]:
@@ -382,7 +403,24 @@ def _cache_base(path: str, n: int, row: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _abs_or_none(path: Optional[str]) -> Optional[str]:
-    return os.path.abspath(os.path.expanduser(path)) if path else None
+    """规范化路径；非字符串 / 空值一律 None（类型异常的路径不得进入路径函数，v0.9.39 P2-§5）。"""
+    return os.path.abspath(os.path.expanduser(path)) if isinstance(path, str) and path else None
+
+
+def file_key(path: str) -> Tuple[Any, ...]:
+    """读取期间的**物理文件身份**（v0.9.39 P1-§2）：缓存归并、复用路径、已隔离路径、打标与几何共用。
+
+    存在且可 stat → `("ino", st_dev, st_ino)`：软链接目录、硬链接文件与真实路径归并为同一个文件
+    （`os.stat` 跟随软链接；只做 realpath 覆盖不了硬链接）；否则 → `("path", 规范化绝对路径)`（文件暂不可读
+    时保留缺失诊断，不抛异常）。设备号与 inode 只在本次读取期间有意义，**不作为跨机器的永久标识**；
+    所有原始路径仍保留在登记与诊断里供定位。
+    """
+    norm = os.path.abspath(os.path.expanduser(path)) if isinstance(path, str) and path else ""
+    try:
+        st = os.stat(norm)
+    except (OSError, ValueError, TypeError):
+        return ("path", norm)
+    return ("ino", st.st_dev, st.st_ino)
 
 
 def _sha_ok(value: Any) -> bool:
@@ -581,6 +619,12 @@ def _read_cache_rows(paths: List[str]) -> tuple:
                                      "untrusted_identity": True, "identity_verified": False})
                     continue
                 bad: List[str] = []
+                fv: Optional[int]
+                try:
+                    fv = int(row.get("format_version", 1))
+                except (TypeError, ValueError):
+                    bad.append(f"format_version（{type(row.get('format_version')).__name__}）")
+                    fv = None
                 for key in ("fingerprint", "base_fingerprint", "result_path", "job_name"):
                     if not isinstance(row[key], str) or not row[key]:
                         bad.append(f"{key}（{type(row[key]).__name__}）")
@@ -600,20 +644,22 @@ def _read_cache_rows(paths: List[str]) -> tuple:
                     finite(row["iptm"], "iptm")
                 except ValueError as e:
                     bad.append(f"iptm（{e}）")
-                fv: Optional[int]
-                try:
-                    fv = int(row.get("format_version", 1))
-                except (TypeError, ValueError):
-                    bad.append(f"format_version（{type(row.get('format_version')).__name__}）")
-                    fv = None
+                # 当前指纹规则的记录：两个输入指纹必须是 64 位十六进制（v0.9.39 P3-§6：截断串等格式非法值
+                # 不是「有效证据」，按类型异常隔离这一条，不与同路径的有效登记比较）；summary 哈希的格式由
+                # _summary_problem 单独诊断（缺失 / 格式非法 → 可恢复，不跳过核验）
+                if fv == FORMAT_VERSION:
+                    for key in ("fingerprint", "base_fingerprint"):
+                        if not _sha_ok(row[key]):
+                            bad.append(f"{key}（格式非法，应为 64 位十六进制）")
                 if bad:
                     problems.append({**base, "kind": "recoverable", "reason": f"字段类型非法: {bad}",
                                      "untrusted_identity": True, "identity_verified": False})
                     continue
                 if fv != FORMAT_VERSION:
                     continue  # 旧规则指纹：不可能匹配，跳过（不算问题）
+                result = os.path.abspath(os.path.expanduser(row["result_path"]))
                 items.append({"cache": path, "line": n, "row": row, "base": base,
-                              "result": os.path.abspath(os.path.expanduser(row["result_path"]))})
+                              "result": result, "key": file_key(result)})
     return items, problems
 
 
@@ -651,10 +697,12 @@ def _scan_cache(paths: List[str], engines: Optional[Dict[str, Dict[str, Any]]] =
                 raise_fatal: bool = False) -> tuple:
     """单趟只读扫描缓存：返回 (可用行按指纹分组, 问题列表)。
 
-    **先按规范化路径收集全部来源，再逐条校验，最后才决定是否复用**（v0.9.35 P1）——修复前首条记录通过
+    **先按物理文件身份（设备号 + inode，别名路径归并；不可读时退回规范化路径）收集全部来源，再逐条校验，
+    最后才决定是否复用**（v0.9.35 P1；v0.9.39 P1-§2）——修复前首条记录通过
     文件核对之前就记下路径归属，同路径同指纹的后续行直接跳过，于是「哪个缓存在前」决定了哪些记录被复用、
     甚至是否中止。相同文件的实际哈希只算一次。
-      * 同路径对应多个指纹 → `fatal`（来源冲突）；任一**有效**登记的 summary 哈希与现文件矛盾 → `fatal`
+      * 同一物理文件对应多个输入指纹或多个基础指纹 → `fatal`（来源冲突，择优前中止并打印来源行）；
+        任一**有效**登记的 summary 哈希与现文件矛盾 → `fatal`
         （内容变化）：两种顺序都按现有规则中止，并报告来源文件与行号；
       * 同一路径的作业名 / seed 不一致，或同一种配套文件登记了不同的路径 / 哈希状态（缺失 / null / 空串 /
         格式非法 / 有效哈希分开记录并格式化为字符串）→ `recoverable`（保守隔离该路径 + 审计记录）；
@@ -668,17 +716,36 @@ def _scan_cache(paths: List[str], engines: Optional[Dict[str, Dict[str, Any]]] =
     `_judge_copies_of_verified` 判定（v0.9.38 P2-§2）。
     """
     items, problems = _read_cache_rows(paths)
-    groups: Dict[str, List[Dict[str, Any]]] = {}
+    # **按物理文件身份分组**（v0.9.39 P1-§2）：同一文件的软链接目录 / 硬链接路径与真实路径归为一组——
+    # 修复前按绝对路径字符串分组，同一物理结果经别名再登记一次就被当成独立读数计两次（10 份算成 15 份，
+    # 每 seed 读数 0.05 / 0.90 / 0.90 的中位数由 0.475 变 0.90，DROP → PASS）
+    groups: Dict[Tuple[Any, ...], List[Dict[str, Any]]] = {}
     for it in items:
-        groups.setdefault(it["result"], []).append(it)
+        groups.setdefault(it["key"], []).append(it)
     usable: Dict[str, List[Dict[str, Any]]] = {}
-    for result in sorted(groups):
-        group = groups[result]
-        srcs = "；".join(f"{it['cache']}:{it['line']}" for it in group)
+    for result_key in sorted(groups, key=lambda k: (str(k[0]), str(k[1:]))):
+        group = groups[result_key]
+        paths = sorted({it["result"] for it in group})
+        result = paths[0]
+        alias = (f"；物理同一文件的别名路径: {'、'.join(paths[1:4])}{'…' if len(paths) > 4 else ''}"
+                 if len(paths) > 1 else "")
+        srcs = "；".join(f"{it['cache']}:{it['line']}" for it in group) + alias
         fps = sorted({it["row"]["fingerprint"] for it in group})
         if len(fps) > 1:
             msg = (f"同一结果 {result} 被登记给多个输入指纹"
                    f"（{' 与 '.join(fp[:12] + '…' for fp in fps)}），来源冲突，拒绝复用（来源: {srcs}）")
+            for it in group:
+                problems.append({**it["base"], "kind": "fatal", "reason": msg})
+            if raise_fatal:
+                raise ValueError(msg)
+            continue
+        # 两个指纹都要在同一物理结果的全部来源之间核对（v0.9.39 P1-§3 第一道检查）：基础指纹（输入版本）
+        # 矛盾同样必须在择优前中止并打印来源行——修复前只比带 seed 指纹，把一条记录的 base_fingerprint
+        # 改成另一候选的就能通过择优，随后按基础指纹取历史结果时把别人的结果计入本候选
+        bases = sorted({it["row"]["base_fingerprint"] for it in group})
+        if len(bases) > 1:
+            msg = (f"同一结果 {result} 被登记给多个基础指纹（输入版本）"
+                   f"（{' 与 '.join(b[:12] + '…' for b in bases)}），来源冲突，拒绝复用（来源: {srcs}）")
             for it in group:
                 problems.append({**it["base"], "kind": "fatal", "reason": msg})
             if raise_fatal:
@@ -714,15 +781,18 @@ def _scan_cache(paths: List[str], engines: Optional[Dict[str, Dict[str, Any]]] =
         conflicts = []
         for kind, pk, sk in (("full_data", "pae_path", "pae_sha256"),
                              ("structure", "structure_path", "structure_sha256")):
-            regs = set()
+            # 配套文件也按**物理身份**归并（v0.9.39 P1-§2）：同一文件经别名目录登记的路径字符串不同，按字符串
+            # 比较会把「同一配套文件」误判成登记冲突而隔离整条结果。归并后仍逐一核对哈希状态——同一物理
+            # 配套文件登记了不同的哈希（缺失 / null / 空串 / 格式非法 / 有效）依旧是冲突
+            regs_by_key: Dict[Tuple[Any, ...], Dict[Tuple[str, str], str]] = {}
             for it in group:
                 p = _abs_or_none(it["row"].get(pk))
                 if p:
                     state, label = _hash_state(it["row"], sk)
-                    regs.add((p, state, label))
-            if len(regs) > 1:
+                    regs_by_key.setdefault(file_key(p), {}).setdefault((state, label), p)
+            if len(regs_by_key) > 1 or any(len(states) > 1 for states in regs_by_key.values()):
                 shown = sorted(f"{p}（哈希 {label[:12]}…）" if state == "ok" else f"{p}（哈希{label}）"
-                               for p, state, label in regs)
+                               for states in regs_by_key.values() for (state, label), p in states.items())
                 conflicts.append(f"{kind} {shown}")
         if conflicts:
             msg = f"同一 summary 的配套文件登记冲突（{'；'.join(conflicts)}；来源: {srcs}）——保守隔离该路径"
@@ -745,7 +815,8 @@ def _scan_cache(paths: List[str], engines: Optional[Dict[str, Dict[str, Any]]] =
         best = max(ok, key=lambda pair: (len(pair[1]),
                                          str(pair[1].get("full_data", ("", ""))[1] or ""),
                                          str(pair[1].get("structure", ("", ""))[1] or "")))
-        usable.setdefault(best[0]["row"]["fingerprint"], []).append(best[0]["row"])
+        usable.setdefault(best[0]["row"]["fingerprint"], []).append(
+            {**best[0]["row"], "_cache": best[0]["cache"], "_line": best[0]["line"]})
     _judge_copies_of_verified(usable, problems, raise_fatal=raise_fatal)
     return usable, problems
 
@@ -760,25 +831,28 @@ def _judge_copies_of_verified(usable: Dict[str, List[Dict[str, Any]]], problems:
       * 坏副本的输入指纹 / 基础指纹 / summary 哈希若**格式有效却与已核验登记不同** → 来源冲突，按现有严重
         冲突规则 `fatal` 中止（结构损坏不得把原本会中止的矛盾降级成局部隔离）；
       * 其余（字段相同、缺失或格式非法——没有相矛盾的有效证据）→ 只隔离这条坏副本
-        （`duplicate_of_verified=True`）：路径照常复用，不进 `superseded`、不排除。
+        （`duplicate_of_verified=True`）：路径照常复用，不进 `superseded`、不排除。指纹 / 哈希的**有效格式**
+        是 64 位十六进制；截断串等格式非法值不算证据（v0.9.39 P3-§6）。
     """
-    verified: Dict[str, Dict[str, Any]] = {}
+    verified: Dict[Tuple[Any, ...], Dict[str, Any]] = {}
     for rows in usable.values():
         for row in rows:
             rp = _abs_or_none(row.get("result_path"))
             if rp:
-                verified[rp] = row
+                verified[file_key(rp)] = row
     if not verified:
         return
     for p in problems:
-        rp = _abs_or_none(p.get("result_path")) if isinstance(p.get("result_path"), str) else None
-        if not rp or rp not in verified:
+        rp = _abs_or_none(p.get("result_path"))
+        if not rp or file_key(rp) not in verified:
             continue
-        v = verified[rp]
+        v = verified[file_key(rp)]
         conflicts = []
+        # 只有**有效格式**（64 位十六进制）且不同的指纹 / 哈希才是「相矛盾的有效证据」（v0.9.39 P3-§6）：
+        # 截断串等格式非法值与缺失 / null 一样不算证据，只隔离坏副本，不中止整批
         for label, mine, theirs in (("输入指纹", p.get("fingerprint"), v.get("fingerprint")),
                                     ("基础指纹", p.get("base_fingerprint"), v.get("base_fingerprint"))):
-            if isinstance(mine, str) and mine and mine != theirs:
+            if _sha_ok(mine) and mine.lower() != str(theirs or "").lower():
                 conflicts.append(f"{label} {mine[:12]}… ≠ 已核验登记 {str(theirs)[:12]}…")
         sha = p.get("result_sha256")
         if _sha_ok(sha) and sha.lower() != str(v.get("result_sha256")).lower():
@@ -825,8 +899,8 @@ def audit_cache(paths: List[str], engines: Optional[Dict[str, Dict[str, Any]]] =
         已核验的 summary 不一致、作业名错配、登记的 full_data / 结构缺失 · 哈希变化 · 无效 · 不是当前布局会
         认领的文件、行格式损坏 / 字段类型非法、同一路径的作业名或配套文件登记冲突）：调用方**只隔离这一条
         （或这一条路径）**，正常缓存继续复用——不为升级重跑全部历史批次；
-      * `kind=fatal`——必须整批中止（同路径多个指纹、任一有效登记的 summary 哈希与现文件矛盾、缓存文件读不到、
-        同一路径的损坏副本与已核验登记指纹 / 哈希矛盾）；
+      * `kind=fatal`——必须整批中止（同一物理文件多个输入指纹或多个基础指纹、任一有效登记的 summary 哈希与现文件
+        矛盾、缓存文件读不到、同一文件的损坏副本与已核验登记的**有效**指纹 / 哈希矛盾）；
       * `identity_verified`——按当前布局核实过作业名与 seed（调度端只凭它精确归属；v0.9.38 P1）；
         `duplicate_of_verified=True`——坏副本，其路径另有已核验的完整登记，只隔离这一条、路径不排除（v0.9.38 P2-§2）。
     检查项与 `load_cache` 完全同源（同一趟扫描），读不到的行也照实报告，**不抛异常**（类型异常转成诊断）。

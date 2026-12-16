@@ -22,6 +22,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 import numpy as np
 
 from . import results as R
+from .identity import file_key
 from .scenario import Scenario
 
 warnings.filterwarnings("ignore")
@@ -499,19 +500,21 @@ def collect_records(scn: Scenario, root: str, *, engine_key: str = "primary",
     # covered 按 (job, seed) 记：一个作业名下可能有多个 seed（历史多 seed 作业），一个 seed 有结果
     # 不代表其余 seed 也有——缺的那个仍要合成缺结果记录
     covered: set = set()
-    # 已确认（被认领读取）的复用文件路径（v0.9.25 P2-a）：同一路径被其他登记行（如新版带 seed 行）
+    # 已确认（被认领读取）的复用文件物理身份（v0.9.25 P2-a）：同一路径被其他登记行（如新版带 seed 行）
     # 重复登记时，不再为重复行合成缺失记录
     covered_paths: set = set()
     seen_paths: set = set()
-    # --root 扫描范围与清单里的历史结果文件可能重叠：同一结果文件（规范化路径）只收一次
+    # --root 扫描范围与清单里的历史结果文件可能重叠：同一物理文件（设备号 + inode，别名路径归并，
+    # v0.9.39 P1-§2）只收一次
     for src in [root] + extra_inputs:
         for rec in R.scan_records(src, engine, allowed_seeds=allowed_seeds, sample=sample):
             if rec.get("name_mismatch"):
                 continue  # 作业名错配（目录 ≠ 文件名）：不参与几何评估（v0.9.32 P1）
             sp = os.path.abspath(os.path.expanduser(rec["summary_path"]))
-            if sp in seen_paths:
+            spk = file_key(sp)
+            if spk in seen_paths:
                 continue
-            seen_paths.add(sp)
+            seen_paths.add(spk)
             if use_manifest:
                 meta, claimed_via_path, skip = claim_scan_record(
                     sp, job=rec["job"], seed=int(rec["seed"]), job_map=job_map,
@@ -525,12 +528,12 @@ def collect_records(scn: Scenario, root: str, *, engine_key: str = "primary",
                     if not claimed_via_path:
                         # 经作业名 / seed 回退命中：核对本行的登记路径——命中别的批次时文件不认领、
                         # 不顶替，该 seed 留待合成缺结果记录
-                        rp = os.path.abspath(os.path.expanduser(meta["result_path"])) \
-                            if meta.get("result_path") else None
-                        if rp != sp:
+                        rp = file_key(meta["result_path"]) if isinstance(meta.get("result_path"), str) \
+                            and meta["result_path"] else None
+                        if rp != spk:
                             continue
                     check_reused_assets(rec, asset_map)
-                    if sp not in asset_map:
+                    if spk not in asset_map:
                         # 该文件登记时没有 ipSAE 原料（旧格式缓存 / 只带 summary 的复跑批次）：
                         # 未经核验的 PAE 不参与 min_ipsae / report（ipTM 复用不受影响）
                         fd = None
@@ -542,7 +545,7 @@ def collect_records(scn: Scenario, root: str, *, engine_key: str = "primary",
                 # s05 的结果不得盖掉 s1 清单行的缺失标记——否则 s1 缺的 seed 会被合成记录遗漏，
                 # 缺结果的候选被判成「全部到齐」的 PASS
                 covered.add((meta["engine_key"], meta["protocol"], rec["job"], int(rec["seed"])))
-                covered_paths.add(sp)
+                covered_paths.add(spk)
                 recs.append({"candidate": meta["id"], "base_fingerprint": meta["base_fingerprint"],
                              "protocol": meta["protocol"], "engine_key": meta["engine_key"],
                              "job": rec["job"], "seed": rec["seed"], "sample": rec.get("sample"),
@@ -571,8 +574,9 @@ def collect_records(scn: Scenario, root: str, *, engine_key: str = "primary",
             if meta["reused"] and meta.get("result_path"):
                 # 该行登记的文件已由其他登记行确认（同路径被带 seed 新版行认领读取）→ 属重复登记，
                 # 不再生成缺失记录（v0.9.25 P2-a：修复前同一路径的新旧清单并存时误报缺 3 份）
-                rp = os.path.abspath(os.path.expanduser(meta["result_path"]))
-                if rp in covered_paths:
+                rp = file_key(meta["result_path"]) if isinstance(meta.get("result_path"), str) \
+                    and meta["result_path"] else None
+                if rp is not None and rp in covered_paths:
                     continue
             if subset_seeds is not None and seed is None:
                 # seed 子集口径（v0.9.25）：缺 seed 的旧式行无法确认属于所选子集 → 不生成缺失记录，

@@ -128,6 +128,16 @@ hy3 = `handoff-hy3-cd3e.md` · pdd = `handoff-pdd-plugin-dev.md`
 | P2 旧提交 + 补跑 + 同名独立复跑三份清单合并：验收 1/2 退出 1（两种顺序），核心打标 5/5、6 读数 | 用户对照表；`test_02_manifest_union`（v0.9.37 失败 2/5）；核心 [6h] ③；selftest_rc A25 五种顺序 × 两种扫描范围 | `accept_check.py` 按来源文件 + 行号 + 复用身份回选 `load_request_map` 实际保留的每一行（`pae_required` / `pae_run_flag` 原样保留），不再按四元组回选原始行 |
 | P3 文档写 `accept_check.py --need 1`：参数错误退出 2（`--need` 只接受 summary / struct / ipsae 打包档位） | 用户本地执行；五处文档 | 统一改为「验收回执 `n_new=1, n_ok=0`、退出 1；`--need` 是打包档位」（README 中英 / 核心 README / SKILL / 本表） |
 
+### 0l. v0.9.38 复核新增（2026-12-16，用户复查 §二–§六）
+
+| 发现 | 证据 | 落点 |
+|---|---|---|
+| P1 同一文件登记多个链接路径（软链接目录 / 硬链接）：实际 10 份读数，计划复用 / 打标 / 几何都 15，中位 0.475 → 0.900，DROP → PASS；独立同值的 H2 + L 仍 15 | 用户对照表 + 回归脚本 `test_01_aliases`（v0.9.38 失败 3/6）；核心 selftest [6i] ① | `identity.file_key`（读取期间 `(设备号, inode)`，不可读退回规范化路径）统一用于缓存分组、配套登记归并、复用路径索引、`superseded` 排除集合、打标 / 几何 `seen_paths`；别名只算一份，独立重复保留 |
+| P1 一条缓存的基础指纹错配（`base_fingerprint` 换成 B 的、指纹 / 作业名 / 路径仍是 A 的）：只评估 B 时 0 新提交、OK / PASS 5/5、审计 0 条；与 A 原记录并存时结论随缓存顺序翻转 | 用户对照表 + `test_02_identity`（v0.9.38 失败 3/6）；核心 [6i] ② | 第一道：同一物理结果全部来源之间输入指纹与基础指纹都须一致，矛盾在择优前 fatal（来源行）；第二道：`fingerprints_for_seeds` 用当前输入逐 seed 重算（输入只规范化一次），不一致记录隔离进 `cache_audit` 并补跑（带运行标识 + superseded 指向原路径） |
+| P2 复用 `--out`：清单被覆盖，目录内仍有 5 个旧输入（清单 0 份 / 目录 5 份） | 用户对照表 + `test_04_job_directory`（3/4）；核心 [6i] ④ | 输入写入延后到检查之后：作业目录里不在本轮清单内的 `*.json` 直接拒绝并说明位置（保留历史、不自动清空）；新目录 / 幂等重跑照常 |
+| P2 `result_path` 为数字 / 数组 / 对象：调度成功产生补跑，验收 1/1 后 label / geometry 在 `os.path.expanduser` 抛 TypeError | 用户对照表 + `test_03_bad_path`（3/4）；核心 [6i] ③ | 坏值只留在 `cache_audit`（原值 + 行号），不进 `isolated_by_base` / `superseded`；`superseded_paths` 只收合法字符串；`load_request_map` 对清单行 `result_path` / `pae_path` / `structure_path` 非字符串给带行号诊断；`_abs_or_none` 类型守卫 |
+| P3 坏副本 `fingerprint` / `base_fingerprint` 设为 `truncated` 整批中止，而 `result_sha256` 同值只隔离副本，与新文档说明不符 | 用户对照表 + `test_05_invalid_digest`（2/3）；核心 [6i] ⑤ | 有效格式统一为 64 位十六进制：读取时两个指纹格式非法按类型异常隔离；`_judge_copies_of_verified` 只把 `_sha_ok` 的值当证据，有效且不同仍 fatal；核心 README 同步说明 |
+
 ## A. 连接与环境
 
 | 症状 | 根因 | 处置 | 出处 | 复现 |

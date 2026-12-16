@@ -34,7 +34,7 @@ from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 from . import ipsae
 from . import results as R
 from .calibration import check_thresholds
-from .identity import file_sha256, finite, _sha_ok
+from .identity import file_key, file_sha256, finite, _sha_ok
 from .scenario import Scenario
 
 INCOMPLETE = "INCOMPLETE"
@@ -116,6 +116,14 @@ def load_request_map(request_paths: List[str], scn: Optional[Scenario] = None
             if key not in req:
                 raise ValueError(f"清单行 {req.get('_line', '?')} 缺少 {key}（job_name={name!r}）")
         seed = _req_seed(req)
+        # 路径类字段必须是字符串或 null（v0.9.39 P2-§5）：数字 / 数组 / 对象会在下游路径函数上抛 TypeError，
+        # 改为带清单文件与行号的诊断；请用可信输入和结果重新生成有问题的缓存与清单
+        for key in ("result_path", "pae_path", "structure_path"):
+            val = req.get(key)
+            if val is not None and not isinstance(val, str):
+                raise ValueError(f"清单行 {req.get('_line', '?')} 的 {key} 不是字符串（{type(val).__name__} "
+                                 f"{str(val)[:40]!r}；job_name={name!r}），无法核对路径——请用可信输入和结果"
+                                 "重新生成有问题的缓存，再生成计划")
         rows_all.append({
             "id": req["id"], "job_name": name, "protocol": req["protocol"], "engine_key": req["engine_key"],
             "assembly": _effective_assembly(scn, req), "fingerprint": req.get("fingerprint"),
@@ -201,8 +209,10 @@ def load_request_map(request_paths: List[str], scn: Optional[Scenario] = None
     return out
 
 
-def _norm_manifest_path(path: Optional[str]) -> Optional[str]:
-    return os.path.abspath(os.path.expanduser(path)) if isinstance(path, str) and path else None
+def _path_key(path: Optional[str]) -> Optional[Tuple[Any, ...]]:
+    """清单里登记的结果路径 → 物理文件身份（软链接 / 硬链接别名与真实路径是同一个文件，v0.9.39 P1-§2）；
+    非字符串 / 空值 → None。"""
+    return file_key(path) if isinstance(path, str) and path else None
 
 
 def _supersession_targets(rows: List[Dict[str, Any]]
@@ -255,7 +265,7 @@ def _superseded_decision(row: Dict[str, Any], src: Dict[str, Any], entry: Dict[s
     if exp_fp is not None:
         if not row_fp_ok:
             # 旧版缺指纹行无法核实输入身份；路径已明确不同的可安全保留，其余拒绝
-            rp0, ep0 = _norm_manifest_path(row.get("result_path")), _norm_manifest_path(entry.get("result_path"))
+            rp0, ep0 = _path_key(row.get("result_path")), _path_key(entry.get("result_path"))
             if rp0 is not None and ep0 is not None and rp0 != ep0:
                 return False
             raise ValueError(f"{where}的清单行缺少完整输入指纹（fingerprint={r_fp!r} base_fingerprint={r_base!r}），"
@@ -266,8 +276,8 @@ def _superseded_decision(row: Dict[str, Any], src: Dict[str, Any], entry: Dict[s
     if row.get("id") != src.get("id"):
         raise ValueError(f"{where}指向不同候选 ID（{row.get('id')!r} 与 {src.get('id')!r}），无法确认替代归属，"
                          "拒绝含糊的合并——跨批次合并前先核对同一作业的候选 ID")
-    rp = _norm_manifest_path(row.get("result_path"))
-    ep = _norm_manifest_path(entry.get("result_path"))
+    rp = _path_key(row.get("result_path"))
+    ep = _path_key(entry.get("result_path"))
     rsha, esha = row.get("result_sha256"), entry.get("result_sha256")
     hashes_ok = isinstance(rsha, str) and bool(rsha) and isinstance(esha, str) and bool(esha)
     if rp is not None:
@@ -300,13 +310,15 @@ def superseded_paths(job_map: Dict[ManifestKey, Dict[str, Any]]) -> Set[str]:
     行号 / 原因），补跑作业名另带运行标识——两条保险：旧作业名的文件对不上新行，被隔离的路径再显式排除，
     补跑结果回来之前旧文件填不上空缺。
     """
-    out: Set[str] = set()
+    # 只有非空合法路径才进入排除集合（v0.9.39 P2-§5：数字 / 数组 / 对象等坏字段不得进路径函数）；判定用
+    # 物理文件身份（别名路径与真实路径是同一个文件，v0.9.39 P1-§2）
+    out: Set[Tuple[Any, ...]] = set()
     for meta in job_map.values():
         for row in meta["rows"]:
             for entry in row.get("superseded") or []:
                 path = entry.get("result_path") if isinstance(entry, dict) else None
-                if path:
-                    out.add(os.path.abspath(os.path.expanduser(path)))
+                if isinstance(path, str) and path:
+                    out.add(file_key(path))
     return out
 
 
@@ -355,23 +367,25 @@ def reused_results(request_paths: List[str], *, engine_key: Optional[str] = None
     （归属一致），**优先保留带 seed（能定位核验 sha）的记录**（v0.9.24 P1）——先遇到的旧行（无 seed、
     可能无 sha）不该决定核验与纳入，否则结果取决于清单顺序。
     """
-    best: Dict[str, Tuple[Optional[str], Optional[int]]] = {}
-    order: List[str] = []
+    # 按物理文件身份去重（v0.9.39 P1-§2）：同一文件的别名路径只算一份，代表路径用于定位与扫描
+    best: Dict[Tuple[Any, ...], Tuple[Optional[str], Optional[int]]] = {}
+    order: List[Tuple[Tuple[Any, ...], str]] = []
     for meta in iter_manifest(request_paths):
         if engine_key is not None and meta["engine_key"] != engine_key:
             continue
         if protocol is not None and meta["protocol"] != protocol:
             continue
         for row in meta["rows"]:
-            if not row["reused"] or not row.get("result_path"):
+            if not row["reused"] or not isinstance(row.get("result_path"), str) or not row["result_path"]:
                 continue
             if not _seed_in(seeds, row.get("seed")):
                 continue
             p = os.path.abspath(os.path.expanduser(row["result_path"]))
-            prev = best.get(p)
+            k = file_key(p)
+            prev = best.get(k)
             if prev is None:
-                order.append(p)
-                best[p] = (row.get("result_sha256"), row.get("seed"))
+                order.append((k, p))
+                best[k] = (row.get("result_sha256"), row.get("seed"))
                 continue
             # 同一路径两个不同的非空 summary 哈希 = 登记冲突（同一文件修改前后分别登记过），
             # 无法判定哪个版本有效——显式报错（v0.9.25 P2-b），不随清单顺序静默择一
@@ -382,11 +396,11 @@ def reused_results(request_paths: List[str], *, engine_key: Optional[str] = None
                                  "有效版本（用最新登记重新生成评估清单），不要合并新旧清单")
             # 归属一致的重复登记：带 seed 的记录优先（能定位核验；旧行无 seed 时 sha 常缺失）
             if prev[1] is None and row.get("seed") is not None:
-                best[p] = (row.get("result_sha256"), row.get("seed"))
+                best[k] = (row.get("result_sha256"), row.get("seed"))
             elif prev[1] is not None and row.get("seed") is not None \
                     and not prev[0] and row.get("result_sha256"):
-                best[p] = (row.get("result_sha256"), row.get("seed"))
-    return [(p, best[p][0]) for p in order]
+                best[k] = (row.get("result_sha256"), row.get("seed"))
+    return [(p, best[k][0]) for k, p in order]
 
 
 def reused_result_inputs(request_paths: Optional[List[str]], *,
@@ -415,7 +429,7 @@ def reused_assets(request_paths: Optional[List[str]], *,
                   engine_key: Optional[str] = None,
                   protocol: Optional[str] = None,
                   seeds: Optional[Iterable[int]] = None) -> Dict[str, Dict[str, str]]:
-    """历史复用结果登记过的 ipSAE 原料：{summary 绝对路径: {"pae": 路径, "structure": 路径}}。
+    """历史复用结果登记过的 ipSAE 原料：{summary 物理文件身份: {"pae": 路径, "structure": 路径}}。
 
     v0.9.16：登记行可带 pae_path / pae_sha256 / structure_path / structure_sha256（cache 登记启用 ipSAE 的
     引擎时写入）。本函数核验**内容**（sha 与登记时不一致 → 报错：登记后 PAE / 结构被改动，PASS ↔ DROP 可以
@@ -440,6 +454,9 @@ def reused_assets(request_paths: Optional[List[str]], *,
             # 不进映射即「该文件不参与 ipSAE」，与旧格式（完全没登记配套文件）的兼容逻辑分开
             if not _sha_ok(row.get("pae_sha256")) or not _sha_ok(row.get("structure_sha256")):
                 continue
+            if any(not isinstance(row.get(k), str) or not row[k]
+                   for k in ("result_path", "pae_path", "structure_path")):
+                continue  # 路径字段类型异常的登记不参与（load_request_map 已对清单行给出诊断）
             sp = os.path.abspath(os.path.expanduser(row["result_path"]))
             if not os.path.isfile(sp):
                 continue  # summary 缺失由 reused_result_inputs / 缺结果逻辑处理
@@ -455,7 +472,7 @@ def reused_assets(request_paths: Optional[List[str]], *,
                     raise ValueError(f"历史复用的 ipSAE 原料内容已改变（{what}）：{path}；登记后被改动会让 "
                                      "PASS ↔ DROP 被静默操纵，拒绝打标——请重新 cache 登记或恢复文件")
                 assets[what] = path
-            out[sp] = {"pae": assets["PAE"], "structure": assets["结构"]}
+            out[file_key(sp)] = {"pae": assets["PAE"], "structure": assets["结构"]}
     return out
 
 
@@ -465,37 +482,41 @@ def check_reused_assets(rec: Dict[str, Any], asset_map: Dict[str, Dict[str, str]
     登记行与扫描解析都可能以相对路径形式出现（如相对 --results 的解析结果），比较前统一规范化，
     否则同一文件会因写法不同被误报为「路径不一致」。
     """
-    a = asset_map.get(os.path.abspath(os.path.expanduser(rec["summary_path"])))
+    a = asset_map.get(file_key(rec["summary_path"]))
     if a is None:
         return
-    fd = os.path.abspath(os.path.expanduser(rec["full_data"])) if rec.get("full_data") else None
-    st = os.path.abspath(os.path.expanduser(rec["structure"])) if rec.get("structure") else None
-    if fd != a["pae"]:
+    # 同一物理文件（别名路径）视为一致（v0.9.39 P1-§2）
+    fd = file_key(rec["full_data"]) if rec.get("full_data") else None
+    st = file_key(rec["structure"]) if rec.get("structure") else None
+    fd_t, st_t = (file_key(a["pae"]) if a.get("pae") else None, file_key(a["structure"]) if a.get("structure") else None)
+    if fd != fd_t:
         raise ValueError(f"历史复用结果 {rec['summary_path']} 的 PAE 与登记不一致：登记 {a['pae']}，"
-                         f"现在解析到 {fd}——目录内容已改变，拒绝打标")
-    if st != a["structure"]:
+                         f"现在解析到 {rec.get('full_data')}——目录内容已改变，拒绝打标")
+    if st != st_t:
         raise ValueError(f"历史复用结果 {rec['summary_path']} 的结构与登记不一致：登记 {a['structure']}，"
-                         f"现在解析到 {st}——目录内容已改变，拒绝打标")
+                         f"现在解析到 {rec.get('structure')}——目录内容已改变，拒绝打标")
 
 
 def reuse_path_index(job_map: Dict[ManifestKey, Dict[str, Any]], *,
-                     engine_key: Optional[str] = None) -> Dict[str, Tuple[Dict[str, Any], Dict[str, Any]]]:
-    """复用文件的「登记路径 → (清单行组, 具体登记行)」索引（label 与 geometry 共用）。
+                     engine_key: Optional[str] = None) -> Dict[Tuple[Any, ...], Tuple[Dict[str, Any], Dict[str, Any]]]:
+    """复用文件的「物理文件身份 → (清单行组, 具体登记行)」索引（label 与 geometry 共用；别名路径归并，
+    v0.9.39 P1-§2）。
 
     不按引擎预过滤：跨引擎重复登记（同一路径被两个引擎的行登记）在这里就能发现；认领时的引擎 /
     协议 / seed 核对见 claim_scan_record。同一路径对应两个不同输入指纹 = 归属不明，拒绝。
     v0.9.23 同时保留**具体登记行**（含其 seed 字段）——seed 子集过滤要在认领时按行的 seed 判断，
     缺 seed 的旧式行才能被识别并提示重新登记。
     """
-    out: Dict[str, Tuple[Dict[str, Any], Dict[str, Any]]] = {}
+    out: Dict[Tuple[Any, ...], Tuple[Dict[str, Any], Dict[str, Any]]] = {}
     for meta in job_map.values():
         for row in meta["rows"]:
-            if not row["reused"] or not row.get("result_path"):
+            if not row["reused"] or not isinstance(row.get("result_path"), str) or not row["result_path"]:
                 continue
             p = os.path.abspath(os.path.expanduser(row["result_path"]))
-            prev = out.get(p)
+            k = file_key(p)
+            prev = out.get(k)
             if prev is None:
-                out[p] = (meta, row)
+                out[k] = (meta, row)
                 continue
             prev_fp, row_fp = prev[1].get("fingerprint"), row.get("fingerprint")
             # 真正的冲突 = 双方都带指纹且不同（归属矛盾）。旧式清单常不带指纹（None）——无法比对，
@@ -512,7 +533,7 @@ def reuse_path_index(job_map: Dict[ManifestKey, Dict[str, Any]], *,
             # 谁后写谁覆盖会让认领结果取决于清单传入顺序（旧行在后 → 子集口径下 unseeded 跳过 → 漏读；
             # 新行在后 → 正常认领）。带 seed 的行能通过认领层的子集过滤与哈希定位，是更完整的登记。
             if prev[1].get("seed") is None and row.get("seed") is not None:
-                out[p] = (meta, row)
+                out[k] = (meta, row)
     return out
 
 
@@ -520,7 +541,7 @@ def claim_scan_record(sp: str, *, job: str, seed: int, job_map: Dict[ManifestKey
                       reuse_by_path: Dict[str, Tuple[Dict[str, Any], Dict[str, Any]]],
                       engine_key: str, protocol: Optional[str],
                       seeds: Optional[Iterable[int]] = None,
-                      superseded: Optional[Set[str]] = None
+                      superseded: Optional[Set[Tuple[Any, ...]]] = None
                       ) -> Tuple[Optional[Dict[str, Any]], bool, Optional[str]]:
     """清单模式下一条扫描结果的归属（label 与 geometry 共用，v0.9.19 统一）。
 
@@ -536,9 +557,10 @@ def claim_scan_record(sp: str, *, job: str, seed: int, job_map: Dict[ManifestKey
     ③ 两者皆无 → meta=None、skip=None（调用方按放错目录 / 未登记处理）。
     经②回退命中复用行时，调用方须核对本行登记路径与实际文件一致（命中别的批次不认领）。
     """
-    if superseded and sp in superseded:
+    k = file_key(sp)               # 物理文件身份：别名路径与真实路径是同一个文件（v0.9.39 P1-§2）
+    if superseded and k in superseded:
         return None, False, "superseded"
-    hit = reuse_by_path.get(sp)
+    hit = reuse_by_path.get(k)
     if hit is not None:
         rp_meta, rp_row = hit
         if rp_meta["engine_key"] != engine_key or (protocol is not None and rp_meta["protocol"] != protocol):
@@ -797,26 +819,28 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
                 if allowed is None or int(seed) in allowed:
                     expected.setdefault(key, set()).add(int(seed))
             for row in meta["rows"]:
-                if not row["reused"] or not row.get("result_path"):
+                if not row["reused"] or not isinstance(row.get("result_path"), str) or not row["result_path"]:
                     continue
-                p = os.path.abspath(os.path.expanduser(row["result_path"]))
+                p = file_key(row["result_path"])     # 物理身份：别名路径与真实路径同一份
                 if row.get("seed") is not None:
                     seeded_paths.setdefault(key, set()).add(p)
                 else:
                     unconfirmed_legacy.setdefault(key, set()).add(p)
         for key, paths in list(unconfirmed_legacy.items()):
             unconfirmed_legacy[key] = paths - seeded_paths.get(key, set())
-    seen_paths: Set[str] = set()
+    seen_paths: Set[Tuple[Any, ...]] = set()
     # 历史复用结果（评估清单带 result_path）直接并入读取：不在本轮 --results 范围内也不漏算
     inputs: List[str] = list(results_globs) + reused_result_inputs(requests, engine_key=engine_key,
                                                                    protocol=protocol, seeds=subset_seeds)
     for pat in inputs:
         for rec in R.scan_records(pat, engine, allowed_seeds=allowed, sample=0):
-            # 重叠的 --results glob：同一结果文件（规范化路径）只计一次；不同文件的同 seed 读数是独立重复测量，保留
+            # 重叠的 --results glob / 别名目录：同一物理文件（设备号 + inode）只计一次；不同文件的同 seed 读数
+            # 是独立重复测量，保留（v0.9.39 P1-§2：软链接目录、硬链接文件不得把 10 份读数算成 15 份）
             sp = os.path.abspath(os.path.expanduser(rec["summary_path"]))
-            if sp in seen_paths:
+            spk = file_key(sp)
+            if spk in seen_paths:
                 continue
-            seen_paths.add(sp)
+            seen_paths.add(spk)
             job = rec["job"]
             if rec.get("name_mismatch"):
                 # 作业名错配（目录 ≠ 文件名，v0.9.32 P1）：不认领；按目录作业名记到该候选名下（与「放错目录」
@@ -860,15 +884,15 @@ def label(scn: Scenario, thresholds: Dict[str, Any], results_globs: List[str], *
                     if not claimed_via_path:
                         # 经作业名 / seed 回退命中（而非按登记路径直接认领）：核对本行的登记路径——
                         # 命中别的批次 / 别的登记行时，文件不认领（同名同 seed 的其他登记路径拦不住混淆）
-                        rp = os.path.abspath(os.path.expanduser(meta["result_path"])) \
-                            if meta.get("result_path") else None
-                        if rp != sp:
+                        rp = file_key(meta["result_path"]) if isinstance(meta.get("result_path"), str) \
+                            and meta["result_path"] else None
+                        if rp != spk:
                             unregistered[key] = unregistered.get(key, 0) + 1
                             continue
                     check_reused_assets(rec, asset_map)
                     # 逐文件判定（v0.9.19 P1）：这一份登记没有 ipSAE 原料（旧格式缓存 / 只带 summary 的批次）
                     # → 只有这份文件不参与 ipSAE；同 seed 带原料的复跑 / 新结果照常计算
-                    skip_ipsae_file = sp not in asset_map
+                    skip_ipsae_file = spk not in asset_map
                     if skip_ipsae_file:
                         ipsae_skip_notes.setdefault(key, {})[int(rec["seed"])] = \
                             ipsae_skip_notes.setdefault(key, {}).get(int(rec["seed"]), 0) + 1
