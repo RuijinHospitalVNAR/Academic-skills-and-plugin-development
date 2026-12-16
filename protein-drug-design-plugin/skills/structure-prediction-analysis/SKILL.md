@@ -5,6 +5,8 @@ description: "蛋白质结构预测批量部署与结果分析技巧集（Mol-1/
 
 # 结构预测与分析 (Structure Prediction & Analysis)
 
+> 要把多个复合物和突变实验归纳成**靶点侧设计位点**时，转入 [target-hotspot-analysis](../target-hotspot-analysis/SKILL.md)。结构预测分数不用于直接判定激动或拮抗。
+
 本 skill 固化 2026-09 MC2R/MC4R VNAR 设计项目实证 + **2026-11-05 主引擎 AF3→Mol-1 迁移**（13 体系切换验证: r(Mol-1,AF3) ipTM=-0.21 标度不兼容, Mol-1 四基准全面更强且 Apache-2.0 可商用, AF3 CC-BY-NC 退役为保险丝）。
 所有命令与参数均有本机实证依据，标注 ⚠️ 的项使用前需再核对；标注 **[待校准]** 的项是 AF3→Mol-1 迁移后失效需重定的阈值。
 

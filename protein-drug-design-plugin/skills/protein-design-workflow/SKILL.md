@@ -5,7 +5,7 @@ description: 蛋白质药物设计端到端工作流编排器。Use when 用户�
 
 # 蛋白药物设计工作流编排 (Workflow Orchestrator)
 
-本技能是路由层：把用户需求映射到本插件的三个执行技能，管理阶段间的数据契约与算力排期。配置声明见插件根目录 [workflow.yaml](../../workflow.yaml)。
+本技能是路由层：把用户需求映射到本插件的各执行技能，管理阶段间的数据契约与算力排期。配置声明见插件根目录 [workflow.yaml](../../workflow.yaml)。
 
 ## 1. 主流水线（五阶段数据流）
 
@@ -18,6 +18,7 @@ description: 蛋白质药物设计端到端工作流编排器。Use when 用户�
         v
 [3] structure-analysis      structure-prediction-analysis
         │ 输出: 四象限判定 + 口袋/epitope 几何
+        ├─→ [3a 可选] target-hotspot-analysis → 位点证据、反例与待验证约束
         v
 [4] md-validation           md-simulation-workflow
         │ 输入: 阶段2/3 结构 + 可选配体 + 质子化态
@@ -34,6 +35,7 @@ description: 蛋白质药物设计端到端工作流编排器。Use when 用户�
 | 用户意图特征 | 路由 |
 |---|---|
 | 只给序列，问"这是什么/像谁" | 阶段 1 单跑 |
+| 定位靶点残基、区分配体结合与激活、判断亚型选择性或评估排斥位点 | [可选 3a](../target-hotspot-analysis/SKILL.md)，有对照可独立运行。只提交证据注释，不改 S0–S4 判据 |
 | 有结构/序列，要 AF3 预测或批量筛选 binder | 阶段 2-3 |
 | 已有复合物结构，要动力学稳定性/结合模式验证 | 阶段 4（可跳过 2-3） |
 | 要 ΔG 定量、排名、残基贡献 | 阶段 4→5 |

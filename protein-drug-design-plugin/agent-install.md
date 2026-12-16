@@ -24,8 +24,8 @@
 3. 运行安装器（把 <target> 换成第 2 步的结果）：
    bash /tmp/pdd-plugin/protein-drug-design-plugin/install.sh <target>
 
-4. 验证安装：列出目标技能目录下是否存在这 4 个核心技能目录：
-   seq-struct-analysis、structure-prediction-analysis、md-simulation-workflow、protein-design-workflow
+4. 验证安装：列出目标技能目录下是否存在这 5 个核心技能目录：
+   seq-struct-analysis、structure-prediction-analysis、md-simulation-workflow、protein-design-workflow、target-hotspot-analysis
 
 5. 报告：安装了多少个技能、装到了哪个目录、我需要重启会话/IDE 才能生效。
 
@@ -56,8 +56,8 @@ Please install the protein-drug-design skills plugin for me. Execute these steps
 3. Run the installer (replace <target> with the step-2 result):
    bash /tmp/pdd-plugin/protein-drug-design-plugin/install.sh <target>
 
-4. Verify: check that these 4 core skill directories exist in the target skill directory:
-   seq-struct-analysis, structure-prediction-analysis, md-simulation-workflow, protein-design-workflow
+4. Verify: check that these 5 core skill directories exist in the target skill directory:
+   seq-struct-analysis, structure-prediction-analysis, md-simulation-workflow, protein-design-workflow, target-hotspot-analysis
 
 5. Report: how many skills were installed, into which directory, and that I need to restart the session/IDE for them to take effect.
 

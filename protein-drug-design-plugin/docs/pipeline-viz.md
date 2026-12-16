@@ -15,6 +15,8 @@ flowchart LR
     structure-acquisition -->|"structure、confidence"| structure-analysis
     structure-analysis -->|"quadrants、pocket"| md-validation
     md-validation -->|"topology、trajectories、stabil"| binding-energy
+    target-hotspots["阶段3a 可选的靶点热点与功能选择性分析<br/>target-hotspot-analysis"]
+    structure-analysis -.->|"可选：功能对照"| target-hotspots
     end
     subgraph CHAIN["科研全链路（收编技能）"]
     research-ideation["阶段0a 文献调研与研究构思<br/>scispark"]

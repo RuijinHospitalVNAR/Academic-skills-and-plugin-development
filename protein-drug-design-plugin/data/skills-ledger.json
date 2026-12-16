@@ -2,8 +2,8 @@
   "meta": {
     "created": "2026-09-20 17:55:40",
     "plugin": "protein-drug-design",
-    "updated": "2026-11-24",
-    "count": 48
+    "updated": "2026-12-16",
+    "count": 50
   },
   "skills": {
     "academic-writing": {
@@ -845,6 +845,24 @@
           "decision": "absorb",
           "reason": "跨引擎的远端/后台长任务执行层规范：经验散落在 structure-prediction-analysis §2.5、两个场景 playbook 与各项目 handoff，按事故零散记录且多条反复踩（pkill -f 自匹配 5 次以上、裸 nohup 被收割 4 次以上、总量验收三犯）；用户 2026-12-11 提议利用远端预测的成功与失败经验，按方案审阅通过后新增为独立通用技能（不进 workflow stages，挂 conventions）",
           "compare_report": ""
+        }
+      ]
+    },
+    "target-hotspot-analysis": {
+      "status": "active",
+      "date_added": "2026-12-16",
+      "source": "原生开发，公开结构和原始功能数据",
+      "provenance": "P32245；Zhang 2021 S4/S8/S9/S11；Fontaine 2024；Muratspahić 2026 补表 2",
+      "fm_desc_head": "description: 当用户要研究靶点热点残基、设计表位、比较激动剂与拮抗剂、分析突变活性、受体亚型选择性或为功能性抗体及配体确定正负约束时使用。Use for target-side hotspot mapping, receptor state comparisons, mutational evidence,",
+      "merges_into": [],
+      "absorbed_from": [],
+      "trigger_notes": [],
+      "decisions": [
+        {
+          "ts": "2026-12-16 16:10:05",
+          "decision": "absorb",
+          "reason": "新增靶点侧跨配体与跨状态证据分析。与单模型预测分析边界相邻，独立处理突变、反例、选择性和软约束，不改筛选核心。",
+          "compare_report": "data/compare-last.json"
         }
       ]
     }

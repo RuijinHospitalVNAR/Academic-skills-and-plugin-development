@@ -73,13 +73,18 @@ def edge(a, b):
 def build_flowchart(stages, title="蛋白质药物设计插件 · 端到端工作流"):
     stages = sorted(stages, key=lambda s: num_sort(s["num"]))
     mainline = [s for s in stages if s["num"] in MAINLINE_NUMS]
-    others = [s for s in stages if s["num"] not in MAINLINE_NUMS]
+    optional = [s for s in stages if s["id"] == "target-hotspots"]
+    others = [s for s in stages if s["num"] not in MAINLINE_NUMS and s not in optional]
 
     lines = ["flowchart LR", '    subgraph MAIN["计算主线（A9/VNAR 实证）"]']
     for s in mainline:
         lines.append(node(s))
     for a, b in zip(mainline, mainline[1:]):
         lines.append(edge(a, b))
+    for s in optional:
+        lines.append(node(s))
+        if any(x["id"] == "structure-analysis" for x in mainline):
+            lines.append('    structure-analysis -.->|"可选：功能对照"| target-hotspots')
     lines.append("    end")
 
     if others:

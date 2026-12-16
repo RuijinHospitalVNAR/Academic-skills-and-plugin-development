@@ -41,6 +41,18 @@ stages:
       - pocket: "活性口袋/催化位点几何 (参考 build_region_cache)"
     proven_case: "双轴四象限后处理脚本（af3_dualaxis_postprocess.py）标准模式 + targeted --epitope ortho"
 
+  target-hotspots:                   # 阶段3a: 可选的靶点热点与功能选择性分析
+    skill: target-hotspot-analysis
+    inputs:
+      - panel: "参考编号、结构集合、配体家族、功能、状态与耦联条件"
+      - structural_evidence: "作者坐标或带缺失状态的接触长表，另存文献接触"
+      - pharmacology: "可选的同体系配对突变、表达、效价及反靶数据"
+    outputs:
+      - contact_evidence: "contacts.tsv、summary.tsv、pooled.tsv、audit.json"
+      - functional_evidence: "有数据时生成 effects.tsv、geometry.tsv"
+      - reviewed_roles: "人工审定的位点角色、反例及验证实验，仅供设计参考"
+    note: "可独立运行，不参与计算晋级或缓存裁决。示例见 skills/target-hotspot-analysis/examples/mc4r"
+
   md-validation:                    # 阶段4: 分子动力学验证 (动力学稳定性/结合模式)
     skill: md-simulation-workflow
     inputs:
@@ -101,6 +113,9 @@ extension_points:
   new_engine_adapter:               # 例: 接入 GROMACS/NAMD 作为 md-validation 的备选引擎
     how: "在 md-simulation-workflow/references/md-engine-comparison.md 注册引擎档位; 若需编排层支持, 在 stages.md-validation.skill_alternatives 加条目"
     status: "预留 (AMBER 为主引擎)"
+  hotspot_evidence:
+    how: "更换结构面板、编号映射和药理对照，按参考系复核。保留通用脚本，仅向下游交付审阅过的注释。"
+    status: "已接入，可选阶段 3a"
   new_analysis_tool:                # 例: 新增 FEP/umbrella/Markov 状态模型
     how: "复制 templates/skill-template → skills/<新技能名> → 按 frontmatter 规范写 SKILL.md → stages 注册"
     status: "预留"

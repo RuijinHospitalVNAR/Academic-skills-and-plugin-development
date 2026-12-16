@@ -1,0 +1,681 @@
+{
+  "sites": [
+    "Q43",
+    "F45",
+    "V46",
+    "P48",
+    "F51",
+    "N97",
+    "E100",
+    "T101",
+    "V103",
+    "I104",
+    "D122",
+    "D126",
+    "I129",
+    "C130",
+    "L133",
+    "I137",
+    "R147",
+    "T150",
+    "F184",
+    "I185",
+    "S188",
+    "D189",
+    "I194",
+    "M204",
+    "Y212",
+    "L217",
+    "K242",
+    "F254",
+    "W258",
+    "F261",
+    "H264",
+    "L265",
+    "Y268",
+    "Q273",
+    "M281",
+    "F284",
+    "L288",
+    "I291",
+    "Y302"
+  ],
+  "cutoffs_A": [
+    3.5,
+    4,
+    4.5,
+    5
+  ],
+  "structures": [
+    {
+      "id": "7F53",
+      "entry": "7F53",
+      "file": "7F53.cif",
+      "target": "MC4R_HUMAN",
+      "ligand": "alpha-MSH",
+      "series": "linear-MSH",
+      "action": "agonist",
+      "state": "active",
+      "effector": "Gs",
+      "source": "experiment",
+      "chain": "R",
+      "partner": {
+        "chain": "L"
+      }
+    },
+    {
+      "id": "7F54",
+      "entry": "7F54",
+      "file": "7F54.cif",
+      "target": "MC4R_HUMAN",
+      "ligand": "afamelanotide",
+      "series": "linear-MSH",
+      "action": "agonist",
+      "state": "active",
+      "effector": "Gs",
+      "source": "experiment",
+      "chain": "R",
+      "partner": {
+        "chain": "L"
+      }
+    },
+    {
+      "id": "7PIV",
+      "entry": "7PIV",
+      "file": "7PIV.cif",
+      "target": "MC4R_HUMAN",
+      "ligand": "NDP-alpha-MSH",
+      "series": "linear-MSH",
+      "action": "agonist",
+      "state": "active",
+      "effector": "Gs",
+      "source": "experiment",
+      "chain": "R",
+      "partner": {
+        "chain": "P"
+      }
+    },
+    {
+      "id": "7F55",
+      "entry": "7F55",
+      "file": "7F55.cif",
+      "target": "MC4R_HUMAN",
+      "ligand": "bremelanotide",
+      "series": "bremelanotide",
+      "action": "agonist",
+      "state": "active",
+      "effector": "Gs",
+      "source": "experiment",
+      "chain": "R",
+      "partner": {
+        "chain": "L"
+      }
+    },
+    {
+      "id": "7PIU",
+      "entry": "7PIU",
+      "file": "7PIU.cif",
+      "target": "MC4R_HUMAN",
+      "ligand": "setmelanotide",
+      "series": "setmelanotide",
+      "action": "agonist",
+      "state": "active",
+      "effector": "Gs",
+      "source": "experiment",
+      "chain": "R",
+      "partner": {
+        "chain": "P"
+      }
+    },
+    {
+      "id": "7AUE",
+      "entry": "7AUE",
+      "file": "7AUE.cif",
+      "target": "MC4R_HUMAN",
+      "ligand": "setmelanotide",
+      "series": "setmelanotide",
+      "action": "agonist",
+      "state": "active",
+      "effector": "Gs",
+      "source": "experiment",
+      "chain": "R",
+      "partner": {
+        "chain": "C"
+      }
+    },
+    {
+      "id": "40BG",
+      "entry": "40BG",
+      "file": "40BG.cif",
+      "target": "MC4R_HUMAN",
+      "ligand": "setmelanotide",
+      "series": "setmelanotide",
+      "action": "agonist",
+      "state": "active",
+      "effector": "Gs",
+      "source": "experiment",
+      "chain": "R",
+      "partner": {
+        "chain": "C"
+      }
+    },
+    {
+      "id": "21LT",
+      "entry": "21LT",
+      "file": "21LT.cif",
+      "target": "MC4R_HUMAN",
+      "ligand": "setmelanotide",
+      "series": "setmelanotide",
+      "action": "agonist",
+      "state": "active",
+      "effector": "Gq",
+      "source": "experiment",
+      "chain": "R",
+      "partner": {
+        "chain": "P"
+      }
+    },
+    {
+      "id": "7F58",
+      "entry": "7F58",
+      "file": "7F58.cif",
+      "target": "MC4R_HUMAN",
+      "ligand": "THIQ",
+      "series": "THIQ",
+      "action": "agonist",
+      "state": "active",
+      "effector": "Gs",
+      "source": "experiment",
+      "chain": "R",
+      "partner": {
+        "chain": "R",
+        "name": "1I8",
+        "seqid": "601"
+      }
+    },
+    {
+      "id": "8QJ2",
+      "entry": "8QJ2",
+      "file": "8QJ2.cif",
+      "target": "MC4R_HUMAN",
+      "ligand": "pN162",
+      "series": "pN162",
+      "action": "agonist",
+      "state": "active",
+      "effector": "Gs",
+      "source": "experiment",
+      "chain": "A",
+      "partner": {
+        "chain": "D"
+      }
+    },
+    {
+      "id": "6W25",
+      "entry": "6W25",
+      "file": "6W25.cif",
+      "target": "MC4R_HUMAN",
+      "ligand": "SHU9119",
+      "series": "D-Nal",
+      "action": "antagonist",
+      "state": "inactive",
+      "effector": "none",
+      "source": "experiment",
+      "chain": "A",
+      "partner": {
+        "chain": "B"
+      }
+    },
+    {
+      "id": "8WKY",
+      "entry": "8WKY",
+      "file": "8WKY.cif",
+      "target": "MC4R_HUMAN",
+      "ligand": "S25",
+      "series": "D-Nal",
+      "action": "antagonist",
+      "state": "inactive",
+      "effector": "none",
+      "source": "experiment",
+      "chain": "A",
+      "partner": {
+        "chain": "B"
+      }
+    },
+    {
+      "id": "8WKZ",
+      "entry": "8WKZ",
+      "file": "8WKZ.cif",
+      "target": "MC4R_HUMAN",
+      "ligand": "S31",
+      "series": "D-Nal",
+      "action": "antagonist",
+      "state": "inactive",
+      "effector": "none",
+      "source": "experiment",
+      "chain": "A",
+      "partner": {
+        "chain": "B"
+      }
+    }
+  ],
+  "pairs": [
+    [
+      "E100",
+      "H264"
+    ],
+    [
+      "R147",
+      "K242"
+    ],
+    [
+      "Y212",
+      "Y302"
+    ]
+  ],
+  "overlays": [
+    {
+      "from": "6W25",
+      "to": "7F53",
+      "sites": [
+        "L133",
+        "W258"
+      ],
+      "fit": [
+        [
+          "56",
+          "56"
+        ],
+        [
+          "57",
+          "57"
+        ],
+        [
+          "58",
+          "58"
+        ],
+        [
+          "59",
+          "59"
+        ],
+        [
+          "60",
+          "60"
+        ],
+        [
+          "61",
+          "61"
+        ],
+        [
+          "62",
+          "62"
+        ],
+        [
+          "63",
+          "63"
+        ],
+        [
+          "64",
+          "64"
+        ],
+        [
+          "65",
+          "65"
+        ],
+        [
+          "66",
+          "66"
+        ],
+        [
+          "67",
+          "67"
+        ],
+        [
+          "85",
+          "85"
+        ],
+        [
+          "86",
+          "86"
+        ],
+        [
+          "87",
+          "87"
+        ],
+        [
+          "88",
+          "88"
+        ],
+        [
+          "89",
+          "89"
+        ],
+        [
+          "90",
+          "90"
+        ],
+        [
+          "91",
+          "91"
+        ],
+        [
+          "92",
+          "92"
+        ],
+        [
+          "93",
+          "93"
+        ],
+        [
+          "94",
+          "94"
+        ],
+        [
+          "95",
+          "95"
+        ],
+        [
+          "96",
+          "96"
+        ],
+        [
+          "132",
+          "132"
+        ],
+        [
+          "133",
+          "133"
+        ],
+        [
+          "134",
+          "134"
+        ],
+        [
+          "135",
+          "135"
+        ],
+        [
+          "136",
+          "136"
+        ],
+        [
+          "137",
+          "137"
+        ],
+        [
+          "138",
+          "138"
+        ],
+        [
+          "139",
+          "139"
+        ],
+        [
+          "140",
+          "140"
+        ],
+        [
+          "141",
+          "141"
+        ],
+        [
+          "142",
+          "142"
+        ],
+        [
+          "143",
+          "143"
+        ],
+        [
+          "168",
+          "168"
+        ],
+        [
+          "169",
+          "169"
+        ],
+        [
+          "170",
+          "170"
+        ],
+        [
+          "171",
+          "171"
+        ],
+        [
+          "172",
+          "172"
+        ],
+        [
+          "173",
+          "173"
+        ],
+        [
+          "174",
+          "174"
+        ],
+        [
+          "175",
+          "175"
+        ],
+        [
+          "176",
+          "176"
+        ],
+        [
+          "177",
+          "177"
+        ],
+        [
+          "178",
+          "178"
+        ],
+        [
+          "179",
+          "179"
+        ]
+      ]
+    },
+    {
+      "from": "6W25",
+      "to": "8QJ2",
+      "sites": [
+        "L133",
+        "W258"
+      ],
+      "fit": [
+        [
+          "56",
+          "56"
+        ],
+        [
+          "57",
+          "57"
+        ],
+        [
+          "58",
+          "58"
+        ],
+        [
+          "59",
+          "59"
+        ],
+        [
+          "60",
+          "60"
+        ],
+        [
+          "61",
+          "61"
+        ],
+        [
+          "62",
+          "62"
+        ],
+        [
+          "63",
+          "63"
+        ],
+        [
+          "64",
+          "64"
+        ],
+        [
+          "65",
+          "65"
+        ],
+        [
+          "66",
+          "66"
+        ],
+        [
+          "67",
+          "67"
+        ],
+        [
+          "85",
+          "85"
+        ],
+        [
+          "86",
+          "86"
+        ],
+        [
+          "87",
+          "87"
+        ],
+        [
+          "88",
+          "88"
+        ],
+        [
+          "89",
+          "89"
+        ],
+        [
+          "90",
+          "90"
+        ],
+        [
+          "91",
+          "91"
+        ],
+        [
+          "92",
+          "92"
+        ],
+        [
+          "93",
+          "93"
+        ],
+        [
+          "94",
+          "94"
+        ],
+        [
+          "95",
+          "95"
+        ],
+        [
+          "96",
+          "96"
+        ],
+        [
+          "132",
+          "132"
+        ],
+        [
+          "133",
+          "133"
+        ],
+        [
+          "134",
+          "134"
+        ],
+        [
+          "135",
+          "135"
+        ],
+        [
+          "136",
+          "136"
+        ],
+        [
+          "137",
+          "137"
+        ],
+        [
+          "138",
+          "138"
+        ],
+        [
+          "139",
+          "139"
+        ],
+        [
+          "140",
+          "140"
+        ],
+        [
+          "141",
+          "141"
+        ],
+        [
+          "142",
+          "142"
+        ],
+        [
+          "143",
+          "143"
+        ],
+        [
+          "168",
+          "168"
+        ],
+        [
+          "169",
+          "169"
+        ],
+        [
+          "170",
+          "170"
+        ],
+        [
+          "171",
+          "171"
+        ],
+        [
+          "172",
+          "172"
+        ],
+        [
+          "173",
+          "173"
+        ],
+        [
+          "174",
+          "174"
+        ],
+        [
+          "175",
+          "175"
+        ],
+        [
+          "176",
+          "176"
+        ],
+        [
+          "177",
+          "177"
+        ],
+        [
+          "178",
+          "178"
+        ],
+        [
+          "179",
+          "179"
+        ]
+      ]
+    }
+  ]
+}
