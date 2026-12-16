@@ -120,7 +120,8 @@ class TestCoordinates(unittest.TestCase):
         src = np.array([[1., 0, 0], [0, 0, 1], [0, 1, 0], [0, -1, 1]])
         dst = src[:, [1, 2, 0]] + [1, 3, 7]
         rot, shift, rms = self.g.fit(src, dst)
-        np.testing.assert_allclose(src@rot+shift, dst)
+        # SVD roundoff at a zero coordinate varies across NumPy/LAPACK builds.
+        np.testing.assert_allclose(src @ rot + shift, dst, rtol=0, atol=1e-12)
         self.assertLess(rms, 1.e-10)
         with self.assertRaises(ValueError):
             self.g.fit(np.zeros((4, 3)), dst)
