@@ -20,7 +20,7 @@ Academic-skills-and-plugin-development/
 
 ## 核心插件：protein-drug-design（50 技能）
 
-- **计算主线**（7 项自研）：序列/结构鉴定 → 靶点热点分析 → AI 结构预测与批量分析 → 分子动力学（AMBER 主力）→ 结合能与机制深化 → 亲和力成熟
+- **计算主线**（7 项自研）：序列/结构鉴定 → 靶点热点分析（可选）→ AI 结构预测与批量分析 → 分子动力学（AMBER 主力）→ 结合能与机制深化 → 亲和力成熟；外加跨引擎的远端 / 后台长任务执行层（remote-compute）
 - **管理与元技能**（5 项）：skill-manager、periodic-review、project-viz、cognitive-profile、research-dream
 - **全链路**（38 项收编）：文献调研、研究构思、实验设计、统计分析、学术写作、论文审查、成果展示（PPT/视频/配图/专利/实验日志）
 

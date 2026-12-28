@@ -20,7 +20,7 @@ Academic-skills-and-plugin-development/
 
 ## Core Plugin: protein-drug-design (50 skills)
 
-- **Computation mainline** (7 in-house): sequence/structure identification → target hotspot analysis → AI structure prediction & batch analysis → molecular dynamics (AMBER-first) → binding energy & mechanism deepening → affinity maturation
+- **Computation mainline** (7 in-house): sequence/structure identification → optional target hotspot analysis → AI structure prediction & batch analysis → molecular dynamics (AMBER-first) → binding energy & mechanism deepening → affinity maturation; plus the cross-engine remote / background long-job execution layer (remote-compute)
 - **Management & meta** (5): skill-manager, periodic-review, project-viz, cognitive-profile, research-dream
 - **Full chain** (38 adopted): literature research, research ideation, experiment design, statistical analysis, academic writing, manuscript review, presentation (slides/video/figures/patents/experiment logs)
 
