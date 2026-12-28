@@ -11,7 +11,7 @@ import os
 import sys
 from typing import Any, Dict, List
 
-from . import calibration, engine_inputs, geometry, identity, labeling, plugins, pool, report, results, scheduling
+from . import calibration, concordance, engine_inputs, geometry, identity, labeling, plugins, pool, report, results, scheduling
 from .paths import UnresolvedPlaceholder
 from .scenario import Scenario, ScenarioError
 
@@ -359,6 +359,35 @@ def cmd_selftest(a) -> int:
     return run(verbose=not a.quiet)
 
 
+def cmd_s1_concordance(a) -> int:
+    """S1 双引擎同向判定（v0.9.35）：跨引擎 join → tier + 回归守卫。
+    label 是单引擎逐行打标，没有跨引擎 join；strict_hi 曾只检主引擎 → OD 象限 C 候选漏进后续阶段。"""
+    scn = _load(a)
+    try:
+        rows, summ = concordance.judge(scn, a.primary_csv, a.orthogonal_csv, a.dualaxis_csv)
+    except (ValueError, OSError) as e:
+        raise SystemExit(str(e))
+    if a.csv:
+        concordance.write_csv(a.csv, rows)
+    print(f"门线: od_pool_floor={summ['od_pool_floor']}  require_od_quadrant_a={summ['require_od_quadrant_a']}"
+          f"{'  ⚠️ 象限由 label 表近似' if summ['approx_quadrant'] else ''}")
+    if summ["orthogonal_missing_all"]:
+        print("⚠️ 未提供 --orthogonal-csv 且 dualaxis 表无 OD 中位列：全部候选 NOT_EVALUATED（不静默放行）")
+    print(f"{summ['n']} 个候选: " + " / ".join(f"{k} {v}" for k, v in sorted(summ["tiers"].items())))
+    for key, msg in (("strict_hi_without_concordance", "strict_hi 但 engines_concordant≠True"),
+                     ("strict_tier_without_od_pool", "strict_* 但 od_pool≠True"),
+                     ("strict_tier_od_quad_not_a", "strict_* 但 OD 象限≠A")):
+        if summ[key]:
+            print(f"⚠️ {len(summ[key])} 个候选 {msg}: {summ[key][:8]}")
+    if not a.no_guard:
+        try:
+            concordance.assert_guard(rows, summ)
+        except ValueError as e:
+            raise SystemExit(str(e))
+        print("守卫 PASS: strict_hi/mid/lo 全部满足两引擎同向")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="pdd", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -457,6 +486,15 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("selftest", help="核心自检（无场景 token / 合成场景可跑通）")
     p.add_argument("--quiet", action="store_true")
     p.set_defaults(func=cmd_selftest)
+
+    p = common(sub.add_parser("s1-concordance", help="S1 双引擎同向判定：跨引擎 join → tier + 回归守卫"))
+    p.add_argument("--primary-csv", required=True, help="pdd label --engine primary --csv 的输出")
+    p.add_argument("--orthogonal-csv", default=None, help="pdd label --engine orthogonal --csv 的输出（缺则全部 NOT_EVALUATED）")
+    p.add_argument("--dualaxis-csv", default=None,
+                   help="官方 af3_dualaxis_postprocess per-design 表（给则用 posdom_lb / quadrant 精确判；不给则由 label 三列近似）")
+    p.add_argument("--csv", default=None, help="输出 concordance 表路径")
+    p.add_argument("--no-guard", action="store_true", help="关闭回归守卫（默认开：strict_* 不满足 OD 同向即报错退出）")
+    p.set_defaults(func=cmd_s1_concordance)
     return ap
 
 

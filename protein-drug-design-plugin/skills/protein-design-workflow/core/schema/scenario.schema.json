@@ -340,6 +340,8 @@
             "pool_floor": {"type": ["number", "null"]},
             "axis2_highconf": {"type": ["number", "null"]},
             "axis2_frac_min": {"type": ["number", "null"], "description": "轴二判高置信所需的单元占比下限"},
+            "od_pool_floor": {"type": ["number", "null"], "description": "正交引擎（OD）设计中位 ipTM 池下限（2026-12-26 审计新增）：低于此线 = OD 读作非结合 → strict_od_fail，不得入 strict_hi。来源 = OD 背景设计中位 P80（P0.3 判别力）。OD 无独立 hi 线。"},
+            "require_od_quadrant_a": {"type": "boolean", "description": "2026-12-28 用户定稿「只留同向」：true 时 S1 strict_hi/mid/lo 还须 OD 象限 A（姿态收敛 ∧ 主导簇内 ipTM ≥ axis2_highconf 占比 ≥ axis2_frac_min）；过 od_pool_floor 但象限非 A → strict_od_partial（置信不足）。两引擎同向 = 双引擎姿态收敛 ∧ OD 象限 A。"},
             "ipsae_veto": {"type": "string", "enum": ["drop", "review", "off"],
                             "description": "S1 晋级的 ipSAE 否决策略（v0.9.30）：drop = 仅弃置级否决（默认）；review = 弃置级与复核级都否决；off = 不否决（s1_ipsae 仍计算并列出，供复核）；未设线的引擎 × 体系与 PENDING / INCOMPLETE 行不受任何策略影响（列留空）"},
             "source": {"type": "string", "enum": ["s00", "manual", "unset"], "default": "unset"},

@@ -5,7 +5,7 @@ description: 蛋白质药物设计端到端工作流编排器。Use when 用户�
 
 # 蛋白药物设计工作流编排 (Workflow Orchestrator)
 
-本技能是路由层：把用户需求映射到本插件的各执行技能，管理阶段间的数据契约与算力排期。配置声明见插件根目录 [workflow.yaml](../../workflow.yaml)。
+本技能是路由层：把用户需求映射到本插件的三个执行技能，管理阶段间的数据契约与算力排期。配置声明见插件根目录 [workflow.yaml](../../workflow.yaml)。
 
 ## 1. 主流水线（五阶段数据流）
 
@@ -18,7 +18,6 @@ description: 蛋白质药物设计端到端工作流编排器。Use when 用户�
         v
 [3] structure-analysis      structure-prediction-analysis
         │ 输出: 四象限判定 + 口袋/epitope 几何
-        ├─→ [3a 可选] target-hotspot-analysis → 位点证据、反例与待验证约束
         v
 [4] md-validation           md-simulation-workflow
         │ 输入: 阶段2/3 结构 + 可选配体 + 质子化态
@@ -35,7 +34,6 @@ description: 蛋白质药物设计端到端工作流编排器。Use when 用户�
 | 用户意图特征 | 路由 |
 |---|---|
 | 只给序列，问"这是什么/像谁" | 阶段 1 单跑 |
-| 定位靶点残基、区分配体结合与激活、判断亚型选择性或评估排斥位点 | [可选 3a](../target-hotspot-analysis/SKILL.md)，有对照可独立运行。只提交证据注释，不改 S0–S4 判据 |
 | 有结构/序列，要 AF3 预测或批量筛选 binder | 阶段 2-3 |
 | 已有复合物结构，要动力学稳定性/结合模式验证 | 阶段 4（可跳过 2-3） |
 | 要 ΔG 定量、排名、残基贡献 | 阶段 4→5 |
@@ -101,11 +99,13 @@ description: 蛋白质药物设计端到端工作流编排器。Use when 用户�
 | S0 生成 | **二元** (binder+受体) | boltzgen/AnewOmni（VHH/VNAR 既有路线，aneomini/boltzgen 战役实证）；RFD4 beam search（新增可选；配置与候选池规则见 [scenarios/mc4r-vnar/playbook.md](scenarios/mc4r-vnar/playbook.md) §5.8 与 [scenario.yaml](scenarios/mc4r-vnar/scenario.yaml)） | — (三元生成归因混淆+成本 1.6×, 禁) |
 | S0.5 triage | 二元 | **Mol-1 单引擎** (Ab/Ag 主场), 5s×1 (sample=1, ICC 实证伪重复) | ipTM<弃置线弃; 弃置线-复核线间触发 25s×1 复核。**两线由 S0.0 靶点阈值表给出**（v3 的 0.4/0.65 系 OD 标度仅作结构参考） |
 | S0.8 精修（**12-07 用户定稿：移到 S0.5 之后、S1 之前**） | 二元 | **RFD4 partial diffusion**（重跑比例 0.1–0.2，每亲本 3–4 个子代；仅对 S0.5 未弃置的亲本） | **家族 = 亲本 + 全部子代为筛选单位**；子代按同协议复评；原始设计与子代在 S1 用**同一套预声明的门**；S1 每家族只出 1 个代表（子代须 > 亲本 + 噪声阈值且 Mol-1/OD 双引擎同向才替换亲本）。原先放在全部筛选之后 → 无验证基准、无横向对比；**试点不做（12-07 用户决定）**；评估与衔接规则见 [scenarios/mc4r-vnar/playbook.md](scenarios/mc4r-vnar/playbook.md) §5.9 |
-| S1 双轴 | 二元 | **Mol-1+OD 各 100s×1** (OD 免模板 AB 正交) | 姿态 dominant + gate v2 (§5)。**聚类池下限与轴二高置信门由 S0.0 阈值表给出**（v3 的 0.40/0.65 系 AF3 标度仅作结构参考）；**ipSAE 否决（可配置，v0.9.30）**：`s1_ipsae` 第三列复用 S0.5 引擎 × 体系线判三态，`gates.s1.ipsae_veto` = drop（默认，仅弃置级否决）/ review / off；非 PASS 候选无论策略都留痕 |
+| S1 双轴 | 二元 | **Mol-1+OD 各 100s×1** (OD 免模板 AB 正交) | 姿态 dominant + gate v2 (§5)。**聚类池下限与轴二高置信门由 S0.0 阈值表给出**（v3 的 0.40/0.65 系 AF3 标度仅作结构参考）；**ipSAE 否决（可配置，v0.9.30）**：`s1_ipsae` 第三列复用 S0.5 引擎 × 体系线判三态，`gates.s1.ipsae_veto` = drop（默认，仅弃置级否决）/ review / off；非 PASS 候选无论策略都留痕。**两引擎同向（v0.9.35，2026-12-28 用户定稿「只留同向」）**：`pdd label` 是单引擎逐行打标、无跨引擎 join，必须另跑 **`pdd s1-concordance`**（读两引擎 label 表 + 官方双轴 per-design 表）产出 `engines_concordant`（= 双引擎姿态收敛 both_strict ∧ OD 象限 A）与 tier：`strict_hi/mid/lo`（同向）/ `strict_od_partial`（OD 过 `gates.s1.od_pool_floor` 但象限非 A，置信不足）/ `strict_od_fail`（OD 中位 < od_pool_floor，读作非结合）；**回归守卫默认开**：strict_* 不满足 OD 同向即报错退出。事故来源：MC4R VHH 战役 strict_hi 只检主引擎 iptm/ipSAE，OD 象限 C 候选（含一个 OD 中位 = 三阴性上限）一路进 P6，靠人工审计才拦下（见 scenarios/mc4r-vhh/README.md「教训」） |
 | S2 sanity | 二元 | — | 能量伪影只 flag 不排序 (dG>+20 REU); binder↔Gs 冲突预检 |
-| S3 三元效能 | 5 链 (+Gα/Gβ/Gγ) | **Mol-1 ≥50s×1 主读 (⚠️ 初期与 OD 20s×1 双读并行, 'AF3 唯一可读 de novo' 结论对 Mol-1 未验证)** | **gate = 联合组装占比** (pair(A-B) 与 pair(R-Gα) 门由 S0.0/对照面板给出; BC-only=伪影)。⚠️ 确认 Mol-1 summary 有无 chain_pair_iptm, 无则从 PAE 算 |
-| S3.5 消融探查（可选） | 二元仅非活性模板 | 25s×1 | **单向 assay**：通过=强内在激活证据；失败不结论（α-MSH 也坍缩 0/125） |
-| S4 能量+交接 | — | **Germinal relax dG 主轴**（pack-only 已废弃：能量评估须在弛豫结构上做，ρ=0.007 实证）+ MMGBSA 观察 | structure-prediction-analysis §8 交付防线 + §7 执行期 E1-E5 |
+| S3 三元效能 | 5 链 (+Gα/Gβ/Gγ) | **Mol-1 ≥50s×1 主读 (⚠️ 初期与 OD 20s×1 双读并行, 'AF3 唯一可读 de novo' 结论对 Mol-1 未验证)** | **gate = 联合组装占比** (pair(A-B) 与 pair(R-Gα) 门由 S0.0/对照面板给出; BC-only=伪影)。⚠️ 确认 Mol-1 summary 有无 chain_pair_iptm, 无则从 PAE 算。**S3 不看 OD**——三元只有主引擎口径，主引擎假阳性在 S3 不会暴露（三元读数会「自洽地」高），所以 S1 的 OD 同向门是唯一能拦单引擎假阳性的位置 |
+| S3.5 消融探查（可选） | 二元仅非活性模板 | 25s×1 | **单向 assay**：通过=强内在激活证据（加分项）；失败不结论。⚠️ **引擎相对化（2026-12-26 Mol-1 实测）**：AF3 下 α-MSH 坍缩 0/125、0094 0.324；Mol-1 下 α-MSH 肽参照保持 0.905、15 候选全部保持（Δ vs S1 ≤±0.03）——**消融绝对读数只可同引擎内比**，Mol-1 的「通过」≠ AF3 口径的「通过」；Mol-1 下本 assay 的区分度弱，判读只走「相对各自 S1 中位是否坍缩」。Mol-1 模板方言 = 链级 `templatesPath` 指向 JSON（`[{mmcif, queryIndices, templateIndices}]`，与 AF3 链级 templates 数组同构，可从历史 AF3 输入直接提取），**不跑对齐、不受日期过滤，但 `--use_template true` 无条件要求 kalign 二进制在 PATH**（conda `kalign3=3.3.5` + `hmmer`，否则无 MSA 链会触发模板搜索报错）；模板 indices 是 SEQRES 坐标系（用 ATOM 出现顺序验证会误判 17/176） |
+| S4 能量+交接 | — | **Germinal relax dG 主轴**（pack-only 已废弃：能量评估须在弛豫结构上做，ρ=0.007 实证）+ MMGBSA 观察 | structure-prediction-analysis §8 交付防线 + §7 执行期 E1-E5。**主读数 = mean4**（原 dG_post + 3 个 PDB 文本层 N(0,0.03Å) 扰动起点 rep；勿用 `-run:seed`），`std4 > 2 REU = HIGH_VAR` 注记级分层；**WT 锚必带且先双 seed 冒烟**——GPCR 膜蛋白界面本征方差大（pN162 锚 8 观测 std 5.04、候选 13/15 HIGH_VAR），锚自身高方差时升 8 观测作参考带，候选「优于锚」须以锚带宽衡量而非硬线；PyRosetta r387 在 conda env 内置（`~/.local` site-packages），**勿设 PYTHONPATH 指向 /data/Tools 的 py3.6 旧编译版**（版本冲突 ImportError） |
+| P6 可开发性 | — | 零 GPU liabilities 预扫（affinity-maturation C3）+ 免疫原性初筛 | 三线合并分层（liabilities PASS ∧ 消融保持 ∧ 能量）：**liabilities 新糖基化 N-X-S/T（X≠P）为 hard-remove**（本轮拦下 S3 #2），Cys 拓扑（VHH 恰 2 Cys）；正式 MHC-II 评估（NetMHCIIpan/IEDB）列湿实验前待办。**姿态簇**：出组候选受体侧接触指纹 Jaccard≥0.5 聚类——主交付「≥3 独立簇」须在此核查（本轮单簇收敛，如实报告）。**审计**：S1→S4 关键数值从原始重算（seed 完整性 / 中位重算 / 跨表一致 / 框架逐位等式）；框架核验用直接序列等式（候选 = FR1+CDR1+FR2+CDR2+FR3+CDR3+FR4，FR 取官方模板）而非 ANARCII 亲本比对（压缩模板 CDR 塌缩为单 X 会产生伪错配） |
+| P7 湿实验包 | — | 蛋白 + 密码子优化核酸 + 代表结构 | 核酸无起始 ATG / 无终止 / 无标签（框架质粒提供）；**两版**：最频密码子版 + 限制位点避让版（同义替换消除常用克隆位点；框架 FR 固有 EcoRI/KpnI 跨密码子位点需联合替换，单点替换会互相产生新位点）；结构四件套 = 三元（ipTM 中位 seed）/ 二元两引擎（ranking 最高 seed）/ 消融代表；QC = 反译 = 原蛋白、无内部终止、结构链数 |
 
 **三元引擎使用细则 (2026-10-21 定稿; ⚠️ AF3 行结论保留为历史参照, Mol-1 待重验)**: 真实/已知序列 → OD 三元**门控**可靠 (已知结合者 5/5 过门; 已知结合 Gs 的稳定体 5/5 摆 Gs 界面), 但**门控过 ≠ 姿态对**: 12-07 用核心几何门重算 OD 真阳性三元 → 受体自身叠合 RMSD 1.32 Å（受体可信）而 **binder CA RMSD 中位 9.56 Å（6.8–10.9）**、链间最小重原子距中位 1.50 Å（0.71–2.03；5 seeds × 5 samples 全部样本均碰撞，sample 为伪重复、有效 seed n=5）、接触复现 25/32（recall 0.78）→ 判据是**取向错误 + 碰撞**，不是接触面缺失。原记「vs 实验 2.7Å」无法从原始数据复现, 口径不明, **已撤回**；原记「实验 22 接触只复现 5–6」同样无法复现（任何截断下复现数 ≥8）, **已更正**, 引用前须重算。数值与判据见 [scenarios/mc4r-vnar/](scenarios/mc4r-vnar/)；de novo 候选主读 → ~~AF3~~ **Mol-1** (原"AF3 唯一可读"系 AF3 时代结论, Mol-1 主读能力需首批候选+实验回验; 已知 AF3 假阴性: 真阳性三元 0/20 —— 机制已定位: AF3 二元 pair(A-B) p50 0.715 (25 seeds, 96% ≥0.5) 而三元降到 0.225、pair(B-C) 0.19 → 三元语境下的组装失败, 不是 binder 不被识别; 读数=组装难易度排序非激动检测); de novo 正交复核 → OD 三元 20s×1 (必须配几何验证, 漂移名单与主读引擎互验); OD chain_pair_iptm=姿态置信≠接触 (已知结合 Gs 者 AB 0.813 但距受体 16.6Å) — 一切多链 pair 必须几何伴随; S3 主 gate = 主读引擎 ≥50s×1 联合组装占比 + OD 正交复核 + **几何硬门**（§7.8）。
 
@@ -119,13 +119,14 @@ description: 蛋白质药物设计端到端工作流编排器。Use when 用户�
 
 ### 7.3 红线禁令 (对照实验实证)
 
-1. **混合活性/非活性模板的二元 S1 不得作效价结论** — 受体构象跟随模板组成而非 binder (0094 实证: 4 模板 S1 0.842 → 仅 6W25 模板时 0.324, TM6 9.0Å 全闭); **消融是单向 assay** — α-MSH 天然激动肽也坍缩 (S1 0.308, 0/125), 消融失败不能证伪; 仅"超出肽参照的激活尾巴"可作加分项
+1. **混合活性/非活性模板的二元 S1 不得作效价结论** — 受体构象跟随模板组成而非 binder (0094 实证: 4 模板 S1 0.842 → 仅 6W25 模板时 0.324, TM6 9.0Å 全闭); **消融是单向 assay** — α-MSH 天然激动肽也坍缩 (S1 0.308, 0/125), 消融失败不能证伪; 仅"超出肽参照的激活尾巴"可作加分项。⚠️ **上述坍缩是 AF3 标度**；Mol-1 下 α-MSH 保持 0.905、候选全线保持——**消融读数跨引擎不可比**，换引擎须带肽参照重做一次再定判读口径
+1b. **单引擎 strict_hi 不得入组（2026-12-28）** — 三元（S3）只有主引擎口径，主引擎假阳性在 S3 不暴露；S1 的 OD 同向门（`pdd s1-concordance`）是唯一拦截位。label 三列全 True ≠ 两引擎同向；「姿态收敛但 OD 置信不足」（象限 C）= 两引擎对结合位置一致、对是否结合分歧，恰是正交引擎该发挥作用的场景，不得因姿态收敛放行
 2. **多链预测接触数无区分力** — 模型必须摆出所有链 ("Gs 搭上去"是输出假象); 读数用 chain_pair_iptm; 弱偶联体系的 binder-Gs 2-3Å "冲突"是链错位退化, 非真拮抗
 3. **三元 S1 只记录不作 gate** (Gs+活性模板把全员压到 0.77-0.80, 基线 0.738)
 4. 三元 Gs 链配 MSA (裸序列压低绝对校准; 候选间相对比较不受影响)
 5. 肽对照线性化须诚实注记 (丢环化/D-残基 → setmelo/shu 线性版仅差 1 残基, 阴性弱); α-MSH 原生序列是唯一精确标尺; 真肽用 CCD 编码
 
-**工具链**: build_ternary_inputs.py (5 链 json, 顶层 dict+dialect alphafold3) / ternary_postprocess.py / build_ctrl_inputs.py + ctrl_postprocess.py (对照与消融)。链级模板机制: templates 挂 query 链只约束该链自身构象, 链间摆放靠模型训练先验。⚠️ Mol-1 输入用 mol dialect (proteinChain/序列/MSA 路径), 三元 5 链 json 需做一次 dialect 转换 (构造器待适配)。
+**工具链**: build_ternary_inputs.py (5 链 json, 顶层 dict+dialect alphafold3) / ternary_postprocess.py / build_ctrl_inputs.py + ctrl_postprocess.py (对照与消融)。链级模板机制: templates 挂 query 链只约束该链自身构象, 链间摆放靠模型训练先验。⚠️ Mol-1 输入用 mol dialect (proteinChain/序列/MSA 路径)。**Mol-1 三元 mol dialect 已实证可读（2026-12 MC4R VHH 战役，1,400 seeds：28/28 体系激活态全过、20 候选接口信号、Mol-1 summary 自带 chain_pair_iptm）**；核心 `engine_inputs` 可直接构造任意链数 mol 输入。Mol-1 模板（S3.5 用）= 链级 `templatesPath` → JSON list（见 §7.1 S3.5 行）。
 
 ### 7.4 对照面板 (靶点级一次性资产, 非每批成本)
 

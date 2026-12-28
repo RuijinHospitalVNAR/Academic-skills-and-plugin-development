@@ -30,6 +30,7 @@ scenarios/<id>/
 | id | 靶点 / 骨架 | 类型 | 说明 |
 |---|---|---|---|
 | `mc4r-vnar` | MC4R × VNAR | de novo binder + Gs 三元效价 | RFD4 beam search 生成路线之一；S0.0 已校准；几何硬门已接 |
+| `mc4r-vhh` | MC4R × VHH | de novo 激动剂 binder 全级联（S0.5 → S1 双轴 → S3 三元 → S3.5 消融 → S4 能量 → P6/P7） | 首个跑通 P6/P7 的场景（2026-12）：9 候选出组、6 核心进湿实验；**S1 双引擎同向守卫的来源事故**（旧 tier 只检主引擎，OD 象限 C 漏进 P6）→ `od_pool_floor` + `require_od_quadrant_a` + `pdd s1-concordance`；教训表见该场景 README §5b |
 | `glp1r-vhh` | GLP-1R × VHH | de novo binder（专利 VHH 家族） | S0.0 已做（Mol-1 5 seeds）；超长 CDR3 分段审；OD 判别力倒挂 → 降级 |
 | `tnfr1-vhh` | TNFR1 × VHH | 亲和力成熟（多引擎文库 + 级联） | 映射到同一 S0–S4 级联词汇；专有阶段（FR 溯源/热点扫描/赛规）放 `extras` |
 

@@ -10,6 +10,7 @@
   python3 <skill>/core/pdd.py label         --scenario ... --thresholds FILE --results GLOB...
   python3 <skill>/core/pdd.py geometry      --scenario ... --root DIR
   python3 <skill>/core/pdd.py pool          --scenario ... --gen-dir DIR --out DIR
+  python3 <skill>/core/pdd.py s1-concordance --scenario ... --primary-csv P.csv --orthogonal-csv O.csv [--dualaxis-csv D.csv] [--csv OUT]
   python3 <skill>/core/pdd.py selftest
 """
 import os

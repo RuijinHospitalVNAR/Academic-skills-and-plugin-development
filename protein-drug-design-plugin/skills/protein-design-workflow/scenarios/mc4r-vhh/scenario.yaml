@@ -1,0 +1,421 @@
+schema_version: 1
+id: mc4r-vhh
+name: MC4R × VHH（RFD4 beam de novo 激动剂导向设计 + Gs 三元效价读数）
+description: >
+  以 MC4R（黑皮质素受体 4）为靶点的 VHH de novo 战役——RFD4 首次在 MC4R 上跑 VHH 骨架。
+  流程 = S0 生成（RFD4 beam search，定稿配置）→ S0.0 VHH 背景校准 → S0.5 Mol-1 triage（首轮 1 seed，
+  近门/晋级补 5）→ S0.8 RFD4 partial diffusion 家族精修 → S1 Mol-1+OD 双轴 + 几何硬门 → S3 三元
+  （binder+受体+Gs）→ 湿实验。TPP = 激动剂（2026-12-09 用户定稿）；其余口径按 v2 计划推荐默认。
+  执行计划：<WORKSPACE_ROOT>/VNAR_design/results/MC4R_VHH_RFD4_redesign_plan_v2_261209.md
+tags: [GPCR, VHH, de-novo, agonist, ternary-Gs, RFD4-beam]
+
+scaffold:
+  type: VHH
+  numbering: {tool: ANARCII, mode: vhh}
+  length_range: [105, 130]
+  disulfides:
+    - name: framework
+      required: true
+      note: >
+        框架保守对（官方示例文件编号 22/75，对应 IMGT 23–104 语境）。VHH 无 CDR1–CDR3 缝合对
+        （与 VNAR 场景的关键差异：少一个二硫缺陷来源）。
+  qc:
+    free_cys_allowed: false
+    cys_pair_check: true
+    expected_cys_count: 2      # 仅保守二硫；CDR 内不得引入额外 Cys（G4）
+    cys_pairs_required: 1
+    cys_bond_cutoff: 2.5
+    cys_ambiguous_cutoff: 4.0
+  notes: >
+    Tier 1 = 官方 examples/antibody_design/structures/vhh/ 的 4 框架（caplacizumab / ozoralizumab /
+    vobarilizumab / h-NbBCII10；~86 aa 框架 + CDR 占位）；Tier 2 触发式补充（上限共 8 个）。
+    ANARCII 必须 seq_type="vhh"。游离 Cys 用 expected_cys_count=2 兜底（12 月 VNAR 线 5/14 高置信亲本
+    带游离 Cys、全部来自带缝合键骨架的教训）。
+
+target:
+  name: MC4R
+  uniprot: P32245
+  class: GPCR
+  construct:
+    name: mc4r_construct_259aa
+    sequence_file: sequences/target_construct.fasta
+    length: 259
+    note: >
+      构建体 259 aa（天然 40–316），与 mc4r-vnar 场景同一份序列（保证 VHH vs VNAR 同靶点同构建体可比）。
+      非连续片段嵌合：不同区段相对实验 auth 编号偏移不同（39/48/57）→ 编号换算必须走序列比对。
+  msa:
+    path: <WORKSPACE_ROOT>/VNAR_design/results/beam_v3_consistency/mol1_input/msa/mc4r_unpaired_12289.a3m
+    n_seqs: 12289
+    kind: unpaired
+    note: 与 mc4r-vnar 同一份受体 unpaired MSA（对照输入逐字节一致 → 读数可 cache 复用）
+  templates:
+    binary: []
+    ternary: []
+    note: S0.0/S0.5/S1/S3 协议均无模板；AF3 已退役为保险丝（fuse）
+  pocket:
+    residues: [75, 136, 145]
+    numbering: construct
+    residues_named: {N123: 75, F184: 136, V193: 145}
+    description: >
+      设计热点 = 正构口袋口沿（与 VNAR 线相同，保证骨架对照可比）。激动表型不靠改热点实现：
+      由 S3 三元 Gs 偶联 + 几何判定；若 P4 后需要激动偏向臂，再评估深部口袋热点
+      （pN162 接触的 TM6/TM7 深部，auth 261–288）。
+  notes: >
+    UniProt ID 陷阱：MC4R = P32245，勿用 P33032（= MC5R）。
+
+assemblies:
+  binary:
+    name: binder + 受体
+    chains:
+      - {id: A, role: binder, source: design}
+      - {id: B, role: target, source: target}
+  ternary:
+    name: binder + 受体 + Gs（α/β/γ）
+    chains:
+      - {id: A, role: binder, source: design}
+      - {id: B, role: target, source: target}
+      - {id: C, role: partner, source: file, name: Galpha_s, sequence_file: sequences/gs_ternary.fasta, record_name: Galpha_s}
+      - {id: D, role: partner, source: file, name: Gbeta, sequence_file: sequences/gs_ternary.fasta, record_name: Gbeta}
+      - {id: E, role: partner, source: file, name: Ggamma, sequence_file: sequences/gs_ternary.fasta, record_name: Ggamma}
+    note: >
+      Gs 三链序列取自 7PIU（链 A/B/G），与历史三元输入一致（189/337/55 aa）。
+      多记录 FASTA 用 record_name 按 header 前缀取记录，避免记录顺序变动导致错链。
+
+engines:
+  primary:
+    name: Mol-1
+    dialect: mol
+    top_level: list
+    version: 1
+    msa_mode: unpaired
+    options: {cycles: 20, note: "cycle 20 不可为提速改（20→10 结果差 0.08 > 待检效应）"}
+    results:
+      layout: mol1
+      metric_keys: {pae: token_pair_pae}
+    pae_required_min_seeds: 5    # PAE 政策（12-12 补声明，对齐 glp1r-vhh 与 workflow §7.6 ⑨「Mol-1 场景统一为 5」）：
+                                 # ≥5 seeds 的协议运行必须带 PAE；schedule 标注 pae_required，cache 登记核验、缺 PAE 拒绝。
+                                 # 1-seed triage 不要求（12-12 用户澄清；首轮 8425 曾误开开关，读数有效、ipSAE 列仅供参考）
+    pae_run_flag: "--need_atom_confidence true"
+    note: 2026-11-05 起主引擎；Apache-2.0 可商用；本体系实测 ~45s/seed
+  orthogonal:
+    name: OpenDDE-v2
+    dialect: opendde
+    top_level: list
+    version: 1
+    msa_mode: unpaired
+    options: {arch: opendde_v2, checkpoint: opendde_v2.pt, step: 200, cycle: 10, dtype: bf16}
+    results: {layout: opendde, metric_keys: {pae: token_pair_pae}}
+    note: >
+      2026-12-09 用户定稿：OD 轴由 v1（opendde_abag.pt）切换到 **v2（opendde 2.0.0，opendde_v2.pt）**，
+      用于 S1 正交 + S3 三元正交复核；免模板。`name` 与 `options` 均进入输入指纹 → v1 结果不会被当作 v2 复用。
+      依据（P0.3，MC4R×VHH，同 seeds 同输入）：阳性 vs 背景 AUC v2 1.000 / v1 0.774；gap/IQR 5.03 / 0.68；
+      v2 跨运行同 seed 差 SD 0.0011。
+      局限：Nb35 阴性在 v2 下位于 VHH 背景 P77（v1 为 P5）→ v2 绝对值不作弱结合排序，只作与主引擎的
+      方向一致性并伴随几何硬门；判别力 ≠ 姿态准确度。v1/v2 ipTM 标度不可比（同一背景中位 0.26 vs 0.54），
+      2026-12-09 之前的全部 OD 读数按 v1 标度解释；OD 侧门值须用 v2 结果重新 calibrate。
+      运行入口：本机 <WORKSPACE_ROOT>/OpenDDE-v2/run_od2.sh；集群镜像 opendde:2.0.0-cueq-pydev
+      （原 2.0.0-cueq 缺 python3.12-dev）。输入 JSON 与 v1 同方言（dialect opendde / version 1），预建 a3m 路径原样读取。
+      **PAE 纪律（2026-12-10 用户要求，多 seeds ≥10 预测强制）**：OD v2 CLI `--need_atom_confidence` 默认 true
+      → summary 旁会落 `<job>_full_data_sample_<n>.json`（含 token_pair_pae），勿额外关；
+      ⚠️ 禁用 `LOWMEM=1`（其 `--need-atom-conf` 默认 false 且无值可传 true 的空间，会静默丢 PAE）；
+      Mol-1 侧对应开关 `--need_atom_confidence true`（默认 false，必须显式传）。缺 full_data →
+      label 的 median_ipsae 留空、geometry 的 ipsae 判据 INCOMPLETE，不静默放行。
+  fuse:
+    name: AlphaFold3
+    dialect: alphafold3
+    top_level: dict
+    version: 1
+    msa_mode: unpaired
+    results: {layout: af3}
+    trigger: Mol-1 与 OD 双引擎一致判 A、但后续实验阴性（结构-功能背离）时做第三方复核
+    note: CC-BY-NC 退役为保险丝；日常零成本
+
+protocols:
+  seed_root: 87231
+  s05: {engine: primary, seeds: 5, samples: 1, assembly: binary,
+        note: 单引擎 triage；sample=1（ICC 实证 sample 是伪重复）；首轮调度见 scheduling}
+  s1: {engines: [primary, orthogonal], seeds: 100, samples: 1, assembly: binary,
+       note: Mol-1 + OD 各 100s×1（OD 视 P0.3 结论）}
+  s3: {engine: primary, seeds: 50, samples: 1, assembly: ternary,
+       note: 激动剂 TPP 的主功能读数；Mol-1 三元主读能力待首批候选 + 实验回验}
+  extra:
+    s0_calib_vhh:
+      engines: [primary, orthogonal]
+      seeds: 5
+      samples: 1
+      assembly: binary
+      note: >
+        P0 专用：10 月面板 VHH 背景快照 × 5s×1（seeds 同 s05：87231–87235）；primary = Mol-1（背景层），
+        orthogonal = OD（P0.3 判别力核验用的 VHH 背景分布）。
+        无 scheduling 条目 → schedule 直接排满 5 seeds；背景必须 5 seeds 才能进 min_seeds=3 的校准。
+    s3_orthogonal: {engine: orthogonal, seeds: 20, samples: 1, assembly: ternary,
+                    note: 三元正交；必须配几何核验（门控过 ≠ 姿态对）}
+    s35_ablation: {engine: primary, seeds: 25, samples: 1, assembly: binary,
+                   note: 单向 assay：通过=强内在激活证据；失败不结论}
+
+scheduling:
+  protocols:
+    s05:
+      initial_seeds: 1
+      near_gate: s05_discard
+      near_margin: 0.0465
+      near_gate_seeds: 5
+      promotion_gate: s05_review
+      promotion_seeds: 5
+      note: >
+        首轮仅 1 seed；缓存中位距弃置线 ≤ 0.0465 或达复核线时补齐至 5 seeds。
+        0.0465 = 本场景 VHH 背景的设计内 seed SD 中位（P0 实测，n=17 设计、每设计 5 seeds；
+        范围 0.012–0.188；跨运行 SD 中位同为 0.0465）。VHH 噪声带宽大于 mc4r-vnar 的 0.0567/0.0121。
+        调度选择，不自动淘汰、不改门值、不声明统计等价。
+
+calibration:
+  controls:
+    - name: pos_pn162
+      role: positive
+      scaffold: VHH
+      same_binding_mode: false
+      label: pN162（8QJ2 链 D，拟肽纳米抗体，深插正构口袋）
+      evidence: >
+        SEQRES 117 aa；坐标核验：到受体最小距 2.66 Å、5 Å 内重原子 98 个、接触受体 22 个残基
+        （含 122–130 / 185–194）。⚠️ 与设计同骨架（VHH）但结合模式不同（深插 vs 口沿热点补丁）
+        → 轴二门主用背景项。⚠️ 磁盘上历史 *pn162*.json 装的是 Nb35，禁用。
+      sequence: QVQLVESGGGLVQPGGSLRLSCAASGSAFSLNVMGWYRQTPGNQRALVAEITKDGSTNYADSAKGRFTISRDNAKNTVHLQMDSLKPEDTAVYYCKARTGRIVRPLDYWGQGTQVTV
+      n_seeds: 5
+    - name: neg_nb35
+      role: negative
+      scaffold: VHH
+      same_binding_mode: false
+      label: Nb35（8QJ2 链 N，Gs 稳定体；不结合受体 → VHH 阴性对照）
+      evidence: >
+        8QJ2 链 N SEQRES 138 aa（程序化从 REF_8QJ2_experiment.pdb 提取，与沉积一致；含 C 端 His6-EPEA
+        纯化标签，按沉积序列使用）。全序列 4 个 Cys：2 个框架保守 + CDR3 区 2 个额外 Cys（该克隆实际序列）。
+        坐标核验：结合 Gs、距受体 14–21 Å（历史记录）。
+        身份陷阱：10-20 事故中旧 pN162 对照文件装的就是它。
+      sequence: QVQLQESGGGLVQPGGSLRLSCAASGFTFSNYKMNWVRQAPGKGLEWVSDISQSGASISYTGSVKGRFTISRDNAKNTLYLQMNSLKPEDTAVYYCARCPAPFTRDCFDVTSTTYAYRGQGTQVTVSSHHHHHHEPEA
+      n_seeds: 5
+    - name: neg_cd3e_c0059
+      role: negative
+      label: 抗 CD3E 的 VNAR（无关靶点）
+      evidence: Mol-1/bench_switch/reseed/cd3e_c0059_5seed.json 链 A（148 aa，含 C 端延伸）
+      sequence: MAVEQTPTTTTKEAGESLTINCVLKGSNYALCNTYWYFTKKGATKKERLTNGGRYSVTMTKASKDFSLRISDLRVEDSGTYQCKAWGTAGMPYCDLGFYDYYEGGGTILTVKPGKQPSPPIISLHYSATEEQRANGFLQLITSGHRGQ
+      n_seeds: 5
+    - name: neg_alcam_0011
+      role: negative
+      label: 抗 ALCAM 的 VNAR（无关靶点）
+      evidence: Mol-1/bench_switch/reseed/yfnb_vnar_0011_alcam_5seed.json 链 A（101 aa）
+      sequence: VDQTPRTITKETGESLTINCVLKDASYALSGTYWYLTKLDATKWDRISIGGRYSETVNKGSKSFSLRLRDLRVEDSGAYHCEAYVDYSSHHEGRGTFLAVK
+      n_seeds: 5
+  background:
+    dedup_by: binder_sequence
+    duplicate_policy: pool_seeds
+    dedup_scope: global
+    min_seeds: 3
+    strata:
+      - name: rfd4_vhh_pool_s05
+        results_glob: <WORKSPACE_ROOT>/VNAR_design/results/mc4r_vhh/p3/s05_r[12]/mol1_out/*/*/seed_*/predictions/*summary_confidence_sample_0.json
+        inputs_glob: <WORKSPACE_ROOT>/VNAR_design/results/mc4r_vhh/p3/s05_r[12]/jobs/primary/*.json
+        note: >
+          P2 背景刷新（2026-12-21）：RFD4 beam 定稿配置产出的 VHH 原始池 = S0.5 送检的 591 条设计
+          （未经任何筛选；8 条件 × 25 reps × 谱系去重后的方案 A 池）× Mol-1 5s×1（首轮 1 seed + 补种子轮，
+          共 2,491 读数）。同库同引擎同 MSA 同构建体 → 作为 S1 门的锚定背景（v2 计划 D2.4「VHH 背景刷新」）。
+          两轮作业名不同（--seed87231-- 与 --seed8723x--），靠 dedup_by=binder_sequence + pool_seeds 合并。
+          ⚠️ 这些设计未开 --need_atom_confidence（当时尚未要求 PAE）→ 只有 ipTM、无 ipSAE；
+          ipSAE 侧背景见 p3/s1/pae_rerun（20 条同池抽样 × 5 seeds，带 PAE）。
+      - name: oct_vhh_panel
+        results_glob: <WORKSPACE_ROOT>/VNAR_design/results/mc4r_vhh/s00_calib/mol1_out/*/*/seed_*/predictions/*summary_confidence_sample_0.json
+        inputs_glob: <WORKSPACE_ROOT>/VNAR_design/results/mc4r_vhh/s00_calib/bg_plan/jobs/primary/*.json
+        note: >
+          P0 产出：第一轮湿实验面板中的 10 月 VHH 序列（AnewOmni/boltzgen，12 条）× Mol-1 5s×1，
+          与 D0.2 复盘同一批数据。⚠️ 异源背景（别的生成器）；RFD4 池层加入后仅作参考层，不再主导门值。
+  rules: {}          # 用核心默认（§7.6 规则；同型铁律按 same_binding_mode 自动判定）
+  output:
+    thresholds: s00_thresholds_MC4R-VHH_mol1.json
+    report: s00_report_MC4R-VHH_mol1.md
+  notes: >
+    ⚠️ VNAR 口径阈值（0.501 / 0.682 / 0.441 / 0.725）不可移植，只作结构参考——VHH 必须有自己的
+    背景分布。对照读数可复用：本场景对照输入与 mc4r-vnar 校准输入逐字节一致（同受体/MSA/引擎
+    选项/seed_root），已有结果可 schedule + cache --requests 登记复用，无需重跑（无四项触发）。
+    2026-12-09 P0 实测：calibrate status=ready（对照齐、分离度 +0.587 通过、三阴性全低于弃置线）并已
+    --update-gates 接受；背景为 10 月异源面板（n=17 设计 / 85 读数，设计内 seed SD 中位 0.0465，
+    运行间 SD 中位 0.0465）。
+    2026-12-21 P2 背景刷新：加入 rfd4_vhh_pool_s05 层（591 设计 / 2,491 读数；475 条 5 读数、116 条 1 读数——
+    首轮 1 seed 远低于弃置线未进补种子轮，属 S0.5 调度设计）。重跑 calibrate → status=ready、accepted、
+    分离度 +0.434 → gates 改为 s05 0.493/0.684、s1 0.433/0.732（apply_gates 只改内存，scenario.yaml 由人工同步）。
+    阈值表与报告：<WORKSPACE_ROOT>/VNAR_design/results/mc4r_vhh/s00_calib_recal/。设计内 seed SD 因两轮作业分存
+    （单作业读数 <3）未能估计，运行间 SD 中位 0.0513（492 个有重复的设计）。
+
+gates:
+  s05: {discard: 0.493, review: 0.684, source: s00,
+        note: 'P2 背景刷新后校准（2026-12-21，Mol-1 5s×1，背景=RFD4 VHH 原始池 591 设计/2,491 读数 + 10 月面板 17/85）：
+        弃置=P50–P60 中点 0.493、复核=P75–P85 中点 0.684；分离度 +0.434 通过（pN162 中位 0.898 ≥ 背景 P80）、
+        三阴性全低于弃置线；status=ready 已接受。旧值 0.318/0.407（10 月异源面板 n=17）作废，见 s00_calib/ 旧表'}
+  s1: {pool_floor: 0.433, axis2_highconf: 0.732, axis2_frac_min: 0.5, od_pool_floor: 0.363,
+       require_od_quadrant_a: true, source: s00,
+       note: 'P2 背景刷新后校准（2026-12-21，同上背景）：池下限 P40–P50 中点 0.433；轴二 = 主导簇内 ipTM ≥ 0.732
+       的单元占比 ≥ 0.5（pN162 同骨架不同结合模式 → 主用背景项；阳性项 0.798 只作参考）。
+       ⚠️ 这两条是「设计中位」口径的候选级预筛线；官方双轴脚本 --iptm-cwing/--iptm-pass 是 seed 级，
+       重跑时须用背景 seed 级分位（见 calibration.background.strata.rfd4_vhh_pool_s05）。旧值 0.293/0.428 作废。
+       od_pool_floor（2026-12-26 审计新增）= OD v2 VHH 背景设计中位 P80 0.363（P0.3 od2_discrimination.json；
+       三阴性 0.209–0.331、阳性 pN162 0.785）。低于此线 = OD 读作非结合 → strict_od_fail。
+       require_od_quadrant_a（2026-12-28 用户定稿「只留同向」）= true：S1 strict_hi/mid/lo 还须 OD 象限 A
+       （姿态收敛 ∧ 主导簇内 ipTM ≥ axis2_highconf 占比 ≥ axis2_frac_min）；过池线但象限 C → strict_od_partial
+       （置信不足，不入 strict_*）。两引擎同向 = 双引擎姿态收敛 ∧ OD 象限 A。
+       来源事故：h-NbBCII10_r0_rep7_lin1 OD 0.331 却 strict_hi 进 P6（旧 merge_relines 只检 Mol-1）；
+       caplacizumab_r120_rep20_lin2 / vobarilizumab_r0_rep3_lin0 OD 象限 C 亦曾入 strict_hi，用户手动剔除。
+       前三个值对 Mol-1 主引擎生效，od_pool_floor / require_od_quadrant_a 对 orthogonal 引擎生效。'}
+  s3: {pair_gate: null, joint_assembly_frac_min: null, source: manual,
+       note: Mol-1 标尺三元对照面板未重建 → pair 门未产出；历史 AF3 标尺（α-MSH 50% 高 pair）只作参考}
+  s4: {energy_flag_reu: 20.0, note: 能量伪影只 flag 不排序（dG > +20 REU）}
+
+geometry:
+  enabled: true
+  contact_cutoff: 5.0
+  criteria:
+    min_contacts: null
+    min_buried_sasa: null
+    epitope_jaccard_min: null
+    epitope_core_coverage_min: null
+    max_pocket_min_dist: 15.0
+    max_binder_rmsd_vs_ref: 4.0
+    min_contact_recall: 0.5
+    interpenetration_cutoff: null
+  reference:
+    structure: <WORKSPACE_ROOT>/VNAR_design/results/inspection_8qj2_mixup/REF_8QJ2_experiment.pdb
+    target_chain: A
+    binder_chain: D
+    applies_to: [control]
+    note: >
+      8QJ2 实验结构：链 A = MC4R（auth 39–312）、链 D = pN162（85 解析残基）、链 N = Nb35。
+      binder_rmsd_vs_ref / contact_recall 只对同序列对照有意义（预测 pN162 vs 实验 pN162）。
+  aggregation: {stat: median, min_pass_frac: 0.5}
+  ipsae:
+    report: true         # 只计算并报告（labels.csv 的 median_ipsae 列）；不设门线、不改变标签
+    variant: asym        # binder→受体方向（与 glp1r-vhh 的 AF3 口径一致）
+    note: >
+      2026-12-10 用户要求：Mol-1 / OD v2 多 seeds（≥10）预测必须带 PAE → 即需要 full_data
+      （Mol-1: --need_atom_confidence true；OD v2 CLI 默认 true，LOWMEM=1 时会被关掉勿用）。
+      本场景 ipSAE 先只报告、未设门（与 glp1r-vhh 同口径）：计算用核心内置官方 ipsae.py（Dunbrack Lab），
+      PAE cutoff 10 / 距离 cutoff 10。⚠️ 绝对值跨引擎不可比，门线须按引擎各自标定；要设门先确认
+      本批结果都带 PAE，再在 gates.s05 填 ipsae_discard / ipsae_review（source=manual，任一轴越线即降级）。
+      S0.5 首轮（p3/s05_r1）未开 need_atom_confidence → 这批 median_ipsae 留空（不影响判定与补种子）。
+      2026-12-22 Mol-1 背景定线（RFD4 原始池 20 条 × 5 seeds，p3/s1/pae_rerun/analysis/ipsae_lines_mol1.json）：
+      design-median 0.288（P40–P50）/ 0.582（P80–P90）；pN162 0.756、三阴性 0.000。用于 S1 tier 分级，未设正式门。
+  notes: >
+    判据沿用 MC4R 实测（2026-12-07，25 样本）：max_pocket_min_dist 15 Å = binder 漂离口袋；
+    max_binder_rmsd_vs_ref 4 Å 与 min_contact_recall 0.5 只用于对照验证；interpenetration 暂置 null
+    （当前三元协议 25/25 样本含真阳性都 < 2.2 Å，无区分力，只报告）。min_contacts / min_buried_sasa /
+    表位一致性待标定（无实验真值锚定设计骨架；表位一致性由 S1 双轴 site/pose 指纹承担）。
+    ⚠️ 2026-12-22 修正：此前文件里有两个顶层 geometry 键（12-10 加 ipsae 时另起一块），yaml.safe_load
+    重复键取后者 → criteria / reference / aggregation 在运行时全部丢失，pdd geometry 从未真正判过门
+    （唯一 FAIL 来源只剩 scaffold.qc 二硫 QC）。现已合并为单块；15.0 / 4.0 / 0.5 三条自此才生效。
+
+generation:
+  routes:
+    - name: rfd4-beam
+      role: primary
+      config: <WORKSPACE_ROOT>/VNAR_design/results/mc4r_vhh/campaign/vhh_beam_final.yaml
+      note: >
+        定稿配置派生自 vnar_beam_final.yaml（beam 3×2 / 检查点 30-45-60 / 五类设计态 WeakInter /
+        不设 save_criteria / 环内 oracle 不启用）；⚠️ 待创建：clip 按 VHH 接口冒烟分布 ~P90 重标
+        （照搬 VNAR 常数会大面积饱和）。官方抗体输入契约（2026-12-09 直读官方 CIF 更正）：4 框架 × 2 方位；占位 CDR1 13–13（固定）、CDR2 9–10、CDR3 12–21——此前记录的「CDR3 固定 13 / CDR1 9–10 / CDR2 12–21」是把三个占位读反了（占位在框架第 23/38/76 位；Cys22–X–Trp24 为 CDR1 区，Cys75–X–Trp77 为 CDR3）。
+  pool:
+    strategy: lineage_dedup
+    id_regex: '^(?P<cond>.+)_rep(?P<rep>\d+)_bsc(?P<bsc>\d)_(?P<k>\d+)$'
+    samples_dir: inference_samples
+    metrics_csv: inference_metrics/per_example_metrics.csv
+    reward_column: search.reward
+    structure_suffix: _generated.cif
+    final_checkpoint: 2
+    early_checkpoint: 0
+    survivors: 3
+    n_branch: 2
+    per_lineage: 1
+    dedup_by: sequence
+    note: 方案 A（12-07 定稿）：每 rep = 步 60 幸存 3 条 ∪ 步 30 六条 rollout，谱系去重（父状态 = k//2）
+
+refinement:
+  enabled: true
+  position: after_s05
+  engine: rfd4-partial
+  partial_t: [0.1, 0.2]
+  children_per_parent: [3, 4]
+  family_unit: parent_plus_children
+  replacement: {min_gain_sigma: 2.0, require_dual_engine: true}
+  pilot: false
+  note: >
+    B2 定稿：S0.5 之后、S1 之前；家族 = 亲本 + 全部子代为筛选单位；子代按同协议复评，
+    替换须 > 亲本 + 2σ（100 seeds 下 ≈0.02）且 Mol-1/OD 同向。⚠️ 待创建 vhh_partial.yaml
+    （fraction_steps 0.10/0.20，勿填进 partial_t_backbone/latent）与 family 字段 +
+    s05_labels/pd_manifest/family_table 三脚本（VNAR 线同待办）。游离 Cys 亲本不进精修。
+
+plugins: {}
+
+extras:
+  tpp:
+    phenotype: agonist
+    species: human
+    frozen: '2026-12-09'
+    note: >
+      用户定稿：激动剂；其余按 v2 计划推荐默认。直接激动为主读（cAMP 单独响应 + 对 α-MSH/setmelanotide
+      调制双模式）；S3 三元 Gs 偶联为主功能门；S3.5 消融只作单向加分。结构置信 ≠ 亲和力 ≠ 功能，
+      三元前不作任何效价表述。
+  defaults_frozen_2026_12_09:
+    framework_set: Tier 1 官方 4 框架先行；Tier 2（10 月表达良好 VHH 框架 / pN162 框架 / Nb35 框架）按 P0/P2 产率触发，上限共 8 个
+    discovery_scale: 8 基线条件（4 框架 × 2 方位）× 官方 CDR 设定（CDR1 13 固定 / CDR2 9–10 / CDR3 12–21）× 25 reps；长度臂与 Tier 2 触发式。⚠️ 12-09 更正：原「CDR3=13」是对官方示例的误读，按真实官方设定执行（CDR3 本身即采样 12–21）
+    wet_lab: 第二轮优先；入组前须过第一轮 cAMP 计算-实验一致性复盘（G10）
+    selectivity: MC1R/MC3R/MC5R——优先 ≥100×；30–100× 复核；<30× 淘汰（项目默认，可被实验数据修正）
+    rodent: 大鼠/小鼠 MC4R 交叉反应仅探索，不设硬门（不限制热点只能取保守残基）
+  oracle_policy: 环内 oracle 不启用；外挂 Mol-1 + OD v2 双引擎（2026-12-09 用户定稿，v1→v2，依据见 engines.orthogonal.note）；AF3 仅保险丝
+  october_lineage: >
+    10 月 RFD4 轮（c34/c44/c35）设计的是 VNAR；10 月湿实验面板的 VHH 来自 AnewOmni/boltzgen。
+    本项目 = RFD4 首次在 MC4R 上跑 VHH；「VNAR > VHH」是待检验假设（P0.2 用现行协议重判 10 月 VHH）。
+  design_hotspots: {N123: 口袋口沿, F184: 口袋口沿, V193: 口袋口沿}
+  known_artifacts: [3893 型链间穿插, 0094/0000 型 binder 漂离口袋, 步 60 同胞副本（序列完全相同 73%）]
+  pending:
+    - （已完成 2026-12-09）vhh_beam_final.yaml（clip 按 VHH smoke 36 样本重标：仅 hydrophobic 20→10）+ antibody ckpt 加载核验（release beam 36 样本 / antibody-2026-10-30-ema 均跑通）——证据在 <WORKSPACE_ROOT>/VNAR_design/results/mc4r_vhh/p1/
+    - （已完成 2026-12-09）P0：VHH 阈值表 accepted（0.318/0.407/0.293/0.428）、OD v1/v2 判别力、十月面板重判（0A/12B/0C/5D）、口袋保守性图谱——证据在 <WORKSPACE_ROOT>/VNAR_design/results/mc4r_vhh/p0/
+    - OD v2 侧背景 stratum + OD 侧 calibrate（需要 OD 门值时再做；v1 门值不可沿用）
+    - （已完成 2026-12-09）P1：注解 CIF 8 条件（4 框架 × 2 方位，官方 checker 0 ERROR/0 WARN）+ 单条件冒烟（CDR 13/9–10/12–21、内联抗体指标禁 oracle、框架零突变）——证据在 .../mc4r_vhh/p1/（inputs.json、launch_record.json、smoke_report.txt）
+    - P2：8 条件 × 25 reps 基线生成（≤6 卡）→ 方案 A 候选池；再用全量分布复核 hydrophobic clip
+    - vhh_partial.yaml + family 字段 + s05_labels/pd_manifest/family_table 三脚本
+    - （已完成 2026-12-09）近门带宽按 VHH 实测 seed-SD 重标为 0.0465
+    - （已完成 2026-12-21）P2 后：背景加 RFD4 VHH 池层 → calibrate → gates 刷新为 s05 0.493/0.684、s1 0.433/0.732（s00_calib_recal/）
+    - （已完成 2026-12-22）S1 双轴（新线 0.481/0.760）+ ipSAE 分级 + 几何硬门（geometry 重复键修复后首次生效）→ 56 入围 → 剔除 ozoralizumab_r0_rep3_lin2（cys_count 3 vs 2，98/100 seeds 游离 Cys）→ **S3 送检名单 55**（strict_hi 25 / mid 5 / lo 25；亲本 41 / 子代 14；caplacizumab 21 / vobarilizumab 15 / h-NbBCII10 11 / ozoralizumab 8），清单 <WORKSPACE_ROOT>/VNAR_design/results/mc4r_vhh/p3/s1/s3_sendout_list.csv
+    - （已完成 2026-12-26）S3 三元 Mol-1 mol dialect 1,400 seeds（28/28 激活态、无区分度；5 贴 Gs 拦截；ipSAE 三标准排序 → A 组 15）；S3.5 消融 6W25 15+1 全保持（α-MSH 0.905，引擎相对化）；S4 Germinal mean4（锚 8 观测 −70.44±5.04）；liabilities 3/15 REMOVE
+    - （已完成 2026-12-28）**S1 守卫升级**：审计发现旧 tier 只检主引擎 → OD 象限 C 候选进 P6；gates.s1 加 od_pool_floor 0.363 + require_od_quadrant_a；核心新增 `s1-concordance`；最终名单 9（全同向），核心 6 TIER_A；湿实验包交付。详见 README §4/§5b
+    - Mol-1 标尺三元对照面板重建（产出 S3 pair 门）
+    - 几何门 min_contacts / min_buried_sasa / 表位一致性标定
+
+docs:
+  handoff: <WORKSPACE_ROOT>/VNAR_design/handoff-gpcr.md
+  evidence:
+    - {claim: TPP = 激动剂；框架/规模/湿实验轮次/选择性采用推荐默认（用户 2026-12-09 定稿）,
+       source: 对话决策 + MC4R_VHH_RFD4_redesign_plan_v2_261209.md §7, date: '2026-12-09'}
+    - {claim: beam 定稿配置（30/45/60、3×2、无 save_criteria、环内 oracle 不启用）与方案 A 谱系池,
+       source: handoff-RFD4-Proteina.md 2026-12-07, date: '2026-12-07'}
+    - {claim: S0.8 位置 after_s05、家族筛选单位、替换须 >2σ 且双引擎同向（B2 定稿）,
+       source: handoff-RFD4-Proteina.md 2026-12-07, date: '2026-12-07'}
+    - {claim: S0.5 首轮 1 seed、近门 0.0567 / 晋级补至 5 seeds（调度定稿，非统计等价声明）,
+       source: handoff-RFD4-Proteina.md 2026-12-08, date: '2026-12-08'}
+    - {claim: 官方 VHH 输入契约 = 4 框架 × 2 示例靶（非 8 框架）；CDR3 固定 13；antibody ckpt 为 preview（rfd4-proteina-antibody-2026-10-30-ema）,
+       source: RFD4-Proteina/examples/antibody_design 实读, date: '2026-12-07'}
+    - {claim: 对照读数可复用（pN162 0.8967 / anti-CD3E 0.2085 / anti-ALCAM 0.1337，Mol-1 5 seeds；无四项触发）,
+       source: handoff-RFD4-Proteina.md 12-07 S0.0 + mc4r-vnar 场景, date: '2026-12-07'}
+    - {claim: 'P0 VHH 阈值表（Mol-1 5s×1）：弃置 0.318 / 复核 0.407 / 池下限 0.293 / 轴二 0.428；分离度 +0.587；VNAR 门值不可移植（0.501 vs 0.318）',
+       source: s00_calib/s00_thresholds_MC4R-VHH_mol1.json（--update-gates 已接受）, date: '2026-12-09'}
+    - {claim: 'OD v1 vs v2 判别力（同 seeds 同输入）：AUC 1.000 vs 0.774；Nb35 阴性在 v2 下位于背景 P77 → v2 绝对值不作弱结合排序',
+       source: p0/od_v1_vs_v2.json + od1/od2_discrimination.json, date: '2026-12-09'}
+    - {claim: '官方 VHH 示例占位 = CDR1 13–13 / CDR2 9–10 / CDR3 12–21（gemmi 直读：Cys22/75，占位 23/38/76）',
+       source: RFD4-Proteina/examples/antibody_design/structures/vhh/*_cdr123.cif.zst, date: '2026-12-09'}
+    - {claim: '十月面板 17 条 VHH 在 Mol-1 + gate v2 下 0A/12B/0C/5D；oct_vhh_0030 Mol-1 中位 0.850 且 OD v1 max 0.847',
+       source: p0/dualaxis_octvhh/（官方 af3_dualaxis_postprocess.py）, date: '2026-12-09'}
+  limitations:
+    - 阈值表已接受，但背景为异源（10 月面板来自别的生成器，n=17 设计）→ P2 刷新后复核；VNAR 门值不可移植
+    - OD v2 局限：判别力证据仅来自 MC4R×VHH 单靶点（4 对照 + 17 设计背景）；Nb35 阴性位于背景 P77 → 绝对值不作弱结合排序；v1/v2 标度不可比
+    - OD v2 首批只在本机 venv 与 104（cueq-pydev 镜像）跑通；集群其余节点仍是无 python3.12-dev 的旧镜像
+    - Mol-1 对 de novo VHH 的三元可读性未验证（P6 首批回答）
+    - vhh_beam_final.yaml / vhh_partial.yaml / family 字段与三脚本未实现（VNAR 线同待办）
+    - 几何门 min_contacts / min_buried_sasa / 表位一致性未标定；interpenetration 只报告不判门
+    - 阳性对照 pN162 与设计同骨架但不同结合模式 → 轴二门主用背景项，「真结合者水平」只作参考
+    - 引擎跨运行不可复现（另一场景实测运行间 SD 中位 0.0121）：小于该量级的差异不得当作信号
+    - 无实验真值：面板校准的是「引擎读数分布」，不是结合真实性；激动表型由 cAMP 实验读数支持

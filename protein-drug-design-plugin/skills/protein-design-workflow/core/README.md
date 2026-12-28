@@ -7,7 +7,7 @@
 - 运行依赖：Python ≥3.10 + `pyyaml`（配置）+ `numpy`（分位数）+ `biopython`（几何，按需导入）。
   schema 校验器零依赖；`selftest` 只用合成场景 + 仓库自带的场景配置文件（不读序列/MSA/结构），不需要任何外部资产。
 - 核心自检：`python3 pdd.py selftest`（11 组：schema / 非法配置拒绝 / 无场景 token / 端到端 / 占位符 /
-  调度与缓存归属与候选×输入版本打标 / 双引擎登记 / 评估清单（历史复用不漏算）/ AF3 MSA 封装 / 几何判定 / ipSAE）。
+  调度与缓存归属与候选×输入版本打标 / 双引擎登记 / 评估清单（历史复用不漏算）/ AF3 MSA 封装 / 几何判定 / ipSAE / S1 双引擎同向）。
   GitHub Actions 在 push/PR 时跑同一入口。
 
 ## 目录
@@ -26,7 +26,8 @@ core/
     ├── scheduling.py          提交前去重、结果复用、近门/晋级按需补种子（门值来自场景 gates 或已接受阈值表）
     ├── results.py             结果解析（输出布局正则 + 读数键名适配 + 样本口径）
     ├── calibration.py         S0.0 阈值推导 + 阈值表元数据核验（status / accepted）
-    ├── labeling.py            按候选归并打标签（DROP / REVIEW / PASS / INCOMPLETE + S1 双门）
+    ├── labeling.py            按候选归并打标签（DROP / REVIEW / PASS / INCOMPLETE + S1 单引擎三列）
+    ├── concordance.py         S1 双引擎同向判定（v0.9.35）：跨引擎 join → engines_concordant / tier + 回归守卫
     ├── geometry.py            几何硬门判定（PASS / FAIL / PENDING / INCOMPLETE）
     ├── pool.py                生成结果候选池（谱系去重、检查点并集）
     ├── report.py              markdown 报告
@@ -55,6 +56,8 @@ python3 $CORE/pdd.py geometry       --scenario $S --root <引擎输出根> [--en
                                     [--protocol s05] [--seeds 1,2,3] [--requests evaluation.jsonl ...]
                                     [--role control|candidate] [--all-samples] [--out DIR]
 python3 $CORE/pdd.py pool           --scenario $S --gen-dir <生成输出> --out <池目录> [--protocol s1] [--engines primary,orthogonal]
+python3 $CORE/pdd.py s1-concordance --scenario $S --primary-csv <主引擎 label.csv> --orthogonal-csv <正交引擎 label.csv> \
+                                    [--dualaxis-csv <官方双轴 per-design.csv>] [--csv <输出>] [--no-guard]
 python3 $CORE/pdd.py selftest
 ```
 
@@ -351,6 +354,43 @@ DROP → PASS）。真正独立的重复测量（不同文件、同值）照常�
   「只有 sample 0 有 CIF」的情形污染。
 - 「已启用且对该角色适用」的判据缺读数才算 INCOMPLETE；显式关闭（null）、仅报告、参照类判据不在
   `applies_to` 内的指标不参与判定。
+
+## S1 双引擎同向判定（v0.9.35，2026-12-28）
+
+`label` 是**单引擎逐行**打标：`--engine primary` 与 `--engine orthogonal` 各跑一次，三列 `s1_in_pool` / `s1_axis2_highconf` /
+`s1_ipsae` 全是本引擎自身口径，**没有任何跨引擎 join**。协议层「主引擎与正交引擎同向」此前只存在于文档里，从未被算法化——
+MC4R VHH 战役的 tier 表因此只检主引擎 iptm/ipSAE，正交引擎只要求姿态收敛：一个 OD 中位落在三阴性上限的候选
+与两个 OD 象限 C 候选一路进 P6，靠人工审计才拦下。
+
+`s1-concordance` 补上这一层：
+
+| 输入 | 来源 | 用途 |
+|---|---|---|
+| `--primary-csv` | `pdd label --engine primary --csv` | 主引擎中位 + 三列 |
+| `--orthogonal-csv` | `pdd label --engine orthogonal --csv` | 正交引擎中位 + 三列（缺则 NOT_EVALUATED） |
+| `--dualaxis-csv` | 官方 `af3_dualaxis_postprocess` per-design 表 | `both_strict` / `posdom_lb` / `*_quadrant_af3` / `od_frac_hi_af3`（精确判姿态与象限；不给则由 label 三列近似，输出标 `approx_quadrant=1`） |
+
+判定（`gates.s1`）：
+
+```text
+pose_converged     = both_strict（posdom_lb ≥ 0.8，战役口径；geometry.pose.posdom_lb_min 可覆盖）
+                      无列 → 双 posdom_lb ≥ 阈；再无 → 双引擎 s1_in_pool（近似）
+od_pool            = OD 设计中位 ipTM ≥ gates.s1.od_pool_floor（OD 背景设计中位 P80；无门线 → None）
+od_quadrant_a      = OD 象限 == 'A'（姿态收敛 ∧ 主导簇内 ipTM ≥ axis2_highconf 占比 ≥ axis2_frac_min）
+engines_concordant = pose_converged ∧ (od_quadrant_a if gates.s1.require_od_quadrant_a else od_pool)
+tier: strict_od_fail    pose_converged ∧ od_pool is False          → OD 读作非结合
+      strict_od_partial  pose_converged ∧ od_pool ∧ 象限非 A       → 置信不足，不入 strict_hi/mid/lo
+      strict_hi/mid/lo    pose_converged ∧ concordant ∧ 主引擎 ipTM/ipSAE 分级
+      other               姿态未收敛
+      NOT_EVALUATED       缺 OD 中位 / 缺姿态信息（不静默放行）
+```
+
+**回归守卫默认开**：`strict_hi/mid/lo` 行必须 `od_pool=True` 且（require 时）`od_quadrant_a=True`，否则 `SystemExit`
+点名候选。守卫针对的是「tier 与 concordant 列不一致」的上游产物（历史表、手工合并表）；喂入事故当天的 strict_hi 表会精确
+报出 29 个漏网候选。`selftest` 第 [11] 组覆盖：同向 hi / OD C partial / OD 阴性 fail / 非收敛 other / 缺 OD 不放行 /
+`require=false` 回退 / 近似模式 / 守卫对历史产物必拦。
+
+跨引擎纪律不变：两引擎 ipTM **标度不同**，od_pool_floor 必须由 OD 自己的同分布校准给出（P0.3 判别力），不得套主引擎的线。
 
 ## 接口置信度 ipSAE（可选第二轴，v0.9.12）
 

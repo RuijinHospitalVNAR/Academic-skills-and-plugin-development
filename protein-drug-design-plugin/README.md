@@ -2,9 +2,9 @@
 
 [English](README_EN.md) | 简体中文
 
-蛋白质药物设计**全链路**技能插件（v0.10.0，**50 项技能**）：
+蛋白质药物设计**全链路**技能插件（v0.10.1，**50 项技能**）：
 
-- **计算主线**（7 项自研技能）：**序列/结构鉴定 → AI 结构预测与批量分析 → 分子动力学验证 → 结合能与机制深化 → 亲和力成熟**；外加跨引擎的**远端 / 后台长任务执行层**（remote-compute）
+- **计算主线**（7 项自研技能）：**序列/结构鉴定 → 靶点热点与功能选择性分析（可选）→ AI 结构预测与批量分析 → 分子动力学验证 → 结合能与机制深化 → 亲和力成熟**；外加跨引擎的**远端 / 后台长任务执行层**（remote-compute）
 - **管理与元技能**（5 项）：skill-manager、periodic-review、project-viz、cognitive-profile、research-dream
 - **全链路扩展**（38 项收编技能）：文献调研 → 研究构思 → 采集前实验设计与预注册 → 采集后统计分析 → 学术写作 → 论文审查 → 成果展示（PPT/视频/科研配图/专利草稿/实验日志）
 
@@ -74,11 +74,12 @@ protein-drug-design-plugin/
   v
 FASTA ──[seq-struct-analysis]──> 家族归属+结构锚点
    └──[structure-prediction-analysis]──> model.cif+置信度 ──> 四象限/口袋分析
+          ├─[3a 可选 · target-hotspot-analysis]──> 位点证据 / 反例 / 待验证约束（只注释，不改判据）
           └──[md-simulation-workflow]──> prmtop(守卫) ──> 轨迹+收敛 ──> ΔG±SEM/机制
                 └─[statistical-validation]─[writing]─[review]─[presentation]
 ```
 
-13 个阶段的完整契约见 [workflow.yaml](workflow.yaml)。
+13 个阶段的完整契约见 [workflow.yaml](workflow.yaml)（阶段 3a `target-hotspots` 为可选，不参与晋级或缓存裁决）。
 
 **管线图**：由 workflow.yaml 自动生成的端到端管线图见 [docs/pipeline-viz.md](docs/pipeline-viz.md)。
 
@@ -109,9 +110,13 @@ FASTA ──[seq-struct-analysis]──> 家族归属+结构锚点
 
 - **Python 依赖**：Python ≥3.10 + `pyyaml`（场景配置）+ `numpy`（分位数）+ `biopython`（几何门，按需导入）。
   schema 校验器零依赖；`pip install pyyaml numpy biopython` 即可。
-- **自检入口**：`python3 skills/protein-design-workflow/core/pdd.py selftest`——8 组回归用例只用合成场景，
-  **不需要任何外部资产**（只用合成场景与仓库自带的 `scenario.yaml`，不读序列/MSA/结构）；GitHub Actions（`.github/workflows/core-selftest.yml`）在 push/PR 时跑同一入口
-  （Python 3.10/3.12 矩阵），并检查公开仓库不含案例 `sequences/`、干净克隆对真实场景报缺资产、模板按设计在 id 处失败。
+- **自检入口**：`python3 skills/protein-design-workflow/core/pdd.py selftest`——[1]–[10] 共 19 组回归用例只用合成场景
+  （含 [6b]–[6i] 缓存归属 / 替代关系 / 身份核实 / 物理文件身份等子组），**不需要任何外部资产**（只用合成场景与仓库自带的
+  `scenario.yaml`，不读序列/MSA/结构）；`python3 skills/remote-compute/scripts/selftest_rc.py`——remote-compute 配套脚本
+  153 项（逐项验收 108 / 打包收包 34 / 端到端 11，合成数据）；`target-hotspot-analysis` 自带 11 个单元测试
+  （`python -m unittest discover -s skills/target-hotspot-analysis/tests`，离线示例只需标准库，坐标模式需 gemmi + numpy）。
+  GitHub Actions（`.github/workflows/core-selftest.yml`）在 push/PR 时跑同一入口（Python 3.10/3.12 矩阵）并跑上述全部
+  自检，同时检查公开仓库不含案例 `sequences/`、干净克隆对真实场景报缺资产、模板按设计在 id 处失败。
 - **真实场景的外部资产**：三个案例（`mc4r-vnar` / `glp1r-vhh` / `tnfr1-vhh`）的靶点/对照 `sequences/`、
   MSA、参照结构与引擎输出**不在公开仓库**（`.gitignore` 排除）。干净克隆 `validate` 会明确报缺哪些资产，
   按各案例 README 放置后即可通过；本地「完整案例验证通过」与「公开仓库内容」是两件事。
@@ -149,7 +154,8 @@ FASTA ──[seq-struct-analysis]──> 家族归属+结构锚点
 
 ## 版本
 
-- **v0.10.0**（2026-12-16）新增可独立运行的靶点热点与功能选择性分析及 MC4R 离线示例，现有预测和晋级判据不变。
+- **v0.10.1**（2026-12-28）：**S1 双引擎同向守卫（v0.9.35 核心）+ RFD4 VHH 全级联实战经验写回 + 新增场景 `mc4r-vhh`**——① **核心新增 `pdd s1-concordance`**：`label` 是单引擎逐行打标、没有跨引擎 join，协议层「主引擎与正交引擎同向」此前从未被算法化。新子命令读两引擎 label 表（+ 官方双轴 per-design 表取 `both_strict` / `posdom_lb` / 象限）产出 `engines_concordant`（= 双引擎姿态收敛 ∧ **正交引擎象限 A**）与 tier（`strict_hi/mid/lo` 同向 / `strict_od_partial` 过池线但象限非 A / `strict_od_fail` 正交中位低于背景 / `NOT_EVALUATED` 缺数据不放行）；**回归守卫默认开**，strict_* 不满足同向即报错点名。② **schema `gates.s1` 新增 `od_pool_floor`（正交引擎设计中位池下限，取其背景 P80）与 `require_od_quadrant_a`**（场景 mc4r-vhh：0.363 / true）。③ 事故来源：MC4R VHH 战役 tier 逻辑只检主引擎 iptm/ipSAE、正交引擎只要求姿态收敛，一个正交中位落在三阴性上限的候选与两个正交象限 C 候选一路进湿实验候选，靠人工审计才拦下——本轮把门线落进核心并加 selftest [11]（守卫对事故当天的产物精确报出 29 个漏网候选）。④ SKILL §7.1 级联表补 S3.5 消融的**引擎相对化**（AF3 下 α-MSH 坍缩 0/125、Mol-1 下保持 0.905——消融绝对读数跨引擎不可比）、Mol-1 JSON 模板方言（`templatesPath` 指向 `[{mmcif, queryIndices, templateIndices}]`，免对齐但需 kalign 二进制）、S4 mean4 + 锚 8 观测 + HIGH_VAR 分层、新增 P6 可开发性 / P7 湿实验包两行（liabilities 新糖基化 hard-remove、姿态簇核查、框架逐位等式核验、密码子两版 + 位点避让联合替换）。⑤ 新增场景 `mc4r-vhh`（脱敏版，无 sequences/）：首个跑通 P6/P7 的场景，README §4 验证状态 + §5b 教训表（7 条事故→根因→修正）。核心 selftest 11 组全过；四场景 validate 通过。
+- **v0.10.0**（2026-12-16）：**新增自研技能 `target-hotspot-analysis`（#50）——靶点侧热点与功能选择性证据分析**：把多个复合物结构、同体系突变 / 表达 / 效价数据、构象叠合与亚型等价位点比较归纳成「位点 × 角色 × 配体背景」的可证伪设计约束（定位 / 姿势假说 / 排斥风险 / 亚型识别 / 观察点 / 未决），每条带支持、反例、适用范围与验证实验；注册为**可选阶段 3a**，只向下游交付审阅过的注释，**不改引擎 / seed / 阈值 / 场景文件 / 缓存 / 晋级标签**，现有预测和晋级判据不变。配套 `scripts/hotspots.py`（描述性接触与药理统计，`audit.json` 记输入输出哈希）、`scripts/geometry.py`（gemmi 坐标测量：保留 author 编号与插入码、占有率选 altloc、侧链完整性四态、Kabsch 叠合）、11 个单元测试、决策模板与 MC4R 离线示例（13 套公开结构 × 39 个审阅位点、144 条突变记录，来源 Zhang 2021 / Heyder 2021 / Yang 2002 / Fontaine 2024 / Yu 2020 / Muratspahić 2026 等公开数据，不含项目序列）。编排器 `protein-design-workflow` 与 `structure-prediction-analysis` 增加双向路由；CI 新增该技能单测步骤；技能数 49 → **50**，workflow 阶段 12 → 13。
 - **v0.9.39**（2026-12-16）：**二十七次复查修复（v0.9.38 复查清单：同一物理结果经别名重复计数 + 基础指纹错配串用结果 + 复用输出目录残留旧任务 + 非字符串路径进补跑清单 + 无效摘要格式说明不一致）**——① **按物理文件身份归并（P1）**：同一结果经软链接目录 / 硬链接再登记一次，旧版按绝对路径字符串分组与去重，10 份实际读数算成 15 份、每 seed 中位数 0.475 → 0.90、DROP → PASS。现在缓存归并、配套文件登记、复用路径索引、已隔离路径、打标与几何统一用读取期间的 `(设备号, inode)`（`identity.file_key`；文件不可读时退回规范化路径），别名组回到 10 份，真正独立同值的重复测量仍是 15 份；同一物理文件的归属 / 配套登记矛盾明确报冲突。② **双指纹归属两道核对（P1）**：一条缓存只把 `base_fingerprint` 改成另一候选的，旧版只比带 seed 指纹即择优，随后按基础指纹取历史结果把 A 的一份结果计入 B（B 由 PENDING 4/5 变 OK / PASS 5/5，且随缓存顺序翻转）。第一道：同一物理结果的全部来源之间输入指纹与基础指纹都要一致，矛盾在择优前中止并打印来源行；第二道：把缓存用于本轮候选之前，用当前输入逐 seed 重算预期指纹（输入只规范化一次，不按 seed 重复读取 MSA），不一致的记录隔离并明确补跑。③ **复用输出目录拒绝清单外旧任务（P2）**：`--out` 已存在且作业目录里有不在本轮清单内的旧输入文件时直接拒绝并说明位置（保留历史文件、不自动清空）；请为每次计划使用新的 `--out`。④ **非字符串路径不进排除集合（P2）**：`result_path` 为数字 / 数组 / 对象的损坏行，原值与行号留在 `cache_audit`，只有非空合法路径才进入按路径排除的集合，补跑标识照常保留；历史清单行 / `superseded` 条目里的坏路径给带文件与行号的诊断，不再抛异常堆栈。⑤ **摘要有效格式统一为 64 位十六进制（P3）**：截断串等格式非法的指纹 / 哈希不算「相矛盾的有效证据」，只隔离坏副本；有效且不同仍中止。**未改任何门值与三场景配置**（核心 selftest 新增 [6i]；remote-compute 153 项不变）。
 - **v0.9.38**（2026-12-16）：**二十六次复查修复（v0.9.37 复查清单：补跑前的假通过缓存分支 + 路径隔离误伤已核验记录 + 多清单合并验收多算旧作业 + 无效的 `--need 1` 参数）**——① **身份未经核验是默认状态（P1）**：一行缓存同时有错误 seed 与非法字段类型（`pae_sha256=null`、`iptm` 存成字符串、`engine_key=[]`）时，旧版在结构检查处早退、不带 `untrusted_identity`，调度器按其自报 seed 归属——真正要补的 seed 沿用旧作业名且无补跑标识，补跑返回前扫共同父目录即 OK / PASS 5/5、验收 1/1。现在每条体检记录带正面核实标记 `identity_verified`（只有按当前布局核实登记的作业名与 seed 一致才为 True），调度器只凭它按 seed 精确归属；结构损坏 / 类型异常 / 配套文件冲突等提前返回分支一律 `untrusted_identity=True` 并按输入指纹隔离，异常路径写入 `superseded`。回归覆盖仅 seed 错位 / 仅哈希 null / 错位 + 删键 / 错位 + null / 错位 + iptm 字符串 / 错位 + engine_key 空数组六种变体：补跑前两种扫描范围均 PENDING 4/5、几何缺 1、验收 0/1，补齐后 5/5 PASS、1/1。② **同路径坏副本不再排除已核验记录（P2）**：同一路径既有完整登记又有结构损坏的副本（`seed=null`）时，旧版把该路径写进补跑行的 `superseded`，排除集合跨 seed 生效，已核验的读数被打标 / 几何跳过——新作业全部收齐仍 4/5。现在对同一规范化路径的所有来源先作一次判定：完整登记来源 / 布局 / 哈希均已核实且坏副本没有相矛盾的有效证据（指纹 / 哈希相同、缺失或格式非法）→ 只隔离坏副本（`duplicate_of_verified`），路径照常复用；坏副本的指纹 / summary 哈希格式有效却与已核验登记不同 → 来源冲突，按现有严重冲突规则中止；写计划前核对有效复用路径与隔离路径交集为空。③ **多份清单合并时验收按记录消费核心保留行（P2）**：旧提交 + 补跑 + 同名独立复跑三份调度器原生清单合并时，旧版按四元组回选原始行，独立复跑让原键继续存在，被替代的旧提交重新进入待回传集合（1/2、退出 1）；现在按来源文件 + 行号 + 复用身份回选核心实际保留的每一行（各行 `pae_required` / `pae_run_flag` 原样保留），五种合并顺序（含正反序）都只要求回传本轮补跑 1 份，打标 5/5、6 份读数。④ **文档修正（P3）**：`accept_check.py --need` 只接受 `summary` / `struct` / `ipsae` 打包档位，不是任务数；「预期一份、已到零份」应写 `n_new=1, n_ok=0`（退出 1），五处文档同步更正。**未改任何门值与三场景配置**（核心 selftest 新增 [6h]；remote-compute 108+34+11 = 153 项：A24 扩展为四种变体、新增 A25）。
 - **v0.9.37**（2026-12-15）：**二十五次复查修复（v0.9.36 复查清单：补跑按作业名整组移除吞掉另一候选读数 + 同一路径缺哈希登记合并抛 TypeError + 身份未核实异常文件顶替补跑）**——① **按记录核对替代关系（P1）**：A/B 两个不同输入共享前 N 个历史作业名时，旧版按「作业名 + seed」整组移除让 B 从 5/5 缩成 3/3（中位 0.10 → 0.90、DROP → PASS 的假通过），5 个全重名时 B 整行消失；同一输入的独立复跑也会被一并删掉。`superseded` 条目新增输入指纹 `fingerprint` / `base_fingerprint`；`load_request_map` 逐条判断被替代记录（不同输入不互替、同 seed 不同有效路径的独立复跑保留、无路径旧行须输入指纹 / 引擎 / 协议 / 作业名 / seed 均可核实，否则拒绝含糊的合并），移除后重建分组并核对预期 seed 集合未被缩小（缺 seed 直接报错，不再把 3/3 当成原定 5/5）；回归覆盖 0 / 2 / 5 个历史重名与同输入不同有效路径。② **缺哈希登记合并诊断（P2）**：同一路径配对登记「一条有有效哈希、另一条缺 `pae_sha256` / null / 空串」时，配套文件冲突集合不再把字符串与 `None` 混排抛 `TypeError`；区分缺键 / null / 空串 / 格式非法 / 有效哈希并输出可追溯诊断，缺失哈希不参与评估，无关有效记录保留；summary 哈希矛盾仍优先 fatal 中止。③ **身份未核实保守隔离（P2）**：seed 被改错 / 缺配套哈希 / 缓存 iptm 被改 / `engine_key` 缺失或未知时，旧版提前返回跳过布局核对或在找不到引擎时跳过，异常文件仍能填补跑结果（验收 OK / PASS 5 条、几何 4/5）；现在身份核对与文件可用性分开，任一异常仍执行布局核对，未知引擎给出明确诊断并隔离，异常路径写入 `superseded` 供排除；补跑返回前两种扫描范围均保持 PENDING（0/1；验收回执 `n_new=1, n_ok=0`，`--need` 只接受 summary / struct / ipsae 打包档位），补齐后才 PASS。**未改任何门值与三场景配置**（核心 selftest 新增 [6g]；remote-compute 85+34+11 = 130 项，新增 A24）。

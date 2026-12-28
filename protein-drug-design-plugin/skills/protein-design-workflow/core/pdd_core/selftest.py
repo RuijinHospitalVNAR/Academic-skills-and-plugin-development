@@ -4162,6 +4162,90 @@ def _test_physical_identity_and_fingerprint_checks() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _test_s1_concordance() -> None:
+    """[11] S1 双引擎同向判定（v0.9.35）：战役复盘——label 单引擎逐行无跨引擎 join，
+    strict_hi 曾只检主引擎 → OD 象限 C 候选漏进后续阶段。覆盖：同向 hi / OD C partial / OD 阴性 fail /
+    非收敛 other / 缺 OD NOT_EVALUATED / both_strict 优先 / 守卫对历史产物必拦。"""
+    import csv as _csv
+    import tempfile
+    from . import concordance
+
+    tmp = tempfile.mkdtemp(prefix="pdd_conc_")
+
+    class _S:  # 最小 scenario 桩：只需 get()（模拟 Scenario.get(*keys) 的逐层取值）
+        def __init__(self, req: bool = True, floor: float = 0.363):
+            self.req, self.floor = req, floor
+        def get(self, *keys, default=None):
+            tree = {"gates": {"s1": {"od_pool_floor": {"value": self.floor},
+                                     "require_od_quadrant_a": self.req}},
+                    "geometry": {"pose": {"posdom_lb_min": None}}}
+            node = tree
+            for k in keys:
+                if isinstance(node, dict) and k in node:
+                    node = node[k]
+                else:
+                    return default
+            return node
+
+    def _w(path, rows):
+        with open(path, "w", newline="", encoding="utf-8") as fh:
+            w = _csv.DictWriter(fh, fieldnames=list(rows[0].keys())); w.writeheader(); w.writerows(rows)
+        return path
+
+    lab = [dict(candidate="hi", median_iptm=0.80, s1_in_pool=True, s1_axis2_highconf=True, s1_ipsae="PASS", status="OK"),
+           dict(candidate="odc", median_iptm=0.83, s1_in_pool=True, s1_axis2_highconf=True, s1_ipsae="PASS", status="OK"),
+           dict(candidate="odneg", median_iptm=0.78, s1_in_pool=True, s1_axis2_highconf=True, s1_ipsae="PASS", status="OK"),
+           dict(candidate="disp", median_iptm=0.75, s1_in_pool=True, s1_axis2_highconf=True, s1_ipsae="PASS", status="OK"),
+           dict(candidate="mid", median_iptm=0.60, s1_in_pool=True, s1_axis2_highconf=False, s1_ipsae="REVIEW", status="OK")]
+    da = [dict(job="hi", mol1_posdom_lb=0.96, od_posdom_lb=0.96, mol1_quadrant_af3="A", od_quadrant_af3="A",
+               both_strict=1, od_median_iptm=0.78, mol1_ipsae_asym_med=0.70, od_ipsae_asym_med=0.66, od_frac_hi_af3=1.0),
+          dict(job="odc", mol1_posdom_lb=0.95, od_posdom_lb=0.92, mol1_quadrant_af3="A", od_quadrant_af3="C",
+               both_strict=1, od_median_iptm=0.647, mol1_ipsae_asym_med=0.696, od_ipsae_asym_med=0.422, od_frac_hi_af3=0.455),
+          dict(job="odneg", mol1_posdom_lb=0.93, od_posdom_lb=0.81, mol1_quadrant_af3="A", od_quadrant_af3="C",
+               both_strict=1, od_median_iptm=0.3315, mol1_ipsae_asym_med=0.662, od_ipsae_asym_med=0.013, od_frac_hi_af3=0.0),
+          dict(job="disp", mol1_posdom_lb=0.4, od_posdom_lb=0.3, mol1_quadrant_af3="B", od_quadrant_af3="B",
+               both_strict=0, od_median_iptm=0.70, mol1_ipsae_asym_med=0.5, od_ipsae_asym_med=0.5, od_frac_hi_af3=0.9),
+          dict(job="mid", mol1_posdom_lb=0.9, od_posdom_lb=0.9, mol1_quadrant_af3="C", od_quadrant_af3="A",
+               both_strict=1, od_median_iptm=0.60, mol1_ipsae_asym_med=0.4, od_ipsae_asym_med=0.55, od_frac_hi_af3=0.9)]
+    lab_p, da_p = _w(os.path.join(tmp, "p.csv"), lab), _w(os.path.join(tmp, "da.csv"), da)
+    rows, summ = concordance.judge(_S(), lab_p, None, da_p)
+    by = {r["candidate"]: r for r in rows}
+    assert by["hi"]["tier"] == "strict_hi" and by["hi"]["engines_concordant"] is True, by["hi"]
+    assert by["odc"]["tier"] == "strict_od_partial" and by["odc"]["od_pool"] is True and by["odc"]["od_quadrant_a"] is False, by["odc"]
+    assert by["odneg"]["tier"] == "strict_od_fail" and by["odneg"]["od_pool"] is False, by["odneg"]
+    assert by["disp"]["tier"] == "other" and by["disp"]["pose_converged"] is False, by["disp"]
+    assert by["mid"]["tier"] == "strict_mid", by["mid"]  # 同向但主引擎未达 hi → mid
+    assert summ["tiers"] == {"strict_hi": 1, "strict_od_partial": 1, "strict_od_fail": 1, "other": 1, "strict_mid": 1}, summ
+    concordance.assert_guard(rows, summ)  # 合规产物守卫放行
+    # require=false：OD 象限 C 但过池线 → 回到 hi（odc 0.647 ≥ floor）；守卫仍放行（不查象限）
+    rows2, summ2 = concordance.judge(_S(req=False), lab_p, None, da_p)
+    by2 = {r["candidate"]: r for r in rows2}
+    assert by2["odc"]["tier"] == "strict_hi", by2["odc"]
+    concordance.assert_guard(rows2, summ2)
+    # 近似模式（无 dualaxis）：无 OD 中位 → NOT_EVALUATED；补 orthogonal label 表后由 s1_in_pool/axis2 近似象限
+    rows3, summ3 = concordance.judge(_S(), lab_p, None, None)
+    assert all(r["tier"] == "NOT_EVALUATED" for r in rows3) and summ3["approx_quadrant"] is True, summ3
+    olab = [dict(candidate="hi", median_iptm=0.78, s1_in_pool=True, s1_axis2_highconf=True, s1_ipsae="PASS", status="OK"),
+            dict(candidate="odc", median_iptm=0.647, s1_in_pool=True, s1_axis2_highconf=False, s1_ipsae="REVIEW", status="OK"),
+            dict(candidate="odneg", median_iptm=0.3315, s1_in_pool=False, s1_axis2_highconf=False, s1_ipsae="DROP", status="OK")]
+    lab_o = _w(os.path.join(tmp, "o.csv"), olab)
+    rows4, _ = concordance.judge(_S(), lab_p, lab_o, None)
+    by4 = {r["candidate"]: r for r in rows4}
+    assert by4["hi"]["tier"] == "strict_hi" and by4["hi"]["approx_quadrant"] == 1, by4["hi"]
+    assert by4["odc"]["tier"] == "strict_od_partial", by4["odc"]  # OD axis2 False → 近似 C
+    assert by4["odneg"]["tier"] == "strict_od_fail", by4["odneg"]
+    # 守卫必拦：喂入历史产物（strict_hi 但 OD 象限 C）→ ValueError 点名
+    hist = [dict(candidate="odc", tier="strict_hi", engines_concordant=False, od_pool=True, od_quadrant_a=False)]
+    s5 = concordance._summarize(hist, {"od_pool_floor": 0.363, "require_od_quadrant_a": True}, False, False)
+    _expect_error(concordance.assert_guard, hist, s5, needle="odc", what="守卫拦截历史 strict_hi 产物")
+    # CSV 落盘含全部列
+    out = os.path.join(tmp, "conc.csv")
+    concordance.write_csv(out, rows)
+    with open(out, encoding="utf-8") as fh:
+        got = _csv.DictReader(fh).fieldnames
+    assert got == concordance.FIELDS and "engines_concordant" in got, got
+
+
 def run(verbose: bool = True) -> int:
     fails: List[str] = []
 
@@ -4331,7 +4415,9 @@ def run(verbose: bool = True) -> int:
                        ("[9] 接口置信度 ipSAE：官方脚本进程内封装（与官方 CLI 对拍）/ label 第二轴任一越线即降级 / "
                         "缺 PAE → INCOMPLETE / geometry 判据与只报告", _test_ipsae),
                        ("[10] CLI 端到端：合并跨协议清单时统计与核验同口径（其他协议损坏不中断本协议评估、"
-                        "复用统计只计本协议、本协议损坏仍拦截）", _test_cli_cross_protocol)):
+                        "复用统计只计本协议、本协议损坏仍拦截）", _test_cli_cross_protocol),
+                       ("[11] S1 双引擎同向判定：同向 hi / OD 象限 C partial / OD 阴性 fail / 非收敛 other / "
+                        "缺 OD 不放行 / both_strict 优先 / 近似模式 / 守卫对历史 strict_hi 产物必拦", _test_s1_concordance)):
         try:
             fn()
             say(f"{label_}: 通过")
