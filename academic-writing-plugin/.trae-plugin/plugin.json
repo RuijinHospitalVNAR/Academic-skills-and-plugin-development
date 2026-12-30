@@ -1,0 +1,32 @@
+{
+  "name": "academic-writing",
+  "version": "0.1.0",
+  "displayName": "学术论文与基金写作发表 Skills",
+  "displayNameEn": "Academic Writing, Peer Review & Grant Skills",
+  "description": "面向科研论文与基金申报全周期的写作技能插件（18 项）：精读与 PaperCard → 文章组织与撰写 → 润色与中文去 AI 味 → 统计口径与数据合规 → 引文真伪核查与投稿体检 → 模拟顶刊审稿与学位论文审计 → Point-by-Point 审稿意见回复 → 国自然（NSFC）基金辅导/诊断/模拟函评与专利转化。",
+  "descriptionEn": "Full-lifecycle academic writing, peer-review, rebuttal, and grant proposal plugin (18 skills): paper reading & PaperCards -> manuscript structuring & drafting -> polishing & Chinese scientific humanization -> statistical & data reporting audit -> citation verification & pre-submission check -> mock peer review & thesis audit -> point-by-point rebuttal -> NSFC grant writing/audit/review & patent drafting.",
+  "i18n": {
+    "display_name": {
+      "zh-cn": "学术论文与基金写作发表 Skills",
+      "en": "Academic Writing, Peer Review & Grant Skills"
+    },
+    "description": {
+      "zh-cn": "科研论文组织、撰写、润色、去 AI 味、引文核查、模拟审稿、意见回复与国自然（NSFC）基金写作全链路插件（18 项）。",
+      "en": "End-to-end academic manuscript drafting, polishing, citation verification, mock peer review, rebuttal, and NSFC grant proposal plugin (18 skills)."
+    }
+  },
+  "author": {
+    "name": "RuijinHospitalVNAR",
+    "url": "https://github.com/RuijinHospitalVNAR"
+  },
+  "keywords": [
+    "academic writing", "学术写作", "论文撰写", "Nature", "CNS",
+    "writing-workflow", "papercheck", "nature-writing", "nature-polishing",
+    "scientific-humanization", "去AI味", "润色",
+    "peer review", "模拟审稿", "审稿意见回复", "rebuttal", "nature-response",
+    "citation verification", "引文核实", "thesis-audit-reviewer", "学位论文",
+    "NSFC", "国自然", "基金申请书", "模拟函评", "nsfc-grant-writer", "开题报告",
+    "patent draft", "专利草稿", "PaperCard", "中英对照精读"
+  ],
+  "skills": "./skills/"
+}

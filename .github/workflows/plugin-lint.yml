@@ -1,0 +1,31 @@
+name: plugin-lint
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run multi-plugin lint
+        run: python -B scripts/plugin-lint.py
+
+      - name: Verify top-level installer smoke test
+        run: |
+          TMP_HOME=$(mktemp -d)
+          HOME="$TMP_HOME" bash install.sh claude protein-drug-design academic-writing
+          test -f "$TMP_HOME/.claude/skills/protein-design-workflow/SKILL.md"
+          test -f "$TMP_HOME/.claude/skills/nsfc-grant-writer/SKILL.md"
+          test -f "$TMP_HOME/.claude/skills/writing-workflow/SKILL.md"
+          echo "OK: installer smoke test passed"

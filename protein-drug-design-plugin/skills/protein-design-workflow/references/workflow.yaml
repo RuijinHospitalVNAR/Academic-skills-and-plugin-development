@@ -1,0 +1,126 @@
+# 蛋白质药物设计插件 · 工作流配置
+# 用途: 声明蛋白药物设计与靶点发现各技能的角色、数据流转接口与扩展点。
+# 约定: 本文件只做"编排声明"，具体执行逻辑在各 skill 的 SKILL.md 中。
+#       论文撰写/审稿/基金/回复已拆分至同仓库 academic-writing-plugin/；
+#       科研绘图/PPT/动画已并入姐妹仓库 RuijinHospitalVNAR/Scientific-Figure-Skills。
+
+version: 0.3
+plugin: protein-drug-design
+
+# ============ 端到端工作流阶段 ============
+stages:
+  research-ideation:                # 阶段0a: 靶点发现与文献情报
+    skill: sci-employee-deep-research
+    alternatives: [scispark, nature-academic-search, nature-downloader]
+    note: "面向靶点发现、机制假设(MoA)、竞品格局与原始突变文献采集，直接为 target-hotspot-analysis 提供证据输入"
+
+  research-planning:                # 阶段0b: 实验设计与预注册
+    skill: experiment-design
+    alternatives: [research-baseline-builder, nature-experiment-log]
+    note: "DOE/随机化/样本量/预注册判据与标准化实验日志；MD 体系矩阵算力排期走 protein-design-workflow"
+
+  family-identification:            # 阶段1: 家族归属 / 同源检索
+    skill: seq-struct-analysis
+    inputs:
+      - query_sequence: "FASTA (目标蛋白序列)"
+    outputs:
+      - homologs: "BLAST/mmseqs2 命中列表 (fasta + 表格)"
+      - structure_neighbors: "Foldseek afdb50/pdb100 结构近邻"
+      - family_verdict: "家族归属结论 (序列层+结构层双重证据)"
+    proven_case: "A9 α/β水解酶家族鉴定 (BLAST nr 100% pid + Foldseek 3h04 RMSD 2.04Å)"
+
+  structure-acquisition:            # 阶段2: 结构获取 (实验结构优先, AI预测兜底)
+    skill: structure-prediction-analysis
+    inputs:
+      - target_sequence: "FASTA"
+      - homolog_templates: "阶段1 的结构近邻 (作 Mol-1 模板 / 实验锚点；AF3 已退役为保险丝)"
+    outputs:
+      - structure: "model.cif / model.pdb"
+      - confidence: "pLDDT / ipTM / summary_confidence.json"
+    proven_case: "Mol-1 批量推理 (两阶段 MSA 先行 + 多卡 round-robin)；AF3 100-seed 为历史参照"
+
+  structure-analysis:               # 阶段3: 结构质量与功能位点分析
+    skill: structure-prediction-analysis
+    inputs:
+      - structure: "阶段2 输出"
+      - epitope: "可选, 目标 epitope 定义 (ortho/accessible/u:a-b/c:a-b)"
+    outputs:
+      - quadrants: "双轴四象限判定 (A可用/B分散/C待优化/D池空)"
+      - pocket: "活性口袋/催化位点几何 (参考 build_region_cache)"
+    proven_case: "双轴四象限后处理脚本（af3_dualaxis_postprocess.py）标准模式 + targeted --epitope ortho"
+
+  target-hotspots:                  # 阶段3a: 可选的靶点热点与功能选择性分析
+    skill: target-hotspot-analysis
+    inputs:
+      - panel: "参考编号、结构集合、配体家族、功能、状态与耦联条件"
+      - structural_evidence: "作者坐标或带缺失状态的接触长表，另存文献接触"
+      - pharmacology: "可选的同体系配对突变、表达、效价及反靶数据"
+    outputs:
+      - contact_evidence: "contacts.tsv、summary.tsv、pooled.tsv、audit.json"
+      - functional_evidence: "有数据时生成 effects.tsv、geometry.tsv"
+      - reviewed_roles: "人工审定的位点角色、反例及验证实验，仅供设计参考"
+    note: "可独立运行，不参与计算晋级或缓存裁决。示例见 skills/target-hotspot-analysis/examples/mc4r"
+
+  md-validation:                    # 阶段4: 分子动力学验证 (动力学稳定性/结合模式)
+    skill: md-simulation-workflow
+    inputs:
+      - structure: "阶段2/3 输出 (预测结构可直接用, 见 skill 内说明)"
+      - ligand: "可选, 配体 smiles/mol2 + 放置坐标"
+      - protonation_states: "可选, 关键残基质子化态 (PROPKA/CpHMD 判定)"
+    outputs:
+      - topology: "prmtop/inpcrd (tleap 产物, 已过三道守卫)"
+      - trajectories: "production .nc 轨迹"
+      - stability: "RMSD/RMSF/接触/氢键分析 + 收敛判定"
+    proven_case: "C0 系列 4 体系 100ns; SH3/HCG 48 体系 500-769ns 延伸"
+
+  binding-energy:                   # 阶段5: 结合能定量 / 机制深化
+    skill: md-simulation-workflow
+    inputs:
+      - topology: "阶段4 输出"
+      - trajectories: "阶段4 输出 (收敛段)"
+    outputs:
+      - delta_g: "MM/GBSA(PBSA) ΔG_bind ± 块平均SEM + 残基分解"
+      - mechanism: "可选深化: PROPKA/CpHMD (pKa), QM/MM (反应坐标), FEP"
+    proven_case: "MM/GBSA -16.79/-13.89 kcal/mol 双态对比; 块平均 SEM 校正 4.7x 低估"
+
+  statistical-validation:           # 阶段5b: 采集后验证性统计
+    skill: statistical-analysis
+    note: "湿实验 SPR/ELISA/cAMP 组间比较与多重比较校正；MD 收敛判据走 md-simulation-workflow 内置口径"
+
+  affinity-maturation:              # 阶段5c: 亲和力成熟循环 (母本抗体→成熟候选, TNFR1 实证)
+    skill: affinity-maturation
+    inputs:
+      - parent_antibody: "WT 抗体序列/结构 (+ 可选 KD/谱系数据)"
+      - computational_evidence: "阶段2-5 产物 (结构/置信/能量)"
+    outputs:
+      - matured_candidates: "多位点突变候选池 (融合排名+合规+终检)"
+      - consensus_mutations: "跨引擎共识突变清单 (SPR 优先实验项)"
+    proven_case: "TNFR1 DOM1h-131-206 母本 → 7 条提交候选 (D107E/Y108H 双共识热点)"
+
+# ============ 跨插件下游衔接 ============
+downstream_plugins:
+  academic-writing-plugin: "论文组织、撰写、润色、引文核查、模拟审稿、意见回复与 NSFC 基金申报（同仓库 ../academic-writing-plugin/）"
+  scientific-figure-skills: "出版级科研数据图、机制图、多面板组图与学术 PPT/动画（姐妹仓库 RuijinHospitalVNAR/Scientific-Figure-Skills）"
+
+# ============ 扩展接口 ============
+extension_points:
+  new_engine_adapter:
+    how: "在 md-simulation-workflow/references/md-engine-comparison.md 注册引擎档位; 若需编排层支持, 在 stages.md-validation.skill_alternatives 加条目"
+    status: "预留 (AMBER 为主引擎)"
+  hotspot_evidence:
+    how: "更换结构面板、编号映射和药理对照，按参考系复核。保留通用脚本，仅向下游交付审阅过的注释。"
+    status: "已接入，可选阶段 3a"
+  new_analysis_tool:
+    how: "使用 skill-dev-plugin 的 skill-template 与 skill-manager 创建并注册"
+    status: "预留"
+  alternative_predictor:
+    how: "structure-prediction-analysis 已含 Protenix/OpenDDE 档位; 新引擎按同模式补章节"
+    status: "已实现 (Mol-1 主引擎 + Protenix/OpenDDE 正交；AF3 退役为保险丝)"
+
+# ============ 跨技能约定 ============
+conventions:
+  official_first: "官方工具优先; 手写脚本须先与官方输出语义比对确认无 bug 再运行"
+  handoff_per_project: "每个项目独立 handoff.md, 不混写"
+  proven_evidence: "所有参数与判据须标注实证来源 (项目/日期), 未实证项标 ⚠️"
+  cache_invalidation: "改算法或续跑后必须失效所有层级缓存; 完成判定以 .out 终结标记为准, 不以文件存在性为准"
+  remote_execution: "远端 GPU 服务器与本机后台长任务一律走 remote-compute (跨阶段执行层, 不注册 stages): 三验后宣布完成、产物实数判完成、禁 pgrep -f/pkill -f、启动 30s 验证上 GPU、放量前 1 job 冒烟、E1/E2 对账、收包校验、让路要回执"

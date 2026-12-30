@@ -5,7 +5,7 @@ description: 蛋白质药物设计端到端工作流编排器。Use when 用户�
 
 # 蛋白药物设计工作流编排 (Workflow Orchestrator)
 
-本技能是路由层：把用户需求映射到本插件的三个执行技能，管理阶段间的数据契约与算力排期。配置声明见插件根目录 [workflow.yaml](../../workflow.yaml)。
+本技能是路由层：把用户需求映射到本插件的执行技能，管理阶段间的数据契约与算力排期。配置声明见 [references/workflow.yaml](references/workflow.yaml)（与插件根目录 `workflow.yaml` 同步）。
 
 ## 1. 主流水线（五阶段数据流）
 

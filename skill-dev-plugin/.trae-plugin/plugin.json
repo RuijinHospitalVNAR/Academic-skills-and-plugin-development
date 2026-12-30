@@ -1,0 +1,27 @@
+{
+  "name": "skill-dev",
+  "version": "0.1.0",
+  "displayName": "Agent Skills 与 MCP 开发治理工具箱",
+  "displayNameEn": "Agent Skills & MCP Development Toolkit",
+  "description": "面向 Agent Skills 与 MCP 开发者的全生命周期治理插件（4 项）：科研 Skill/MCP 生态发现（find-science-skills）→ 模板创建与查重/合并/下架台账（skill-manager）→ Skill 质量评审（skill-criticagent）→ MCP 服务评审（mcp-criticagent）。",
+  "descriptionEn": "Lifecycle and quality governance toolkit for Agent Skills & MCP developers (4 skills): scientific skill/MCP catalog discovery (find-science-skills) -> skill lifecycle & ledger management (skill-manager) -> Skill critic evaluation (skill-criticagent) -> MCP server evaluation (mcp-criticagent).",
+  "i18n": {
+    "display_name": {
+      "zh-cn": "Agent Skills 与 MCP 开发治理工具箱",
+      "en": "Agent Skills & MCP Development Toolkit"
+    },
+    "description": {
+      "zh-cn": "Agent Skills 与 MCP 的生态发现、脚手架创建、生命周期台账与质量评审插件（4 项）。",
+      "en": "Discovery, scaffolding, lifecycle ledger, and quality critic toolkit for Agent Skills & MCP (4 skills)."
+    }
+  },
+  "author": {
+    "name": "RuijinHospitalVNAR",
+    "url": "https://github.com/RuijinHospitalVNAR"
+  },
+  "keywords": [
+    "skill-manager", "skill-criticagent", "mcp-criticagent", "find-science-skills",
+    "agent skills", "MCP", "技能管理", "技能开发", "技能评审", "技能台账", "plugin development"
+  ],
+  "skills": "./skills/"
+}
