@@ -1,16 +1,24 @@
 # 蛋白质药物设计插件 · 工作流配置
-# 用途: 声明各技能在端到端工作流中的角色、数据流转接口与扩展点。
+# 用途: 声明蛋白药物设计与靶点发现各技能的角色、数据流转接口与扩展点。
 # 约定: 本文件只做"编排声明"，具体执行逻辑在各 skill 的 SKILL.md 中。
-#       新增技能时: (1) 在 stages 中注册条目; (2) 在 extension_points 中预留钩子即可，无需改代码。
+#       论文撰写/审稿/基金/回复已拆分至同仓库 academic-writing-plugin/；
+#       科研绘图/PPT/动画已并入姐妹仓库 RuijinHospitalVNAR/Scientific-Figure-Skills。
 
-version: 0.2
+version: 0.3
 plugin: protein-drug-design
 
 # ============ 端到端工作流阶段 ============
-# 数据流转: 每个阶段声明 inputs / outputs 契约，上游产物即为下游输入。
-# 当前主流水线 (以 A9 尿酸酶 / MC2R-MC4R VNAR 项目为实证模板):
-#   序列/结构鉴定 → 结构获取与预测 → 结构质量分析 → MD 动力学验证 → 结合能与机制分析
 stages:
+  research-ideation:                # 阶段0a: 靶点发现与文献情报
+    skill: sci-employee-deep-research
+    alternatives: [scispark, nature-academic-search, nature-downloader]
+    note: "面向靶点发现、机制假设(MoA)、竞品格局与原始突变文献采集，直接为 target-hotspot-analysis 提供证据输入"
+
+  research-planning:                # 阶段0b: 实验设计与预注册
+    skill: experiment-design
+    alternatives: [research-baseline-builder, nature-experiment-log]
+    note: "DOE/随机化/样本量/预注册判据与标准化实验日志；MD 体系矩阵算力排期走 protein-design-workflow"
+
   family-identification:            # 阶段1: 家族归属 / 同源检索
     skill: seq-struct-analysis
     inputs:
@@ -41,7 +49,7 @@ stages:
       - pocket: "活性口袋/催化位点几何 (参考 build_region_cache)"
     proven_case: "双轴四象限后处理脚本（af3_dualaxis_postprocess.py）标准模式 + targeted --epitope ortho"
 
-  target-hotspots:                   # 阶段3a: 可选的靶点热点与功能选择性分析
+  target-hotspots:                  # 阶段3a: 可选的靶点热点与功能选择性分析
     skill: target-hotspot-analysis
     inputs:
       - panel: "参考编号、结构集合、配体家族、功能、状态与耦联条件"
@@ -75,8 +83,11 @@ stages:
       - mechanism: "可选深化: PROPKA/CpHMD (pKa), QM/MM (反应坐标), FEP"
     proven_case: "MM/GBSA -16.79/-13.89 kcal/mol 双态对比; 块平均 SEM 校正 4.7x 低估"
 
-  # ===== 全链路扩展阶段 (v0.2.0 收编科研全链路 20 技能) =====
-  affinity-maturation:                # 阶段5c: 亲和力成熟循环 (母本抗体→成熟候选, TNFR1 实证)
+  statistical-validation:           # 阶段5b: 采集后验证性统计
+    skill: statistical-analysis
+    note: "湿实验 SPR/ELISA/cAMP 组间比较与多重比较校正；MD 收敛判据走 md-simulation-workflow 内置口径"
+
+  affinity-maturation:              # 阶段5c: 亲和力成熟循环 (母本抗体→成熟候选, TNFR1 实证)
     skill: affinity-maturation
     inputs:
       - parent_antibody: "WT 抗体序列/结构 (+ 可选 KD/谱系数据)"
@@ -86,40 +97,23 @@ stages:
       - consensus_mutations: "跨引擎共识突变清单 (SPR 优先实验项)"
     proven_case: "TNFR1 DOM1h-131-206 母本 → 7 条提交候选 (D107E/Y108H 双共识热点)"
 
-  research-ideation:                # 阶段0a: 文献调研与研究构思
-    skill: scispark
-    alternatives: [sci-employee-deep-research, giiisp-paper-search-apis]
-    note: "文献型机制假设(MoA)在此; 结构/轨迹计算机制走 md-simulation-workflow 深化模块"
-  research-planning:                # 阶段0b: 采集前实验设计与预注册
-    skill: experiment-design
-    alternatives: [research-baseline-builder]
-    note: "DOE/随机化/样本量/预注册判据; MD 体系矩阵算力排期走 protein-design-workflow"
-  statistical-validation:           # 阶段5b: 采集后验证性统计
-    skill: statistical-analysis
-    note: "通用组间比较/多重比较校正; MD 收敛判据走 md-simulation-workflow 内置口径"
-  writing:                          # 阶段6: 学术写作与润色
-    skill: academic-writing
-    alternatives: [scientific-humanization]
-  review:                           # 阶段7: 论文审查与引用合规
-    skill: papercheck
-    alternatives: [thesis-audit-reviewer]
-  presentation:                     # 阶段8: 成果展示 (PPT/视频/配图)
-    skill: visual-deck-builder
-    alternatives: [practical-course-producer, manim-agent, giiisp-scientific-image-generation]
+# ============ 跨插件下游衔接 ============
+downstream_plugins:
+  academic-writing-plugin: "论文组织、撰写、润色、引文核查、模拟审稿、意见回复与 NSFC 基金申报（同仓库 ../academic-writing-plugin/）"
+  scientific-figure-skills: "出版级科研数据图、机制图、多面板组图与学术 PPT/动画（姐妹仓库 RuijinHospitalVNAR/Scientific-Figure-Skills）"
 
 # ============ 扩展接口 ============
-# 未来新增工具/算法时按此模式注册。skills 列表是唯一需要同步 plugin.json 的地方。
 extension_points:
-  new_engine_adapter:               # 例: 接入 GROMACS/NAMD 作为 md-validation 的备选引擎
+  new_engine_adapter:
     how: "在 md-simulation-workflow/references/md-engine-comparison.md 注册引擎档位; 若需编排层支持, 在 stages.md-validation.skill_alternatives 加条目"
     status: "预留 (AMBER 为主引擎)"
   hotspot_evidence:
     how: "更换结构面板、编号映射和药理对照，按参考系复核。保留通用脚本，仅向下游交付审阅过的注释。"
     status: "已接入，可选阶段 3a"
-  new_analysis_tool:                # 例: 新增 FEP/umbrella/Markov 状态模型
-    how: "复制 templates/skill-template → skills/<新技能名> → 按 frontmatter 规范写 SKILL.md → stages 注册"
+  new_analysis_tool:
+    how: "使用 skill-dev-plugin 的 skill-template 与 skill-manager 创建并注册"
     status: "预留"
-  alternative_predictor:            # 例: BoltzGen / OpenDDE / Protenix 作为结构预测备选
+  alternative_predictor:
     how: "structure-prediction-analysis 已含 Protenix/OpenDDE 档位; 新引擎按同模式补章节"
     status: "已实现 (Mol-1 主引擎 + Protenix/OpenDDE 正交；AF3 退役为保险丝)"
 

@@ -1,39 +1,55 @@
-# Academic Skills and Plugin Development
+# Academic Skills & Plugin Development
 
 English | [简体中文](README.md)
 
-A repository for **Agent Skills plugin development** for research and protein drug design. The main deliverable is [protein-drug-design-plugin/](protein-drug-design-plugin/) — a 50-skill full-chain research plugin.
+A **multi-plugin open-source repository** for biomedical research, protein drug design, academic publishing & grant writing, and Agent Skill governance. Plugins are split by research workflow so you can install only what you need—keeping context lean and skill triggering accurate.
 
-## Repository Layout
+---
 
-End-to-end pipeline diagram (mermaid, auto-generated from workflow.yaml): [docs/pipeline-viz.md](protein-drug-design-plugin/docs/pipeline-viz.md)
+## Plugin Suite
 
+| Plugin | Location | Skills | Focus |
+|---|---|---:|---|
+| **[`protein-drug-design-plugin`](protein-drug-design-plugin/)** | This repo | **19** | **Protein Drug Design & Target Discovery**: target literature intelligence & ideation -> target hotspots & selectivity -> seq/struct analysis -> AI structure prediction (Mol-1/OpenDDE/Protenix) -> AMBER MD & binding energy -> affinity maturation -> DOE & confirmatory statistics + remote GPU execution & R&D meta-skills |
+| **[`academic-writing-plugin`](academic-writing-plugin/)** | This repo | **18** | **Academic Writing, Peer Review & Grants**: bilingual reading & PaperCards -> manuscript structuring & drafting -> polishing & Chinese scientific humanization -> statistical/data reporting audit -> citation verification & pre-submission check -> mock peer review & thesis audit -> point-by-point rebuttal -> **NSFC grant coaching/audit/mock review** & patent drafting |
+| **[`skill-dev-plugin`](skill-dev-plugin/)** | This repo | **4** | **Agent Skills & MCP Governance**: scientific skill/MCP catalog discovery (`find-science-skills`) -> lifecycle ledger & dedup (`skill-manager`) -> Skill & MCP critic review (`skill-criticagent` / `mcp-criticagent`) |
+| **[`Scientific-Figure-Skills`](https://github.com/RuijinHospitalVNAR/Scientific-Figure-Skills)** | Sister repo | Separate | **Scientific Figures, PPT & Animation**: publication-grade data/bioinformatics/schematic figures (`draw-nature-figures`) + academic slide decks (`visual-deck-builder` / `paper2ppt` / `image2ppt`) + chart atlas (`bizard`) + animations (`manim-agent`) |
+
+---
+
+## Quick Install
+
+### Option 1: Zero-Command Agent Prompt (Recommended)
+
+Copy and paste the prompt below into your AI assistant (**Claude Code / Trae / Google Antigravity / Codex CLI / Cursor / Windsurf / OpenCode / OpenClaw**):
 
 ```text
-Academic-skills-and-plugin-development/
-├── protein-drug-design-plugin/   # ★ core plugin (50 skills, bilingual README, install-and-use)
-│   ├── README.md / README_EN.md  #    full plugin docs (skill list / workflow / multi-IDE install)
-│   ├── install.sh                #    one-shot adapter for Trae/Claude Code/Codex/Cursor etc. (8 targets)
-│   └── skills/                   #    50 skills
-└── scripts/                      # maintenance scripts
+Please install the RuijinHospitalVNAR research skill plugins for me. Plugins to install: protein-drug-design, academic-writing (change to "all" or add "skill-dev" as needed).
+Follow these steps strictly and report after each step:
+1. Clone the repo to /tmp/academic-skills-repo (or ~/.academic-skills-repo if /tmp is not writable):
+   git clone --depth 1 https://github.com/RuijinHospitalVNAR/Academic-skills-and-plugin-development.git /tmp/academic-skills-repo
+2. Detect your current agent environment target:
+   claude | trae | antigravity | codex | cursor | windsurf | opencode | generic
+3. Run the unified installer:
+   bash /tmp/academic-skills-repo/install.sh <target> protein-drug-design academic-writing
+4. Verify key installed skills exist (e.g., protein-design-workflow, target-hotspot-analysis, writing-workflow, nsfc-grant-writer).
+5. Report total installed skills, destination directory, and whether a session restart or Rules snippet is needed.
 ```
 
-## Core Plugin: protein-drug-design (50 skills)
+See **[`AGENT_INSTALL.md`](AGENT_INSTALL.md)** for agent-specific prompts (including cross-repo installation with `Scientific-Figure-Skills` and `--symlink` dev mode).
 
-- **Computation mainline** (7 in-house): sequence/structure identification → optional target hotspot analysis → AI structure prediction & batch analysis → molecular dynamics (AMBER-first) → binding energy & mechanism deepening → affinity maturation; plus the cross-engine remote / background long-job execution layer (remote-compute)
-- **Management & meta** (5): skill-manager, periodic-review, project-viz, cognitive-profile, research-dream
-- **Full chain** (38 adopted): literature research, research ideation, experiment design, statistical analysis, academic writing, manuscript review, presentation (slides/video/figures/patents/experiment logs)
-
-**Zero-command install**: copy [this prompt](protein-drug-design-plugin/agent-install.md) to your AI assistant and it installs everything for you.
-
-Manual quick install (details in the [plugin README](protein-drug-design-plugin/README_EN.md)):
+### Option 2: CLI Install
 
 ```bash
 git clone https://github.com/RuijinHospitalVNAR/Academic-skills-and-plugin-development.git
-cd Academic-skills-and-plugin-development/protein-drug-design-plugin
-bash install.sh trae     # or claude / codex / cursor / windsurf / opencode / openclaw
+cd Academic-skills-and-plugin-development
+
+bash install.sh list
+bash install.sh claude protein-drug-design
+bash install.sh trae protein-drug-design academic-writing
+bash install.sh antigravity all --symlink
 ```
 
 ## License
 
-In-house portions are for research use; adopted skills retain their original licenses (see the [plugin acknowledgements](protein-drug-design-plugin/README_EN.md#data-sources--acknowledgements)).
+In-house plugins and scripts are provided for academic research; adapted third-party skills retain their original licenses.

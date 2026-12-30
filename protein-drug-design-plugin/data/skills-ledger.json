@@ -3,11 +3,13 @@
     "created": "2026-09-20 17:55:40",
     "plugin": "protein-drug-design",
     "updated": "2026-12-16",
-    "count": 50
+    "count": 50,
+    "updated_at": "2026-12-30",
+    "plugin_version": "0.11.0"
   },
   "skills": {
     "academic-writing": {
-      "status": "active",
+      "status": "merged",
       "date_added": "2026-09-20",
       "source": "pre-existing(初始化扫描)",
       "provenance": "",
@@ -21,7 +23,8 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "merged_into": "academic-writing-plugin/skills/nature-writing (+ nature-reviewer / nature-response / nature-proposal-writer)"
     },
     "cognitive-profile": {
       "status": "active",
@@ -38,7 +41,8 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "protein-drug-design-plugin"
     },
     "experiment-design": {
       "status": "active",
@@ -55,10 +59,11 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "protein-drug-design-plugin"
     },
     "find-science-skills": {
-      "status": "active",
+      "status": "migrated",
       "date_added": "2026-09-20",
       "source": "pre-existing(初始化扫描)",
       "provenance": "",
@@ -72,10 +77,11 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "skill-dev-plugin"
     },
     "giiisp-paper-search-apis": {
-      "status": "active",
+      "status": "archived",
       "date_added": "2026-09-20",
       "source": "pre-existing(初始化扫描)",
       "provenance": "",
@@ -89,10 +95,11 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "archive"
     },
     "giiisp-scientific-image-generation": {
-      "status": "active",
+      "status": "migrated-external",
       "date_added": "2026-09-20",
       "source": "pre-existing(初始化扫描)",
       "provenance": "",
@@ -106,10 +113,11 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "RuijinHospitalVNAR/Scientific-Figure-Skills"
     },
     "manim-agent": {
-      "status": "active",
+      "status": "migrated-external",
       "date_added": "2026-09-20",
       "source": "pre-existing(初始化扫描)",
       "provenance": "",
@@ -123,10 +131,11 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "RuijinHospitalVNAR/Scientific-Figure-Skills"
     },
     "mcp-criticagent": {
-      "status": "active",
+      "status": "migrated",
       "date_added": "2026-09-20",
       "source": "pre-existing(初始化扫描)",
       "provenance": "",
@@ -140,7 +149,8 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "skill-dev-plugin"
     },
     "md-simulation-workflow": {
       "status": "active",
@@ -157,7 +167,8 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "protein-drug-design-plugin"
     },
     "nature-academic-search": {
       "status": "active",
@@ -174,10 +185,11 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "protein-drug-design-plugin"
     },
     "nature-citation": {
-      "status": "active",
+      "status": "migrated",
       "date_added": "2026-09-20",
       "source": "pre-existing(初始化扫描)",
       "provenance": "",
@@ -191,10 +203,11 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "academic-writing-plugin"
     },
     "nature-data": {
-      "status": "active",
+      "status": "migrated",
       "date_added": "2026-09-20",
       "source": "pre-existing(初始化扫描)",
       "provenance": "",
@@ -208,7 +221,8 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "academic-writing-plugin"
     },
     "nature-downloader": {
       "status": "active",
@@ -225,7 +239,8 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "protein-drug-design-plugin"
     },
     "nature-experiment-log": {
       "status": "active",
@@ -242,10 +257,11 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "protein-drug-design-plugin"
     },
     "nature-figure": {
-      "status": "active",
+      "status": "migrated-external",
       "date_added": "2026-09-20",
       "source": "pre-existing(初始化扫描)",
       "provenance": "",
@@ -259,10 +275,11 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "RuijinHospitalVNAR/Scientific-Figure-Skills"
     },
     "nature-image2ppt": {
-      "status": "active",
+      "status": "migrated-external",
       "date_added": "2026-09-20",
       "source": "pre-existing(初始化扫描)",
       "provenance": "",
@@ -276,10 +293,11 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "RuijinHospitalVNAR/Scientific-Figure-Skills"
     },
     "nature-literature-pipeline": {
-      "status": "active",
+      "status": "merged",
       "date_added": "2026-09-20",
       "source": "pre-existing(初始化扫描)",
       "provenance": "",
@@ -293,10 +311,11 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "merged_into": "protein-drug-design-plugin/skills/nature-academic-search"
     },
     "nature-paper-card": {
-      "status": "active",
+      "status": "migrated",
       "date_added": "2026-09-20",
       "source": "pre-existing(初始化扫描)",
       "provenance": "",
@@ -310,10 +329,11 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "academic-writing-plugin"
     },
     "nature-paper-to-patent": {
-      "status": "active",
+      "status": "migrated",
       "date_added": "2026-09-20",
       "source": "pre-existing(初始化扫描)",
       "provenance": "",
@@ -327,10 +347,11 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "academic-writing-plugin"
     },
     "nature-paper2ppt": {
-      "status": "active",
+      "status": "migrated-external",
       "date_added": "2026-09-20",
       "source": "pre-existing(初始化扫描)",
       "provenance": "",
@@ -344,10 +365,11 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "RuijinHospitalVNAR/Scientific-Figure-Skills"
     },
     "nature-polishing": {
-      "status": "active",
+      "status": "migrated",
       "date_added": "2026-09-20",
       "source": "pre-existing(初始化扫描)",
       "provenance": "",
@@ -361,10 +383,11 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "academic-writing-plugin"
     },
     "nature-proposal-writer": {
-      "status": "active",
+      "status": "migrated",
       "date_added": "2026-09-20",
       "source": "pre-existing(初始化扫描)",
       "provenance": "",
@@ -378,10 +401,11 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "academic-writing-plugin"
     },
     "nature-reader": {
-      "status": "active",
+      "status": "migrated",
       "date_added": "2026-09-20",
       "source": "pre-existing(初始化扫描)",
       "provenance": "",
@@ -395,10 +419,11 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "academic-writing-plugin"
     },
     "nature-ref-verifier": {
-      "status": "active",
+      "status": "migrated",
       "date_added": "2026-09-20",
       "source": "pre-existing(初始化扫描)",
       "provenance": "",
@@ -412,10 +437,11 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "academic-writing-plugin"
     },
     "nature-response": {
-      "status": "active",
+      "status": "migrated",
       "date_added": "2026-09-20",
       "source": "pre-existing(初始化扫描)",
       "provenance": "",
@@ -429,10 +455,11 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "academic-writing-plugin"
     },
     "nature-reviewer": {
-      "status": "active",
+      "status": "migrated",
       "date_added": "2026-09-20",
       "source": "pre-existing(初始化扫描)",
       "provenance": "",
@@ -446,10 +473,11 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "academic-writing-plugin"
     },
     "nature-shared": {
-      "status": "active",
+      "status": "migrated",
       "date_added": "2026-09-20",
       "source": "pre-existing(初始化扫描)",
       "provenance": "",
@@ -463,10 +491,11 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "academic-writing-plugin"
     },
     "nature-statistics": {
-      "status": "active",
+      "status": "migrated",
       "date_added": "2026-09-20",
       "source": "pre-existing(初始化扫描)",
       "provenance": "",
@@ -480,10 +509,11 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "academic-writing-plugin"
     },
     "nature-writing": {
-      "status": "active",
+      "status": "migrated",
       "date_added": "2026-09-20",
       "source": "pre-existing(初始化扫描)",
       "provenance": "",
@@ -497,10 +527,11 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "academic-writing-plugin"
     },
     "papercheck": {
-      "status": "active",
+      "status": "migrated",
       "date_added": "2026-09-20",
       "source": "pre-existing(初始化扫描)",
       "provenance": "",
@@ -514,10 +545,11 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "academic-writing-plugin"
     },
     "practical-course-producer": {
-      "status": "active",
+      "status": "archived",
       "date_added": "2026-09-20",
       "source": "pre-existing(初始化扫描)",
       "provenance": "",
@@ -531,7 +563,8 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "archive"
     },
     "protein-design-workflow": {
       "status": "active",
@@ -548,7 +581,8 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "protein-drug-design-plugin"
     },
     "research-baseline-builder": {
       "status": "active",
@@ -565,7 +599,8 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "protein-drug-design-plugin"
     },
     "research-dream": {
       "status": "active",
@@ -582,7 +617,8 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "protein-drug-design-plugin"
     },
     "sci-employee-deep-research": {
       "status": "active",
@@ -599,10 +635,11 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "protein-drug-design-plugin"
     },
     "scientific-humanization": {
-      "status": "active",
+      "status": "migrated",
       "date_added": "2026-09-20",
       "source": "pre-existing(初始化扫描)",
       "provenance": "",
@@ -616,7 +653,8 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "academic-writing-plugin"
     },
     "scispark": {
       "status": "active",
@@ -633,7 +671,8 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "protein-drug-design-plugin"
     },
     "seq-struct-analysis": {
       "status": "active",
@@ -650,10 +689,11 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "protein-drug-design-plugin"
     },
     "skill-criticagent": {
-      "status": "active",
+      "status": "migrated",
       "date_added": "2026-09-20",
       "source": "pre-existing(初始化扫描)",
       "provenance": "",
@@ -667,7 +707,8 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "skill-dev-plugin"
     },
     "statistical-analysis": {
       "status": "active",
@@ -684,7 +725,8 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "protein-drug-design-plugin"
     },
     "structure-prediction-analysis": {
       "status": "active",
@@ -701,10 +743,11 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "protein-drug-design-plugin"
     },
     "thesis-audit-reviewer": {
-      "status": "active",
+      "status": "migrated",
       "date_added": "2026-09-20",
       "source": "pre-existing(初始化扫描)",
       "provenance": "",
@@ -718,10 +761,11 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "academic-writing-plugin"
     },
     "visual-deck-builder": {
-      "status": "active",
+      "status": "migrated-external",
       "date_added": "2026-09-20",
       "source": "pre-existing(初始化扫描)",
       "provenance": "",
@@ -735,10 +779,11 @@
           "decision": "init-scan",
           "reason": "目录初始化"
         }
-      ]
+      ],
+      "plugin": "RuijinHospitalVNAR/Scientific-Figure-Skills"
     },
     "skill-manager": {
-      "status": "active",
+      "status": "migrated",
       "date_added": "2026-09-20",
       "source": "in-house(本轮开发)",
       "provenance": "",
@@ -753,10 +798,11 @@
           "reason": "模块自登记",
           "compare_report": ""
         }
-      ]
+      ],
+      "plugin": "skill-dev-plugin"
     },
     "bizard": {
-      "status": "active",
+      "status": "migrated-external",
       "date_added": "2026-10-08",
       "source": "openbiox/Bizard 官方 skill ZIP (CC-BY-NC, iMetaMed 2026)",
       "provenance": "",
@@ -771,7 +817,8 @@
           "reason": "填补组学/临床图型库空白: 798 例 R 图谱(volcano/Manhattan/Circos/KM等)与现有绘图技能零管线重叠; 470KB 轻量; 已加边界声明与 nature-figure 分工",
           "compare_report": ""
         }
-      ]
+      ],
+      "plugin": "RuijinHospitalVNAR/Scientific-Figure-Skills"
     },
     "periodic-review": {
       "status": "active",
@@ -792,7 +839,8 @@
           "decision": "add",
           "reason": "用户提出跨项目周期性回顾需求并确认入插件; 首期 W42 周报即抓到 cartfish 结论未落盘与 handoff 迁移缺口两处真实问题, 实证机制价值; 产物闭环 = 周报优先级为后续对话默认行动序"
         }
-      ]
+      ],
+      "plugin": "protein-drug-design-plugin"
     },
     "project-viz": {
       "status": "active",
@@ -810,7 +858,8 @@
           "reason": "补进程/管线可视化真空: mermaid timeline/gantt/flowchart/mindmap 配方 + handoff→时间线、workflow→管线图两脚本(零依赖,已过断言+真实文件实测); 与 bizard/nature-figure 边界清晰",
           "compare_report": ""
         }
-      ]
+      ],
+      "plugin": "protein-drug-design-plugin"
     },
     "affinity-maturation": {
       "status": "active",
@@ -828,7 +877,8 @@
           "reason": "多位点突变亲和力成熟全流程空白填补: 数据资产层(专利挖掘/谱系修正/突变体数据集/分辨率边界)+七阶段(0-FR溯源/A-热点四类决策表三约束文件/B-五引擎文库位级共识/C-级联漏斗算力经济/C4-双口径秩融合/C5-独立口径终检/D-独立终审)+十二条铁律(R2撤回/单模板/Pro-Gly锁死/族间共识/浅读数不作设计依据等)+两 references(TNFR1命令级playbook+引擎约束兼容性矩阵); 与 structure-prediction-analysis(级联复用双轴管线+Germinal协议)边界清晰",
           "compare_report": ""
         }
-      ]
+      ],
+      "plugin": "protein-drug-design-plugin"
     },
     "remote-compute": {
       "status": "active",
@@ -846,7 +896,8 @@
           "reason": "跨引擎的远端/后台长任务执行层规范：经验散落在 structure-prediction-analysis §2.5、两个场景 playbook 与各项目 handoff，按事故零散记录且多条反复踩（pkill -f 自匹配 5 次以上、裸 nohup 被收割 4 次以上、总量验收三犯）；用户 2026-12-11 提议利用远端预测的成功与失败经验，按方案审阅通过后新增为独立通用技能（不进 workflow stages，挂 conventions）",
           "compare_report": ""
         }
-      ]
+      ],
+      "plugin": "protein-drug-design-plugin"
     },
     "target-hotspot-analysis": {
       "status": "active",
@@ -864,7 +915,20 @@
           "reason": "新增靶点侧跨配体与跨状态证据分析。与单模型预测分析边界相邻，独立处理突变、反例、选择性和软约束，不改筛选核心。",
           "compare_report": "data/compare-last.json"
         }
-      ]
+      ],
+      "plugin": "protein-drug-design-plugin"
+    },
+    "nsfc-grant-writer": {
+      "status": "migrated",
+      "plugin": "academic-writing-plugin",
+      "source": "in-house (v0.11.0 multi-plugin split)",
+      "summary": "2026 NSFC grant proposal coaching, dual-track audit, and five-gate mock peer review"
+    },
+    "writing-workflow": {
+      "status": "migrated",
+      "plugin": "academic-writing-plugin",
+      "source": "in-house (v0.11.0 multi-plugin split)",
+      "summary": "End-to-end academic writing, review, rebuttal, and grant workflow orchestrator"
     }
   }
 }
