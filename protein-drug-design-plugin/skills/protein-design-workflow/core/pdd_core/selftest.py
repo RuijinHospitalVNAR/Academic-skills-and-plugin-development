@@ -39,8 +39,15 @@ from .selftests.test_identity import (
     _test_physical_identity_and_fingerprint_checks,
     _test_supersession_and_identity_trust,
 )
-from .selftests.test_ipsae_cli import _test_cli_cross_protocol, _test_ipsae
-from .selftests.test_msa_geometry import _test_af3_msa, _test_geometry_states
+from .selftests.test_ipsae_cli import (
+    _aggregate_rows,
+    _ipsae_expected,
+    _test_cli_cross_protocol,
+    _test_ipsae,
+    _write_full_data,
+    _write_mmcif,
+)
+from .selftests.test_msa_geometry import _af3_scenario, _test_af3_msa, _test_geometry_states
 from .selftests.test_scheduling_cache import (
     _test_dual_engine_cache,
     _test_evaluation_manifest,
