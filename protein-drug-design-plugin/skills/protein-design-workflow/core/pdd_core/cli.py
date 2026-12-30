@@ -11,9 +11,11 @@ import os
 import sys
 from typing import Any, Dict, List
 
-from . import calibration, concordance, engine_inputs, geometry, identity, labeling, plugins, pool, report, results, scheduling
+from . import (calibration, concordance, engine_inputs, geometry, identity, labeling, liabilities, plugins, pool,
+             report, results, scheduling, wetlab)
 from .paths import UnresolvedPlaceholder
 from .scenario import Scenario, ScenarioError
+from .seqio import read_candidates_rows
 
 
 def _parse_set(items: List[str]) -> Dict[str, str]:
@@ -388,6 +390,41 @@ def cmd_s1_concordance(a) -> int:
     return 0
 
 
+def cmd_liabilities(a) -> int:
+    """序列 liabilities 预扫（v0.10.2）：把两个战役各写一份的项目脚本收编为配置驱动的一个入口。"""
+    scn = _load(a)
+    try:
+        summ = liabilities.run(scn, a.candidates, a.out, reference=a.reference, wt_sequence=a.wt)
+    except (ValueError, OSError) as e:
+        raise SystemExit(str(e))
+    print(summ["summary_text"])
+    print(f"-> {a.out}/liabilities.csv | PASS 子集 {summ['n_pass_written']} 条 -> pass_candidates.csv")
+    if summ["rules_not_evaluated"]:
+        print(f"⚠️ 未评估的硬规则: {summ['rules_not_evaluated']}")
+    return 0
+
+
+def cmd_wetlab_pkg(a) -> int:
+    """湿实验基因合成打包（v0.10.2）：密码子优化 + 位点避让（双链、双密码子联合）+ QC + 清单。"""
+    scn = _load(a)
+    sitefree_on = bool(a.sitefree or a.sites)
+    sites = None
+    try:
+        if a.sites:
+            sites = wetlab.resolve_sites([x.strip() for x in a.sites.split(",") if x.strip()])
+        rows = read_candidates_rows(a.candidates)
+        table = wetlab.load_codon_table(a.codon_table) if a.codon_table else wetlab.ECOLI_CODON_FREQ
+        info = wetlab.build_package(rows, a.out, scenario_id=scn.data.get("id"), sitefree_on=sitefree_on,
+                                    sites=sites, core_column=a.core_column, core_value=a.core_value, table=table)
+    except (ValueError, OSError) as e:
+        raise SystemExit(str(e))
+    print(f"基因合成包: {info['n']} 条（核心 {info['n_core']}）| 反译 {info['n_back_translation_ok']}/{info['n']} OK | "
+          f"读框内终止 {info['n_internal_stops']} | " + (f"位点避让 {len(info['sites'])} 种酶，残余 {info['n_sitefree_residual']} 条"
+                                                        if info["sitefree"] else "未做位点避让"))
+    print(f"-> {a.out}（{', '.join(info['files'])}）")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="pdd", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -495,6 +532,24 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--csv", default=None, help="输出 concordance 表路径")
     p.add_argument("--no-guard", action="store_true", help="关闭回归守卫（默认开：strict_* 不满足 OD 同向即报错退出）")
     p.set_defaults(func=cmd_s1_concordance)
+
+    p = common(sub.add_parser("liabilities", help="序列 liabilities 预扫（零 GPU）：糖基化 / Cys 数硬剔除 + 脱酰胺等注记"))
+    p.add_argument("--candidates", required=True, help="候选 CSV / FASTA（id + sequence，其余列保留）")
+    p.add_argument("--out", required=True, help="新输出目录：liabilities.csv / pass_candidates.csv / summary.txt / liabilities.json")
+    p.add_argument("--reference", default=None, choices=["none", "wt"], help="覆盖场景 liabilities.reference（none=全序列计数；wt=只算相对 WT 新增）")
+    p.add_argument("--wt", default=None, help="覆盖 WT 序列（reference=wt 时；候选须与 WT 等长）")
+    p.set_defaults(func=cmd_liabilities)
+
+    p = common(sub.add_parser("wetlab-pkg", help="湿实验基因合成打包：密码子优化 + 位点避让 + QC + 清单"))
+    p.add_argument("--candidates", required=True, help="候选 CSV / FASTA（id + sequence；可带 tier 等附加列）")
+    p.add_argument("--out", required=True, help="新输出目录（已存在则拒绝，不覆盖旧包）")
+    p.add_argument("--sitefree", action="store_true", help="同义替换消除常见克隆位点（双链检测；单密码子无解时双密码子联合）")
+    p.add_argument("--sites", default=None, help="逗号分隔酶名（给了即开启位点避让）；默认 30 种常见克隆位点")
+    p.add_argument("--core-column", default=None, help="候选 CSV 中标记核心子集的列（该列等于 --core-value 的归入核心）")
+    p.add_argument("--core-value", default="1")
+    p.add_argument("--codon-table", default=None,
+                   help="自定义首选密码子表（CSV/TSV：amino_acid,codon；未列残基沿用默认最频密码子）——复现历史包或既定表达系统表")
+    p.set_defaults(func=cmd_wetlab_pkg)
     return ap
 
 

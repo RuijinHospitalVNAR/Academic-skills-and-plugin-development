@@ -126,6 +126,7 @@ refinement: {enabled: true, position: after_s05, partial_t: [0.1, 0.2], children
 | S4 脚本一启动即崩 | `PYTHONPATH` 指向 /data/Tools 的 py3.6 编译版，盖掉 env 内置 r387 | 不设 PYTHONPATH；conda env 内置即 r387 |
 | Mol-1 模板输入崩 | `--use_template true` 无条件要求 kalign；无 MSA 链触发 hmmsearch | mol1 env 装 `kalign3=3.3.5` + `hmmer`；每条链都带 query-only MSA |
 | 位点避让版卡死 | 两个 KpnI 单点替换互相产生新位点 | 联合替换（两处同时改） |
+| liabilities / 打包脚本都是项目一次性产物 | 判据集与两个战役相同、输入输出各异，靠人工适配 | **v0.10.2 收编为核心命令**：`pdd liabilities`（本场景 `liabilities:` 段配置；P6 的 16 条对拍全部一致）与 `pdd wetlab-pkg`（`--codon-table` 指原表可复现本包；位点避让双链检测 + 单→双密码子联合，不再手工处理）；详见 core/README |
 
 ## 6. 文件
 

@@ -138,6 +138,19 @@ hy3 = `handoff-hy3-cd3e.md` · pdd = `handoff-pdd-plugin-dev.md`
 | P2 `result_path` 为数字 / 数组 / 对象：调度成功产生补跑，验收 1/1 后 label / geometry 在 `os.path.expanduser` 抛 TypeError | 用户对照表 + `test_03_bad_path`（3/4）；核心 [6i] ③ | 坏值只留在 `cache_audit`（原值 + 行号），不进 `isolated_by_base` / `superseded`；`superseded_paths` 只收合法字符串；`load_request_map` 对清单行 `result_path` / `pae_path` / `structure_path` 非字符串给带行号诊断；`_abs_or_none` 类型守卫 |
 | P3 坏副本 `fingerprint` / `base_fingerprint` 设为 `truncated` 整批中止，而 `result_sha256` 同值只隔离副本，与新文档说明不符 | 用户对照表 + `test_05_invalid_digest`（2/3）；核心 [6i] ⑤ | 有效格式统一为 64 位十六进制：读取时两个指纹格式非法按类型异常隔离；`_judge_copies_of_verified` 只把 `_sha_ok` 的值当证据，有效且不同仍 fatal；核心 README 同步说明 |
 
+### 0m. 一次 binder 战役 P3–P6（2026-12-10 → 12-26）新增：执行层坑位
+
+| 症状 | 根因 | 处置 | 证据 |
+|---|---|---|---|
+| 一个 worker 拿到整串卡号（`GPU0,GPU1,...` 当成一个值） | 全局 `IFS=$'\n'` 后 `for card in $(echo "$CARDS" | tr ',' ' ')` 不按空格分词 | 不要改全局 IFS；`mapfile -t JOBS` 读行 + `CARDS_ARR=(${CARDS//,/ })` 拆卡号；启动后先 `nvidia-smi` 核对每进程所在卡 | MC4R VHH S3.5 放量 |
+| 一条启动命令被执行 3 次 → 2 套容器并发写 + 1 套 OOM | 远端 shell 重连重试时把含**内联 `sleep`** 的命令整段重放 | 非幂等命令：脚本先落地远端、`rssh raw` 单发、命令内不写 `sleep`；启动后立即 `ps` 核对进程数（见 §0a/0b 的重试风暴条目） | 复评 g1 收尾分摊 |
+| `sudo -S -v` 被拒 / 「sudo 验证成功」其实是缓存假阳性 | 机器的 sudo 形式不同（`echo pw \| sudo -S sh -c`）；此前成功来自 sudo 缓存 | 换机逐项复核坑位 checklist；验证一律先 `sudo -k` 再试；**sudo 密码以该机账号为准，不要按其他机器的规则推导** | 103 / 62 部署 |
+| `rssh` heredoc 不可靠、文件"传了"但没有 | heredoc 经远端 shell 二次解析；大目录漏传（引擎 data 3.3G / 公共数据 617M） | 用 `raw` 单发 + 落地脚本；传输后按清单核对文件数与大小；docker 挂载会**自动建出 root 目录**（误以为已就位） | 62 接入 |
+| GPU 100% 但 0 个 summary、MSA 静默回退线上队列 | MSA 包未传 / 路径改漏（`mc4r_unpaired_1` ≠ `mc4r_unpaired_12289` 的文件名截断笔误）；对齐工具缺失时才触发搜索 | 冒烟必须核对 summary 落盘与 MSA 命中数；路径用 glob 补全核对，不手抄；`mol pred` 模板模式需 kalign + hmmer 在 PATH | 103 首启 |
+| 引擎输出双层嵌套 `<name>/<name>/seed_*` | runner `mol pred -o <dir>/<name>` 再由调用方拼 `<name>` | 判读 / 登记脚本按 seed 去重并兼容双层；核心登记走场景 `engines.*.results` 布局声明，不靠猜 | S3.5 判读 |
+| 验收 / 登记报「全部缺失」，文件明明在解包目录里 | 归档里带了绝对路径（`tar -T` 清单是绝对路径）→ 解包根下嵌套出整条 tmp 路径，且其中含隐藏目录（如 TMPDIR=`/run/user/x/.abc`）——Python glob 的 `**` 不进入以 `.` 开头的目录 | 打包一律用相对路径（`pack_results.sh` 默认；`find` 清单在源目录内生成）；解包根下应直接是 `primary_out/`；验收前 `find <root> -name '*summary_confidence*' \| wc -l` 核对数量 | selftest_rc [C] 旧包用例（2026-12-30 复现） |
+| 泊松式「进程消失 / 退出码 0 但无产物」 | 被宿主 oomd 杀（与他人作业争内存） | 看宿主 `dmesg`/oomd 日志；迁机或错峰；完成判定认产物实数不认退出码 | 本地复评 1486/8425 |
+
 ## A. 连接与环境
 
 | 症状 | 根因 | 处置 | 出处 | 复现 |

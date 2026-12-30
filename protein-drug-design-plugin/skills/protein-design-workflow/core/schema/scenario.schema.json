@@ -502,6 +502,25 @@
       }
     },
 
+    "liabilities": {
+      "type": "object",
+      "description": "序列 liabilities 预扫口径（pdd liabilities）：糖基化基序 / Cys 数为硬剔除（可配置），脱酰胺 / 异构 / 氧化 / 断裂 / polybasic 为注记；reference=wt 时只算相对 WT 新增（点突变变体须与 WT 等长），none 为全序列计数（彼此独立的候选）。Cys 口径复用 scaffold.qc.expected_cys_count / free_cys_allowed。",
+      "additionalProperties": false,
+      "properties": {
+        "reference": {"type": "string", "enum": ["none", "wt"], "default": "none"},
+        "wt_sequence": {"type": "string", "description": "WT 参考序列（与 wt_fasta 二选一）"},
+        "wt_fasta": {"type": "string", "description": "WT 参考 FASTA（相对场景目录，取第一条）"},
+        "hard_remove": {"type": "array", "items": {"type": "string", "enum": ["glycosylation", "cys_count"]},
+                        "uniqueItems": true, "default": ["glycosylation", "cys_count"]},
+        "note_motifs": {"type": "array",
+                        "items": {"type": "string", "enum": ["NG", "NS", "DG", "DS", "oxMW", "DP", "polybasic"]},
+                        "uniqueItems": true, "default": ["NG", "NS", "DG", "DS", "oxMW", "DP", "polybasic"]},
+        "polybasic_window": {"type": "integer", "minimum": 3, "default": 5},
+        "pi_range": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 2, "maxItems": 2,
+                     "description": "pI 注记区间（越界只注记，不剔除）；null 不设"},
+        "note": {"type": "string"}
+      }
+    },
     "plugins": {
       "type": "object",
       "description": "场景特定业务逻辑的挂载点（核心不改即可扩展）",

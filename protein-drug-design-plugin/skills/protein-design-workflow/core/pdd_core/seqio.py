@@ -1,6 +1,8 @@
 """seqio — FASTA / A3M 读写与一致性校验。"""
 from __future__ import annotations
 
+import csv
+
 from typing import List, Tuple
 
 AA = set("ACDEFGHIKLMNPQRSTVWY")
@@ -54,6 +56,41 @@ def a3m_query_from_text(text: str) -> Tuple[str, int]:
 def read_a3m_query(path: str) -> Tuple[str, int]:
     with open(path, encoding="utf-8") as fh:
         return a3m_query_from_text(fh.read())
+
+
+def read_candidates_rows(path: str) -> List[Dict[str, str]]:
+    """候选表 → 逐行字典：id / sequence 两列规范化命名，**其余列原样保留**（供清单 / PASS 子集回写）。
+
+    FASTA 只有 id / sequence；CSV 的 id 列可叫 id / binder / name，序列列可叫 sequence / seq（与
+    scheduling.read_candidates 同口径）。id 为空或重复直接报错；序列用 check_protein 规范化（大写、标准氨基酸）。
+    """
+    if path.lower().endswith((".fa", ".fasta", ".faa")):
+        rows = [{"id": h.split()[0], "sequence": s} for h, s in read_fasta(path)]
+    else:
+        with open(path, encoding="utf-8-sig", newline="") as fh:
+            reader = csv.DictReader(fh)
+            fields = set(reader.fieldnames or [])
+            id_col = next((k for k in ("id", "binder", "name") if k in fields), None)
+            seq_col = next((k for k in ("sequence", "seq") if k in fields), None)
+            if not id_col or not seq_col:
+                raise ValueError("候选 CSV 必须有 id（或 binder/name）与 sequence（或 seq）列")
+            rows = []
+            for r in reader:
+                row = {k: (v if v is not None else "") for k, v in r.items()}
+                row["id"], row["sequence"] = row.pop(id_col), row.pop(seq_col)
+                rows.append(row)
+    if not rows:
+        raise ValueError("候选列表为空")
+    out, ids = [], set()
+    for row in rows:
+        name = row["id"].strip()
+        if not name or name in ids:
+            raise ValueError(f"候选 id 为空或重复: {name!r}")
+        ids.add(name)
+        row["id"] = name
+        row["sequence"] = check_protein(row["sequence"], name)
+        out.append(row)
+    return out
 
 
 def check_protein(seq: str, name: str = "sequence") -> str:
