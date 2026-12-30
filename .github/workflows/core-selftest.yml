@@ -154,7 +154,7 @@ jobs:
           python -c "import yaml; assert yaml.safe_load(open('workflow.yaml'))['stages']['target-hotspots']['skill'] == 'target-hotspot-analysis'"
 
       - name: Byte-compile core
-        run: python -m py_compile pdd.py pdd_core/*.py
+        run: python -m py_compile pdd.py pdd_core/*.py pdd_core/selftests/*.py
 
       - name: Core selftest (synthetic scenario only, no external assets)
         run: python pdd.py selftest
