@@ -5,6 +5,9 @@
 - **聚焦蛋白药物设计与靶点发现**：保留 19 项高内聚技能（7 项计算与远端执行主线 + 靶点发现与文献情报 + 实验设计与统计验证 + 研发管理与记忆）；`nature-literature-pipeline` 并入 `nature-academic-search`；`giiisp-paper-search-apis` 移入顶层 `archive/`。
 - **修复断链与体积瘦身**：`protein-design-workflow` 内置 `references/workflow.yaml` 消除装机后断链；插件体积从 48.0 MB 降至 < 4 MB。
 
+## v0.10.2 (2026-12-30)
+- **MC4R VHH 战役收编进核心**：新增 `pdd liabilities`（配置驱动可开发性筛查）与 `pdd wetlab-pkg`（E. coli 密码子优化、双链+IUPAC 限制位点单/双密码子联合避让、反译 QC 与清单）、`--set` 布尔/null 标量还原、以及 `remote-compute` 8 条实战排错经验；核心自检扩展至 [12][13][14]（22 组）。
+
 ## 版本
 
 - **v0.10.1**（2026-12-28）：**S1 双引擎同向守卫（v0.9.35 核心）+ RFD4 VHH 全级联实战经验写回 + 新增场景 `mc4r-vhh`**——① **核心新增 `pdd s1-concordance`**：`label` 是单引擎逐行打标、没有跨引擎 join，协议层「主引擎与正交引擎同向」此前从未被算法化。新子命令读两引擎 label 表（+ 官方双轴 per-design 表取 `both_strict` / `posdom_lb` / 象限）产出 `engines_concordant`（= 双引擎姿态收敛 ∧ **正交引擎象限 A**）与 tier（`strict_hi/mid/lo` 同向 / `strict_od_partial` 过池线但象限非 A / `strict_od_fail` 正交中位低于背景 / `NOT_EVALUATED` 缺数据不放行）；**回归守卫默认开**，strict_* 不满足同向即报错点名。② **schema `gates.s1` 新增 `od_pool_floor`（正交引擎设计中位池下限，取其背景 P80）与 `require_od_quadrant_a`**（场景 mc4r-vhh：0.363 / true）。③ 事故来源：MC4R VHH 战役 tier 逻辑只检主引擎 iptm/ipSAE、正交引擎只要求姿态收敛，一个正交中位落在三阴性上限的候选与两个正交象限 C 候选一路进湿实验候选，靠人工审计才拦下——本轮把门线落进核心并加 selftest [11]（守卫对事故当天的产物精确报出 29 个漏网候选）。④ SKILL §7.1 级联表补 S3.5 消融的**引擎相对化**（AF3 下 α-MSH 坍缩 0/125、Mol-1 下保持 0.905——消融绝对读数跨引擎不可比）、Mol-1 JSON 模板方言（`templatesPath` 指向 `[{mmcif, queryIndices, templateIndices}]`，免对齐但需 kalign 二进制）、S4 mean4 + 锚 8 观测 + HIGH_VAR 分层、新增 P6 可开发性 / P7 湿实验包两行（liabilities 新糖基化 hard-remove、姿态簇核查、框架逐位等式核验、密码子两版 + 位点避让联合替换）。⑤ 新增场景 `mc4r-vhh`（脱敏版，无 sequences/）：首个跑通 P6/P7 的场景，README §4 验证状态 + §5b 教训表（7 条事故→根因→修正）。核心 selftest 11 组全过；四场景 validate 通过。

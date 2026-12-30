@@ -28,6 +28,8 @@ core/
     ├── calibration.py         S0.0 阈值推导 + 阈值表元数据核验（status / accepted）
     ├── labeling.py            按候选归并打标签（DROP / REVIEW / PASS / INCOMPLETE + S1 单引擎三列）
     ├── concordance.py         S1 双引擎同向判定（v0.9.35）：跨引擎 join → engines_concordant / tier + 回归守卫
+    ├── liabilities.py         序列 liabilities 预扫（v0.10.2）：糖基化 / Cys 数硬剔除 + 脱酰胺等注记（WT 相对 / 全序列）
+    ├── wetlab.py              湿实验基因合成打包（v0.10.2）：最频密码子 + 位点避让（双链 / 双密码子）+ QC + 清单
     ├── geometry.py            几何硬门判定（PASS / FAIL / PENDING / INCOMPLETE）
     ├── pool.py                生成结果候选池（谱系去重、检查点并集）
     ├── report.py              markdown 报告
@@ -58,6 +60,9 @@ python3 $CORE/pdd.py geometry       --scenario $S --root <引擎输出根> [--en
 python3 $CORE/pdd.py pool           --scenario $S --gen-dir <生成输出> --out <池目录> [--protocol s1] [--engines primary,orthogonal]
 python3 $CORE/pdd.py s1-concordance --scenario $S --primary-csv <主引擎 label.csv> --orthogonal-csv <正交引擎 label.csv> \
                                     [--dualaxis-csv <官方双轴 per-design.csv>] [--csv <输出>] [--no-guard]
+python3 $CORE/pdd.py liabilities    --scenario $S --candidates <FASTA|CSV> --out DIR [--reference none|wt] [--wt SEQ]
+python3 $CORE/pdd.py wetlab-pkg     --scenario $S --candidates <FASTA|CSV> --out DIR [--sitefree] [--sites EcoRI,KpnI,...]
+                                    [--codon-table <amino_acid,codon CSV>] [--core-column COL --core-value 1]
 python3 $CORE/pdd.py selftest
 ```
 
@@ -67,7 +72,8 @@ scenario.yaml = 接受）→ `schedule` →（跑引擎）→ `cache` → `sched
 
 退出码：`calibrate` 在对照 seed 数不足时返回 2（阈值表 `status=provisional`）；`cache` 没有可登记项返回 2；
 `label` 整批没有可打标的结果返回 1（`--csv` 只写表头，旧文件被覆盖）；`geometry` 没有可用记录返回 1
-（空表覆盖旧报告）；`validate`/`build-controls`/`label` 校验失败返回 1。
+（空表覆盖旧报告）；`validate`/`build-controls`/`label` 校验失败返回 1；`liabilities` / `wetlab-pkg` 的输出目录已存在、
+候选表缺列或 id 重复、`--sites` 未知酶名、`--codon-table` 非法 → 退出 1 并说明原因。
 
 ## 提交前去重、结果复用与按需补种子
 
@@ -392,6 +398,42 @@ tier: strict_od_fail    pose_converged ∧ od_pool is False          → OD 读�
 
 跨引擎纪律不变：两引擎 ipTM **标度不同**，od_pool_floor 必须由 OD 自己的同分布校准给出（P0.3 判别力），不得套主引擎的线。
 
+## 序列 liabilities 预扫（v0.10.2，2026-12-28）
+
+一次 GPCR 激动剂 binder 战役的 P6 把同一套「糖基化 / 游离 Cys 硬剔除 + 脱酰胺 / 异构 / 氧化注记 + pI」扫描在两个战役里
+各写了一份项目脚本（一份按共同 WT 算「新增」，一份因候选彼此独立只能全序列计数）。核心把它收编成**配置驱动**的入口
+`pdd liabilities`，差异全部在场景 `liabilities:` 段，核心不含场景 token：
+
+| 项 | 规则 |
+|---|---|
+| `hard_remove` | `glycosylation`：N-X-S/T（X≠P）；`cys_count`：Cys 数 ≠ `scaffold.qc.expected_cys_count`——少于 = 二硫残缺 → REMOVE；多于 = 游离 Cys，`free_cys_allowed=false` → REMOVE，`true` → 只注记；expected 未设 → 该规则**明确不评估**（summary 写出） |
+| `reference` | `none` = 全序列计数（彼此独立的候选）；`wt` = 只算相对 WT 新增（同位置 WT 已有的不算），候选须与 WT **等长**（点突变变体），不等长直接报错、不猜比对；WT 由 `wt_sequence` 或 `wt_fasta`（场景相对路径）二选一给出 |
+| `note_motifs` | NG / NS 脱酰胺、DG / DS 异构、oxMW 氧化位点、DP 断裂、polybasic（连续 ≥ `polybasic_window` 个 K/R/H）——注记级不剔除；`wt` 模式只记新增 |
+| pI / MW | Biopython 可用时计算（缺失时明确写出未计算）；`pi_range` 越界只注记 |
+
+输出：`liabilities.csv`（逐候选 verdict / remove_cause / 各基序位置 / pI / MW / notes）、`pass_candidates.csv`（PASS 子集，
+**候选 CSV 原列保留**，可直接喂 `schedule` / `wetlab-pkg`）、`summary.txt`、`liabilities.json`。命令行 `--reference` /
+`--wt` 只覆盖本次配置副本，**不改场景对象**。
+
+## 湿实验基因合成打包（v0.10.2，2026-12-28）
+
+`pdd wetlab-pkg` 把 P7 的打包脚本收编为通用命令：候选蛋白 → 宿主密码子优化核酸（默认 E. coli K12 逐残基**最频密码子**）+
+可选限制位点避让 + QC + 清单。输出目录必须尚不存在（不覆盖已下单的包）。
+
+| 项 | 口径 |
+|---|---|
+| QC（恒在） | 反译 == 原蛋白（标准库实现，自检与 `Bio.Seq.translate` 对拍）、读框内无终止密码子、**不添加**起始 ATG / 终止 / 标签 / 信号肽（蛋白自身首残基为 M 时核酸自然以 ATG 起始，记 `starts_with_atg`）、GC% 与极端窗口（20 nt，>70% / <30%） |
+| `--codon-table` | 自定义首选密码子表（`amino_acid,codon` CSV/TSV，未列残基沿用默认）——复现历史包（不同表下 A/Q 的最频密码子不同：GCT/CAA vs GCC/CAG）或既定表达系统表 |
+| `--sitefree` / `--sites` | 同义替换消除克隆位点（默认 30 种常见酶；酶名解析走 `Bio.Restriction`，无 Biopython 时用内置表）。识别位点按**双链**检测（正向 + 反向互补；回文同位只记一次 `=`），简并位点按 IUPAC 展开——只做 `dna.find(site)` 会漏掉反向取向与非回文 Type IIS 酶的位点 |
+| 避让算法 | 逐个位点迭代到不动点；接受条件 = 该位点消失 ∧ 不引入新酶名 ∧ 总命中数严格减少；单密码子同义替换无解（修一处会在相邻密码子处造出新位点）时自动升级为**双密码子联合搜索**（覆盖密码子 ±1 邻域）；两者都无解 → 记残余、继续下一个，残余位点如实写进清单 |
+| `--core-column` / `--core-value` | 候选 CSV 中标记核心子集的列（如 `tier`/`p7_core`）→ 额外产出 `CORE_*.fasta` |
+| 输出 | `protein/<id>.fasta`、`dna/<id>_ecoli.fasta`、`dna/<id>_ecoli_sitefree.fasta`、`ALL_*` / `CORE_*` 合并 FASTA、`MANIFEST.csv` / `MANIFEST.md`（每条改动位置、残余位点、QC 列）、`wetlab_pkg.json`；候选 CSV 的附加列（tier / family / 读数）原样进清单 |
+
+**`--set` 整值占位符还原标量**（v0.10.2）：字符串恰好只含一个占位符（`require_od_quadrant_a: "<FLAG>"`）时，`--set FLAG=false`
+解析为布尔 `False`（`true` / `false` / `yes` / `no` / `on` / `off`，`null` / `none` / `~` → None）；嵌在更长字符串里的占位符仍是
+纯字符串替换；数字不转换（阈值应走校准）。修复前 `--set FLAG=false` 得到字符串 "false"，下游 `bool("false")` 为真——布尔开关
+根本无法用 `--set` 覆盖。
+
 ## 接口置信度 ipSAE（可选第二轴，v0.9.12）
 
 ipTM 是叠合后的界面位置置信度；ipSAE（Dunbrack Lab）直接用 PAE、按界面残基数做 d0 归一，对「结合区域是否被
@@ -558,6 +600,7 @@ ipTM 是叠合后的界面位置置信度；ipSAE（Dunbrack Lab）直接用 PAE
 | 阳性对照缺失 | 报错（schema 允许无阳性，但 §7.6 要求注记降级路径） |
 | 对照 `seed_list_protocols` / `seed_list_by_protocol` 引用的协议必须存在；seeds 不重复、不少于 `n_seeds` | 防对照 seeds 悬空 |
 | `dedup_by=binder_sequence` 需要 `inputs_glob` | 去重需要序列来源 |
+| `liabilities.reference=wt` 须给且只给一个 WT 来源；`wt_fasta` 存在；`reference=none` 不得再给 WT；`pi_range` min < max | 相对 WT 口径只在 wt 模式生效（v0.10.2） |
 | `gates.*.source=s00` 但背景为空 | 矛盾 |
 | `geometry.reference.structure` 存在 | 防悬空参照 |
 | `scaffold.qc.cys_pair_check=true` 至少给一条判据 | 防空判据 |
@@ -588,6 +631,8 @@ ipTM 是叠合后的界面位置置信度；ipSAE（Dunbrack Lab）直接用 PAE
 | S0.0 阈值推导 | 既有 `s00_calibrate.py`（真实结果） | `duplicate_policy=keep_first` + `dedup_scope=stratum` 下，背景 n、各层 n 与中位、合并中位、seed SD、三个对照中位**逐值一致**；四个门差 0.001–0.002，根因是层内重复序列的保留顺序（既有脚本用 glob 顺序、核心用排序顺序）——即旧口径本身顺序相关 |
 | 候选池 | 既有 `build_final_pool.py`（真实生成输出） | `require_early_rollout=true` + `dedup_by=none` 下 **74/74 条逐行一致**（id/来源/源 id/序列/reward/谱系）；默认口径（方案 A 字面定义）多 1 条「只在终点出现的幸存谱系」 |
 | 几何 | 手工核对过的三元输出 | 受体叠合 RMSD、binder CA RMSD、接触数、链间最小距与手工计算一致；并据此更正了一处历史口径（见场景 README） |
+| liabilities（v0.10.2） | 战役 P6 的项目脚本 `c3_liabilities_scan_vhh.py`（真实 15 候选 + 阳性参照） | 16 条 verdict / 糖基化位点 / 注记基序集合 / pI（8.62–9.74）**全部一致**：13 PASS / 3 REMOVE（N52 NSS、N28 NIS、N100 NSS） |
+| wetlab-pkg（v0.10.2） | 战役 P7 的 `p7_wetlab_pkg.py` + `p7_sitefree.py`（最终 9 候选） | 用 `--codon-table` 指定项目原表时最频密码子 DNA **9/9 逐字节一致**；位点避让改动数 2–4 条 / 候选、残余 0，与项目结果同数或更少（核心按双链 + 简并检测接受，个别密码子选择不同；项目脚本在一条上留有 `@352 G/T->alt` 的残余记号，核心无）。项目原表 A/Q 与频率表最频不同（GCT/CAA vs GCC/CAG），默认按频率表 |
 | AF3 MSA 内联 | 项目历史 AF3 输入（内联形式） + 部署源码 `folding_input.py` | 重建的靶点 MSA 正文与历史输入、源 a3m 三者逐字节一致；官方解析逻辑按原文使用内联正文，`unpairedMsa`/`unpairedMsaPath` 互斥 |
 
 ## 已知限制

@@ -1077,8 +1077,11 @@ def group_e2e(tmp: str) -> None:
     shutil.copytree(remote, slim)
     for f in slim.rglob("*_full_data_sample_0.json"):
         os.remove(f)
+    # 文件清单用**相对路径**（与 pack_results.sh 一致）：绝对路径会让 tar 把整条绝对路径打进归档，解包后在根下
+    # 嵌套出 tmp/…/remote_slim/ 一串目录；若其中含隐藏目录（如 TMPDIR=/run/user/x/.abc），Python glob 的 `**`
+    # 不会进入隐藏目录 → 验收 / 登记全部扫不到（本机复现于 2026-12-30，与代码无关的环境敏感）
     old_list = os.path.join(tmp, "old_filelist.txt")
-    subprocess.run(f"find {slim} \\( -name '*_sample_*.cif' -o -name '*summary_confidence_sample_*.json' \\) > {old_list}",
+    subprocess.run(f"cd {slim} && find primary_out \\( -name '*_sample_*.cif' -o -name '*summary_confidence_sample_*.json' \\) > {old_list}",
                    shell=True, check=True)
     old = os.path.join(tmp, "old.tar.zst")
     subprocess.run(f"tar -C {slim} -cf - -T {old_list} | zstd -3 -T0 -q > {old}", shell=True, check=True,

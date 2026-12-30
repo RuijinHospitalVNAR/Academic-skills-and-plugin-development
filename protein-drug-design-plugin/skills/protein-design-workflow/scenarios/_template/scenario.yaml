@@ -188,6 +188,17 @@ refinement:
   partial_t: [0.1, 0.2]
   children_per_parent: [3, 4]
 
+# ---------- 序列 liabilities 预扫（pdd liabilities，零 GPU；v0.10.2） ----------
+# 彼此独立的候选用 reference: none（全序列计数）；亲和力成熟等与 WT 等长的点突变变体用 reference: wt（只算新增）
+liabilities:
+  reference: none             # none | wt
+  # wt_sequence: EVQLLESGGGLVQPGGSLRLSCAASGFTF...   # 与 wt_fasta 二选一（reference=wt 时必给其一）
+  # wt_fasta: wt.fasta
+  hard_remove: [glycosylation, cys_count]   # 糖基化基序 N-X-S/T；Cys 数按 scaffold.qc.expected_cys_count / free_cys_allowed
+  note_motifs: [NG, NS, DG, DS, oxMW, DP, polybasic]   # 注记级，不剔除
+  polybasic_window: 5
+  pi_range: null              # 例：[6.5, 9.5]——越界只注记
+
 # ---------- 场景特定业务逻辑 ----------
 plugins: {}                  # 例：{metrics_module: metrics.py}
 extras: {}                   # 核心不执行的场景声明（专有阶段、赛规、交付要求…）

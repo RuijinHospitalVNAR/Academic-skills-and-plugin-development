@@ -348,6 +348,15 @@ refinement:
     （fraction_steps 0.10/0.20，勿填进 partial_t_backbone/latent）与 family 字段 +
     s05_labels/pd_manifest/family_table 三脚本（VNAR 线同待办）。游离 Cys 亲本不进精修。
 
+# ---------- 序列 liabilities 预扫（pdd liabilities，零 GPU；2026-12-26 P6 → v0.10.2 收编） ----------
+liabilities:
+  reference: none             # 候选彼此独立（无共同 WT）→ 全序列计数；亲和力成熟等与 WT 等长的点突变变体才用 wt
+  hard_remove: [glycosylation, cys_count]   # N-X-S/T 糖基化；Cys 数按 scaffold.qc.expected_cys_count=2（P6 实测 3/15 新糖基化 REMOVE）
+  note_motifs: [NG, NS, DG, DS, oxMW, DP, polybasic]
+  polybasic_window: 5
+  pi_range: null              # P6 实测 pI 8.62–9.74 全部正常；需要注记区间时可设 [6.5, 9.5]
+  note: '2026-12-26 P6 用项目脚本 c3_liabilities_scan_vhh.py 预扫（15 候选 + pN162）；v0.10.2 核心对拍 16/16 一致后收编。正式 MHC-II 免疫原性评估（NetMHCIIpan/IEDB）不在本扫描范围，湿实验前另行完成。'
+
 plugins: {}
 
 extras:

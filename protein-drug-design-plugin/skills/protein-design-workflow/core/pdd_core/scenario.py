@@ -237,6 +237,19 @@ class Scenario:
             elif (qc.get("cys_pairs_required") is not None and qc.get("expected_cys_count") is not None
                   and 2 * int(qc["cys_pairs_required"]) > int(qc["expected_cys_count"])):
                 errs.append("scaffold.qc: cys_pairs_required×2 不能超过 expected_cys_count")
+        # 序列 liabilities 预扫口径自洽（v0.10.2）：reference=wt 必须给且只给一个 WT 来源；文件须存在
+        liab = d.get("liabilities") or {}
+        if liab.get("reference") == "wt":
+            has_seq, has_fa = bool(liab.get("wt_sequence")), bool(liab.get("wt_fasta"))
+            if has_seq == has_fa:
+                errs.append("liabilities.reference=wt 需要 liabilities.wt_sequence 或 liabilities.wt_fasta 中的一个（不能都给或都不给）")
+            if has_fa and not os.path.isfile(self.abspath(liab["wt_fasta"])):
+                errs.append(f"liabilities.wt_fasta 不存在: {self.abspath(liab['wt_fasta'])}")
+        if liab and liab.get("reference") != "wt" and (liab.get("wt_sequence") or liab.get("wt_fasta")):
+            errs.append("liabilities.reference=none 时不应再给 wt_sequence / wt_fasta（相对 WT 口径只在 reference=wt 下生效）")
+        rng = liab.get("pi_range") if isinstance(liab, dict) else None
+        if rng and not (float(rng[0]) < float(rng[1])):
+            errs.append("liabilities.pi_range 需满足 [min, max] 且 min < max")
         # 靶点 MSA 记录数与声明一致（防陈旧配置）
         msa = d["target"].get("msa") or {}
         if msa.get("path") and msa.get("kind") != "none" and msa.get("n_seqs") is not None:
