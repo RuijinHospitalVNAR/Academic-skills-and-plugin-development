@@ -49,7 +49,18 @@ license: MIT
 - 配图与技术路线图：概念机制图、技术路线总图、预实验多面板组图转交姐妹仓库 `Scientific-Figure-Skills`（`draw-nature-figures`）。
 - 通用英文/国际基金（NIH Specific Aims / NSF / 开题报告）：转交 `nature-proposal-writer`。
 
-## 5. 按需加载参考文档
+## 5. 自动化形式自查脚本与示例
+
+本技能自带零依赖形式与文风预检脚本 [`scripts/nsfc_audit.py`](scripts/nsfc_audit.py)（检查 2026 官方固定提纲标题、400 字摘要上限、30 页篇幅估算、未核实占位符、夸大禁词与口语化表达）：
+
+```bash
+python3 scripts/nsfc_audit.py <draft.md> --grant-type youth-c   # 或 general / talent / major
+python3 scripts/nsfc_audit.py examples/biomed-vhh-example.md --grant-type youth-c --json
+```
+
+脱敏示范本子见 [`examples/biomed-vhh-example.md`](examples/biomed-vhh-example.md)。
+
+## 6. 按需加载参考文档
 
 | 文档 | 内容与加载时机 |
 |---|---|

@@ -515,6 +515,8 @@
         "note_motifs": {"type": "array",
                         "items": {"type": "string", "enum": ["NG", "NS", "DG", "DS", "oxMW", "DP", "polybasic"]},
                         "uniqueItems": true, "default": ["NG", "NS", "DG", "DS", "oxMW", "DP", "polybasic"]},
+        "polybasic_chars": {"type": "string", "enum": ["KRH", "KR"], "default": "KRH",
+                            "description": "polybasic 窗口计入的碱性残基集合（默认 KRH；设为 KR 可排除生理 pH 7.4 下中性为主的 His）"},
         "polybasic_window": {"type": "integer", "minimum": 3, "default": 5},
         "pi_range": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 2, "maxItems": 2,
                      "description": "pI 注记区间（越界只注记，不剔除）；null 不设"},

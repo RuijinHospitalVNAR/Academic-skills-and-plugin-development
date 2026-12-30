@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import pathlib
 import sys
@@ -48,6 +49,13 @@ DECISION_CONTRACT = {
 
 
 def _read_json(path: pathlib.Path) -> dict:
+    if not path.exists():
+        gz = path.with_name(path.name + ".gz")
+        if gz.exists():
+            path = gz
+    if path.suffix == ".gz":
+        with gzip.open(path, "rt", encoding="utf-8") as fh:
+            return json.load(fh)
     return json.loads(path.read_text(encoding="utf-8"))
 
 

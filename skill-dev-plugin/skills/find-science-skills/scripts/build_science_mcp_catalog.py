@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import gzip
 import json
 import pathlib
 import re
@@ -16,6 +17,13 @@ LOCAL_PATH_PATTERN = re.compile(r"(?:[A-Za-z]:\\Users\\|/Users/|/home/)[^\s\"']+
 
 
 def _read_json(path: pathlib.Path) -> dict:
+    if not path.exists():
+        gz = path.with_name(path.name + ".gz")
+        if gz.exists():
+            path = gz
+    if path.suffix == ".gz":
+        with gzip.open(path, "rt", encoding="utf-8") as fh:
+            return json.load(fh)
     return json.loads(path.read_text(encoding="utf-8"))
 
 

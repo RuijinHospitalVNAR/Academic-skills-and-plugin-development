@@ -413,9 +413,10 @@ def cmd_wetlab_pkg(a) -> int:
         if a.sites:
             sites = wetlab.resolve_sites([x.strip() for x in a.sites.split(",") if x.strip()])
         rows = read_candidates_rows(a.candidates)
-        table = wetlab.load_codon_table(a.codon_table) if a.codon_table else wetlab.ECOLI_CODON_FREQ
+        host = getattr(a, "host", "ecoli") or "ecoli"
+        table = wetlab.load_codon_table(a.codon_table) if a.codon_table else wetlab.HOST_TABLES[host]
         info = wetlab.build_package(rows, a.out, scenario_id=scn.data.get("id"), sitefree_on=sitefree_on,
-                                    sites=sites, core_column=a.core_column, core_value=a.core_value, table=table)
+                                    sites=sites, core_column=a.core_column, core_value=a.core_value, table=table, host=host)
     except (ValueError, OSError) as e:
         raise SystemExit(str(e))
     print(f"基因合成包: {info['n']} 条（核心 {info['n_core']}）| 反译 {info['n_back_translation_ok']}/{info['n']} OK | "
@@ -547,6 +548,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--sites", default=None, help="逗号分隔酶名（给了即开启位点避让）；默认 30 种常见克隆位点")
     p.add_argument("--core-column", default=None, help="候选 CSV 中标记核心子集的列（该列等于 --core-value 的归入核心）")
     p.add_argument("--core-value", default="1")
+    p.add_argument("--host", default="ecoli", choices=["ecoli", "human"],
+                   help="表达宿主密码子表（ecoli=E. coli K12，human=Homo sapiens HEK293/CHO；被 --codon-table 覆盖）")
     p.add_argument("--codon-table", default=None,
                    help="自定义首选密码子表（CSV/TSV：amino_acid,codon；未列残基沿用默认最频密码子）——复现历史包或既定表达系统表")
     p.set_defaults(func=cmd_wetlab_pkg)
