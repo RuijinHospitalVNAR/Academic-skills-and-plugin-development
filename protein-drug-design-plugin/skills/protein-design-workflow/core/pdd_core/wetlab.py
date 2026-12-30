@@ -33,7 +33,26 @@ ECOLI_CODON_FREQ: Dict[str, Dict[str, float]] = {
     "S": {"TCT": 16.3, "AGC": 15.6, "TCC": 14.6, "TCG": 8.7, "AGT": 7.3, "TCA": 7.0}, "T": {"ACC": 23.6, "ACT": 12.4, "ACG": 10.8, "ACA": 6.5},
     "W": {"TGG": 13.0}, "Y": {"TAT": 19.8, "TAC": 15.0}, "V": {"GTG": 24.6, "GTT": 18.8, "GTC": 14.2, "GTA": 9.5},
 }
+# Homo sapiens 密码子使用频率（每 1000；Kazusa CodonUsage 标准值，适用于 HEK293/CHO 等哺乳动物表达系统）
+HUMAN_CODON_FREQ: Dict[str, Dict[str, float]] = {
+    "A": {"GCC": 27.7, "GCT": 18.4, "GCA": 15.8, "GCG": 7.4}, "R": {"AGA": 12.2, "AGG": 12.0, "CGG": 11.4, "CGC": 10.4, "CGA": 6.2, "CGT": 4.5},
+    "N": {"AAC": 19.1, "AAT": 17.0}, "D": {"GAC": 25.1, "GAT": 21.8}, "C": {"TGC": 12.6, "TGT": 10.6}, "Q": {"CAG": 34.2, "CAA": 12.3},
+    "E": {"GAG": 39.6, "GAA": 29.0}, "G": {"GGC": 22.2, "GGA": 16.5, "GGG": 16.5, "GGT": 10.8}, "H": {"CAC": 15.1, "CAT": 10.9},
+    "I": {"ATC": 20.8, "ATT": 16.0, "ATA": 7.5}, "L": {"CTG": 39.6, "CTC": 19.6, "CTT": 13.2, "TTG": 12.9, "CTA": 7.2, "TTA": 7.7},
+    "K": {"AAG": 31.9, "AAA": 24.4}, "M": {"ATG": 22.0}, "F": {"TTC": 20.3, "TTT": 17.6}, "P": {"CCC": 19.8, "CCT": 17.5, "CCA": 16.9, "CCG": 6.9},
+    "S": {"AGC": 19.5, "TCC": 17.7, "TCT": 15.2, "AGT": 12.1, "TCA": 12.2, "TCG": 4.4}, "T": {"ACC": 18.9, "ACA": 15.1, "ACT": 13.1, "ACG": 6.1},
+    "W": {"TGG": 13.2}, "Y": {"TAC": 15.3, "TAT": 12.2}, "V": {"GTG": 28.1, "GTC": 14.5, "GTT": 11.0, "GTA": 7.1},
+}
+HOST_TABLES: Dict[str, Dict[str, Dict[str, float]]] = {
+    "ecoli": ECOLI_CODON_FREQ,
+    "human": HUMAN_CODON_FREQ,
+}
 STOPS = ("TAA", "TAG", "TGA")
+
+
+def find_homopolymers(dna: str, min_run: int = 6) -> List[Tuple[int, str]]:
+    """检测连续 ≥min_run bp 的同碱基重复（如 AAAAAA / GGGGGG），返回 [(1-based 位置, 序列)]。"""
+    return [(m.start() + 1, m.group(0)) for m in re.finditer(r"([ACGT])\1{" + str(min_run - 1) + r",}", dna.upper())]
 # 常见克隆位点（识别序列经 Bio.Restriction 核对；简并位按 IUPAC 写）
 COMMON_SITES: Dict[str, str] = {
     "EcoRI": "GAATTC", "BamHI": "GGATCC", "NcoI": "CCATGG", "XhoI": "CTCGAG", "NdeI": "CATATG", "HindIII": "AAGCTT",
@@ -251,7 +270,8 @@ def sitefree(protein: str, dna: str, sites: Dict[str, str], *,
 def build_package(candidates: List[Dict[str, str]], out_dir: str, *, scenario_id: Optional[str] = None,
                   sitefree_on: bool = False, sites: Optional[Dict[str, str]] = None,
                   core_column: Optional[str] = None, core_value: str = "1",
-                  table: Dict[str, Dict[str, float]] = ECOLI_CODON_FREQ) -> Dict[str, Any]:
+                  table: Dict[str, Dict[str, float]] = ECOLI_CODON_FREQ,
+                  host: str = "ecoli") -> Dict[str, Any]:
     """写包：protein/ dna/ 合并 FASTA + MANIFEST.csv/.md + wetlab_pkg.json。out_dir 必须尚不存在。"""
     if os.path.exists(out_dir):
         raise ValueError(f"输出目录已存在: {out_dir}——基因合成包不覆盖旧包（避免下单版本混淆），请换新目录")
@@ -269,8 +289,10 @@ def build_package(candidates: List[Dict[str, str]], out_dir: str, *, scenario_id
             raise ValueError(f"{cid}: 反译与原蛋白不一致（{back} ≠ {protein}）")
         stops = [i // 3 + 1 for i in range(0, len(dna), 3) if dna[i:i + 3] in STOPS]
         gc, hot, cold = gc_fraction(dna), *gc_windows(dna)
+        homos = find_homopolymers(dna)
         row: Dict[str, Any] = {"id": cid, "length_aa": len(protein), "nt": len(dna),
                                "gc_pct": round(gc * 100, 1), "gc_hot_windows": len(hot), "gc_cold_windows": len(cold),
+                               "homopolymers": ";".join(f"{p}:{s}" for p, s in homos) or "-",
                                "internal_stops": len(stops), "starts_with_atg": int(dna.startswith("ATG")),
                                "protein_seq": protein, "dna_ecoli": dna, "back_translation_ok": 1}
         if sitefree_on:
@@ -278,7 +300,9 @@ def build_package(candidates: List[Dict[str, str]], out_dir: str, *, scenario_id
             if translate(sf_dna, table) != protein:
                 raise ValueError(f"{cid}: 位点避让后反译与原蛋白不一致")
             sgc = gc_fraction(sf_dna)
+            sf_homos = find_homopolymers(sf_dna)
             row.update({"sitefree_dna": sf_dna, "sitefree_gc": round(sgc * 100, 1),
+                        "sitefree_homopolymers": ";".join(f"{p}:{s}" for p, s in sf_homos) or "-",
                         "sitefree_n_changes": len(changes),
                         "sitefree_changes": ";".join(f"{p}:{a}{c}>{n}" for p, a, c, n in changes) or "-",
                         "sitefree_residual": ",".join(f"{n}@{p}{s}" for n, p, s in residual) or "-",
@@ -291,11 +315,12 @@ def build_package(candidates: List[Dict[str, str]], out_dir: str, *, scenario_id
         manifest.append(row)
         with open(os.path.join(out_dir, "protein", f"{cid}.fasta"), "w", encoding="utf-8") as fh:
             fh.write(f">{cid} | {len(protein)} aa | back-translation verified\n{protein}\n")
+        host_label = "Homo sapiens (HEK293/CHO)" if host == "human" else "E.coli K12"
         with open(os.path.join(out_dir, "dna", f"{cid}_ecoli.fasta"), "w", encoding="utf-8") as fh:
-            fh.write(f">{cid} | E.coli K12 codon-optimized | {len(dna)} nt | no start/stop/tag | GC={row['gc_pct']}%\n{dna}\n")
+            fh.write(f">{cid} | {host_label} codon-optimized | {len(dna)} nt | no start/stop/tag | GC={row['gc_pct']}%\n{dna}\n")
         if sitefree_on:
             with open(os.path.join(out_dir, "dna", f"{cid}_ecoli_sitefree.fasta"), "w", encoding="utf-8") as fh:
-                fh.write(f">{cid} | E.coli K12 | common cloning sites removed | {len(row['sitefree_dna'])} nt | "
+                fh.write(f">{cid} | {host_label} | common cloning sites removed | {len(row['sitefree_dna'])} nt | "
                          f"GC={row['sitefree_gc']}% | residual={row['sitefree_residual']}\n{row['sitefree_dna']}\n")
 
     def merged(name: str, key: str, core_only: bool) -> Optional[str]:
@@ -326,25 +351,26 @@ def build_package(candidates: List[Dict[str, str]], out_dir: str, *, scenario_id
         w.writerows(manifest)
     n_core = sum(m["core"] for m in manifest)
     md = [f"# 基因合成打包清单 — {scenario_id or '-'}", "",
-          f"- 候选 {len(manifest)} 条（核心 {n_core}）；蛋白 = 天然序列（无标签 / 无信号肽），核酸 = 逐残基最频密码子优化",
-          "- QC 恒在：反译 == 原蛋白、读框内无终止密码子、不添加起始 ATG / 终止 / 标签、GC% 与极端窗口（>70% / <30%，20 nt）",
+          f"- 候选 {len(manifest)} 条（核心 {n_core}）；宿主 = {host}；蛋白 = 天然序列（无标签 / 无信号肽），核酸 = 逐残基最频密码子优化",
+          "- QC 恒在：反译 == 原蛋白、读框内无终止密码子、不添加起始 ATG / 终止 / 标签、GC% 与极端窗口（>70% / <30%，20 nt）、连续同碱基（≥6 bp）预警",
           (f"- 位点避让：{len(sites)} 种常见克隆位点（双链检测）；残余位点如实列出，下单前请按实际质粒框架复核"
            if sitefree_on else "- 未做位点避让（--sitefree 开启）"), "",
-          "| 候选 | 核心 | aa | nt | GC% | 极端窗口(高/低) | 内部终止 | 起始 ATG | " + ("避让改动 | 残余位点 | " if sitefree_on else "")
-          + "反译 |", "|---|---|---:|---:|---:|---|---:|---:|" + ("---:|---|" if sitefree_on else "") + "---|"]
+          "| 候选 | 核心 | aa | nt | GC% | 极端窗口(高/低) | 同碱基≥6bp | 内部终止 | 起始 ATG | " + ("避让改动 | 残余位点 | " if sitefree_on else "")
+          + "反译 |", "|---|---|---:|---:|---:|---|---|---:|---:|" + ("---:|---|" if sitefree_on else "") + "---|"]
     for m in manifest:
         md.append(f"| {m['id']} | {'★' if m['core'] else ''} | {m['length_aa']} | {m['nt']} | {m['gc_pct']} | "
-                  f"{m['gc_hot_windows']}/{m['gc_cold_windows']} | {m['internal_stops']} | {m['starts_with_atg']} | "
+                  f"{m['gc_hot_windows']}/{m['gc_cold_windows']} | {m['homopolymers']} | {m['internal_stops']} | {m['starts_with_atg']} | "
                   + (f"{m['sitefree_n_changes']} | {m['sitefree_residual']} | " if sitefree_on else "")
                   + f"{'OK' if m['back_translation_ok'] else 'FAIL'} |")
     with open(os.path.join(out_dir, "MANIFEST.md"), "w", encoding="utf-8") as fh:
         fh.write("\n".join(md) + "\n")
-    info = {"scenario": scenario_id, "n": len(manifest), "n_core": n_core, "sitefree": sitefree_on,
+    info = {"scenario": scenario_id, "host": host, "n": len(manifest), "n_core": n_core, "sitefree": sitefree_on,
             "sites": sorted(sites) if sitefree_on else [], "files": [f for f in files if f] + ["MANIFEST.csv", "MANIFEST.md"],
             "n_internal_stops": sum(m["internal_stops"] for m in manifest),
+            "n_homopolymer_warn": sum(1 for m in manifest if m["homopolymers"] != "-"),
             "n_back_translation_ok": sum(m["back_translation_ok"] for m in manifest),
             "n_sitefree_residual": sum(1 for m in manifest if sitefree_on and m["sitefree_residual"] != "-"),
-            "codon_table": "E. coli K12 (most frequent per residue)"}
+            "codon_table": "Homo sapiens (most frequent per residue)" if host == "human" else "E. coli K12 (most frequent per residue)"}
     with open(os.path.join(out_dir, "wetlab_pkg.json"), "w", encoding="utf-8") as fh:
         json.dump(info, fh, ensure_ascii=False, indent=2)
         fh.write("\n")

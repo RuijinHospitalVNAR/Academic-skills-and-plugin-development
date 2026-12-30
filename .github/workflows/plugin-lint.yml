@@ -21,6 +21,20 @@ jobs:
       - name: Run multi-plugin lint
         run: python -B scripts/plugin-lint.py
 
+      - name: Run offline unit tests across academic-writing-plugin
+        run: |
+          python -B -m unittest discover -s academic-writing-plugin/skills/nsfc-grant-writer/tests -v
+          python -B -m unittest discover -s academic-writing-plugin/skills/nature-citation/tests
+          python -B -m unittest discover -s academic-writing-plugin/skills/nature-paper-card/tests
+          python -B -m unittest discover -s academic-writing-plugin/skills/nature-response/tests
+          python -B -m unittest discover -s academic-writing-plugin/skills/nature-shared/tests
+
+      - name: Verify find-science-skills gzipped catalog loading
+        run: |
+          python -B skill-dev-plugin/skills/find-science-skills/scripts/filter_science_skills.py --list-dimensions > /dev/null
+          python -B skill-dev-plugin/skills/find-science-skills/scripts/filter_science_resources.py --list-dimensions > /dev/null
+          echo "OK: gzipped science catalogs loaded cleanly"
+
       - name: Verify top-level installer smoke test
         run: |
           TMP_HOME=$(mktemp -d)

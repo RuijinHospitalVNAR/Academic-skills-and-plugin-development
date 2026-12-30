@@ -48,9 +48,10 @@ def dipeptide_sites(seq: str, a: str, b: str) -> List[int]:
     return [i + 1 for i in range(len(seq) - 1) if seq[i] == a and seq[i + 1] == b]
 
 
-def polybasic_sites(seq: str, k: int = 5) -> List[Tuple[int, str]]:
+def polybasic_sites(seq: str, k: int = 5, chars: str = "KRH") -> List[Tuple[int, str]]:
+    allowed = set(chars)
     return [(i + 1, seq[i:i + k]) for i in range(len(seq) - k + 1)
-            if all(c in "KRH" for c in seq[i:i + k])]
+            if all(c in allowed for c in seq[i:i + k])]
 
 
 def config(scn: Scenario) -> Dict[str, Any]:
@@ -65,6 +66,7 @@ def config(scn: Scenario) -> Dict[str, Any]:
         "hard_remove": [h for h in HARD_RULES if h in hard],
         "note_motifs": [m for m in NOTE_MOTIFS if m in notes],
         "polybasic_window": int(raw.get("polybasic_window", 5)),
+        "polybasic_chars": str(raw.get("polybasic_chars", "KRH")),
         "pi_range": raw.get("pi_range"),
         "note": raw.get("note", ""),
     }
@@ -147,7 +149,7 @@ def scan_sequence(seq: str, cfg: Dict[str, Any], *, wt: Optional[str], cys_expec
             cols["ox_mw"] = ",".join(str(p) for p in ox)
             notes.append(f"oxMW@{ox}")
     if "polybasic" in motifs:
-        pb = polybasic_sites(seq, k)
+        pb = polybasic_sites(seq, k, chars=cfg.get("polybasic_chars", "KRH"))
         if pb:
             cols["polybasic"] = ",".join(f"{p}{w}" for p, w in pb)
             notes.append(f"polybasic@{pb[:3]}")
