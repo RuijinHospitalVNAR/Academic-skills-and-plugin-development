@@ -130,11 +130,11 @@ def main() -> int:
         for pc in pdir.rglob("__pycache__"):
             errors.append(f"[{plugin}] __pycache__ directory present: {pc.relative_to(REPO_ROOT)}")
 
-        # Compile all python scripts
+        # Compile all python scripts in memory (no __pycache__ side effects)
         for py in sorted(pdir.rglob("*.py")):
             total_py += 1
             try:
-                py_compile.compile(str(py), doraise=True)
+                compile(py.read_text(encoding="utf-8", errors="replace"), str(py), "exec")
             except Exception as exc:
                 errors.append(f"[{plugin}] syntax error in {py.relative_to(REPO_ROOT)}: {exc}")
 
