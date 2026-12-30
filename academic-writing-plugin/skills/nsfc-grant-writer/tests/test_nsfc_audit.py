@@ -69,6 +69,35 @@ class TestNsfcAudit(unittest.TestCase):
             res = nsfc_audit.audit_text(ex.read_text(encoding="utf-8"), grant_type="youth-c")
             self.assertTrue(res["summary"]["passed_p0"], msg=str(res["findings"]))
 
+    def test_docx_direct_audit(self) -> None:
+        import tempfile
+        import zipfile
+        from xml.sax.saxutils import escape
+
+        paras = "".join(
+            f"<w:p><w:r><w:t>{escape(line)}</w:t></w:r></w:p>"
+            for line in VALID_DRAFT.splitlines()
+            if line.strip()
+        )
+        doc_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            f"<w:body>{paras}</w:body></w:document>"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            docx_path = pathlib.Path(td) / "draft.docx"
+            with zipfile.ZipFile(docx_path, "w") as zf:
+                zf.writestr("word/document.xml", doc_xml.encode("utf-8"))
+            text = nsfc_audit.load_draft_text(docx_path)
+            res = nsfc_audit.audit_text(text, grant_type="youth-c")
+            self.assertTrue(res["summary"]["passed_p0"], msg=str(res["findings"]))
+            self.assertEqual(nsfc_audit.main([str(docx_path), "--grant-type", "youth-c", "--json"]), 0)
+
+            bad_docx = pathlib.Path(td) / "corrupt.docx"
+            bad_docx.write_bytes(b"not a zip file")
+            with self.assertRaises(ValueError):
+                nsfc_audit.load_draft_text(bad_docx)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -51,10 +51,10 @@ license: MIT
 
 ## 5. 自动化形式自查脚本与示例
 
-本技能自带零依赖形式与文风预检脚本 [`scripts/nsfc_audit.py`](scripts/nsfc_audit.py)（检查 2026 官方固定提纲标题、400 字摘要上限、30 页篇幅估算、未核实占位符、夸大禁词与口语化表达）：
+本技能自带零依赖形式与文风预检脚本 [`scripts/nsfc_audit.py`](scripts/nsfc_audit.py)（**直接支持 `.docx` Word 官方模板原稿、`.md` 与 `.txt`**，检查 2026 官方固定提纲标题、400 字摘要上限、30 页篇幅估算、未核实占位符、夸大禁词与口语化表达）：
 
 ```bash
-python3 scripts/nsfc_audit.py <draft.md> --grant-type youth-c   # 或 general / talent / major
+python3 scripts/nsfc_audit.py <draft.docx|draft.md> --grant-type youth-c   # 或 general / talent / major
 python3 scripts/nsfc_audit.py examples/biomed-vhh-example.md --grant-type youth-c --json
 ```
 

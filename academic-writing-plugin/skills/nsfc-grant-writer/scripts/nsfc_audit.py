@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Zero-dependency NSFC 2026 proposal draft formal & style pre-submission auditor.
 
-Checks a Markdown or plain-text NSFC draft (面上 / 青C default outline) across two tracks:
+Supports Markdown (.md), plain text (.txt), and Word (.docx, via stdlib zipfile + XML).
+Checks an NSFC draft (面上 / 青C default outline) across two tracks:
   Track A (Formal / Policy risks - verify against current year NSFC official guide):
     - Presence of the 4 fixed 2026 top-level headings:
       （一）立项依据 / （二）研究内容 / （三）研究基础 / （四）其他需要说明的情况
@@ -23,6 +24,8 @@ import argparse
 import json
 import re
 import sys
+import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -196,9 +199,36 @@ def audit_text(text: str, *, grant_type: str = "general") -> dict[str, Any]:
     }
 
 
+def extract_docx_text(path: Path) -> str:
+    """Extract paragraph text from a .docx archive using only Python stdlib."""
+    w_ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    try:
+        with zipfile.ZipFile(path, "r") as zf:
+            if "word/document.xml" not in zf.namelist():
+                raise ValueError(f"非标准 .docx 文件（缺少 word/document.xml）: {path}")
+            xml_bytes = zf.read("word/document.xml")
+    except zipfile.BadZipFile as exc:
+        raise ValueError(f"无法解压 .docx 文件（可能损坏或为旧版 .doc）: {path}") from exc
+
+    root = ET.fromstring(xml_bytes)
+    paragraphs: list[str] = []
+    for p in root.iter(f"{w_ns}p"):
+        texts = [t.text for t in p.iter(f"{w_ns}t") if t.text]
+        line = "".join(texts).strip()
+        if line:
+            paragraphs.append(line)
+    return "\n".join(paragraphs)
+
+
+def load_draft_text(path: Path) -> str:
+    if path.suffix.lower() == ".docx":
+        return extract_docx_text(path)
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="NSFC 2026 申请书初稿双轨形式与文风自查脚本")
-    ap.add_argument("draft", type=Path, help="申请书 Markdown 或纯文本路径")
+    ap = argparse.ArgumentParser(description="NSFC 2026 申请书初稿双轨形式与文风自查脚本（支持 .docx / .md / .txt）")
+    ap.add_argument("draft", type=Path, help="申请书 .docx / .md / .txt 路径")
     ap.add_argument(
         "--grant-type",
         choices=["general", "youth-c", "talent", "major"],
@@ -212,7 +242,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[error] 文件不存在: {args.draft}", file=sys.stderr)
         return 1
 
-    text = args.draft.read_text(encoding="utf-8", errors="replace")
+    try:
+        text = load_draft_text(args.draft)
+    except ValueError as exc:
+        print(f"[error] {exc}", file=sys.stderr)
+        return 1
     result = audit_text(text, grant_type=args.grant_type)
 
     if args.as_json:
