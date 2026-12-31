@@ -145,7 +145,7 @@ python3 skills/target-hotspot-analysis/scripts/hotspots.py \
 
 没有突变数据时，编译和热点分析均省略对应参数。有坐标时，按 [`io.md`](io.md) 用 `--coords <目录>` 替换 `--contacts <表格>`，并使用新的输出目录。只有命令成功且本次 `audit.json` 完整时才接收结果。
 
-运行输出仍需人工审定：复制 [`decision-template.tsv`](decision-template.tsv)，按“位点 × 角色 × 配体背景”填写支持、反例、适用范围、反证实验和来源。脚本的接触统计不自动分配热点等级或淘汰标签。
+运行输出仍需人工审定：复制 [`decision-template.tsv`](decision-template.tsv)，按“位点 × 角色 × 配体背景”填写支持、反例、功能对照、建议用途、反证实验和来源。脚本的接触统计不自动分配热点等级或淘汰标签。
 
 人工审定后，使用 [`constraint-handoff.yaml`](constraint-handoff.yaml) 向下游传递约束。该交接保留决策引用、适用支架、配体背景、证据快照、反例和反证实验；默认只作注释或软约束，不因单个距离或接触频数自动生成全局硬门。
 
