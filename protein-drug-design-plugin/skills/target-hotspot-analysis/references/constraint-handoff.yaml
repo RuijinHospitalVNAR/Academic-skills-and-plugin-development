@@ -1,0 +1,90 @@
+# 热点决策 → 设计约束交接模板
+# 本文件是可填写模板，不代表任何靶点已经完成热点审定。
+# 一条 constraint 对应 decisions.tsv 中唯一“位点 × 角色 × 配体背景”决策行。
+
+schema_version: 1
+handoff_id: ""
+
+target:
+  name: ""
+  uniprot_id: ""
+  species: ""
+  construct_id: ""
+  reference_sequence_sha256: ""
+  numbering: uniprot          # uniprot | construct | auth；跨结构比较前必须完成映射
+
+design_goal:
+  modality: ""               # 如 VNAR、VHH、scFv、其他蛋白或配体
+  intended_function: unknown # binding_only | agonist | antagonist | subtype_selective | other | unknown
+  scaffold: ""
+  target_subtypes: []
+  anti_targets: []
+  assay_context: ""
+
+# 哈希必须来自本次实际交接文件；没有对应数据时留空，并在 evidence_gaps 中说明。
+evidence_snapshot:
+  panel_path: ""
+  panel_sha256: ""
+  mutations_path: ""
+  mutations_sha256: ""
+  contacts_path: ""
+  contacts_sha256: ""
+  audit_path: ""
+  audit_sha256: ""
+  decisions_path: ""
+  decisions_sha256: ""
+  analysis_date: ""
+
+constraints:
+  - constraint_id: ""        # 稳定且在本交接包内唯一；角色或适用背景改变时不得复用旧 ID
+
+    # 四元组必须精确定位 decisions.tsv 的一行，不能只引用残基号。
+    decision_ref:
+      target: ""
+      reference_site: ""
+      role: ""               # 定位 | 姿势假说 | 排斥风险 | 亚型识别 | 观察点 | 未决
+      ligand_context: ""
+
+    proposed_use: annotation # annotation | soft_constraint | hard_gate_candidate
+
+    applies_to:
+      scaffold: ""
+      ligand_context: ""
+      assay_context: ""
+
+    # 由人工根据决策行编写设计动作；不得自动把“接触”改写为“必须接触”。
+    design_instruction: ""
+
+    # 保留决策摘要以便审阅；完整证据仍以 decisions.tsv 和原始来源为准。
+    support: ""
+    counterexample: ""
+    functional_control: ""
+    falsification: ""
+    source: ""
+
+    review_status: unreviewed # unreviewed | reviewed | rejected
+
+    # 默认 false。只有同体系正负对照验证、独立复测且适用于当前支架时才可评估为 true。
+    hard_gate_eligible: false
+    validation_evidence: []
+
+# 未决和证据不足位点必须保留，不得因不能形成设计约束而静默删除。
+unresolved_sites:
+  - reference_site: ""
+    reason: ""
+    required_evidence: []
+
+evidence_gaps: []
+
+review:
+  reviewer: ""
+  reviewed_at: ""
+  numbering_verified: false
+  decision_links_verified: false
+  counterexamples_reviewed: false
+  comments: ""
+
+handoff:
+  status: draft              # draft | reviewed | rejected | superseded
+  design_ready: false        # 只有身份、编号、决策链接、证据快照和人工审阅全部通过才可改为 true
+  supersedes: ""
