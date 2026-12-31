@@ -227,10 +227,145 @@ class CompileDraftTests(unittest.TestCase):
                 writer.writeheader()
                 writer.writerow({"source_id": "S1", "doi": "10.0000/example"})
             out = root / "out"
-            c.compile_inputs(self.write_panel(root), out, source_registry_path=registry)
-            self.assertIn("source_registry", json.loads((out / "compile_audit.json").read_text())["inputs"])
+            audit = c.compile_inputs(self.write_panel(root), out, source_registry_path=registry)
+            self.assertIn("source_registry", audit["inputs"])
+            self.assertIn("source_registry.tsv", audit["outputs"])
+            self.assertTrue((out / "source_registry.tsv").is_file())
+            self.assertEqual(audit["source_registry"], {"rows": 1})
             with self.assertRaisesRegex(ValueError, "output exists"):
                 c.compile_inputs(root / "structure_panel.draft.json", out)
+
+    def test_conflicting_aliases_rejected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            bad_panel = json.loads(json.dumps(self.panel))
+            bad_panel["structures"][0]["ligand"] = "ligand-OTHER"
+            with self.assertRaisesRegex(ValueError, "conflicting alias"):
+                c.compile_inputs(self.write_panel(root, bad_panel), root / "out")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            ok_panel = json.loads(json.dumps(self.panel))
+            ok_panel["structures"][0]["ligand"] = "ligand-A"
+            c.compile_inputs(self.write_panel(root, ok_panel), root / "out")
+            cfg = h.config(root / "out" / "panel.json")
+            self.assertEqual(cfg["structures"][0]["ligand"], "ligand-A")
+
+    def test_duplicate_position_in_combination_variant_rejected(self):
+        row = dict(self.mutation, position="11/11", wt_aa="A/A", mut_aa="G/V")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with self.assertRaisesRegex(ValueError, "duplicate position"):
+                c.compile_inputs(self.write_panel(root), root / "out",
+                                 self.write_mutations(root, [row]))
+
+    def test_strict_mutations_validated_against_panel(self):
+        strict_base = {
+            "target": "TARGET_HUMAN", "variant": "A11G", "assay": "cAMP",
+            "ligand": "ligand-A", "wt_pEC50": "8.0", "mut_pEC50": "7.0",
+            "expression_pct": "98", "span_pct": "", "source": "10.0000/example#Table 1",
+        }
+        cases = [
+            ("WT mismatch", dict(strict_base, variant="C11G")),
+            ("duplicate position", dict(strict_base, variant="A11G/A11V")),
+            ("invalid variant", dict(strict_base, variant="not_a_variant")),
+        ]
+        for message, row in cases:
+            with self.subTest(message=message), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                mut_path = self.write_mutations(root, [row], fields=list(h.MUT))
+                with self.assertRaisesRegex(ValueError, message):
+                    c.compile_inputs(self.write_panel(root), root / "out", mut_path)
+
+    def test_numbering_identity_cross_check_rejected(self):
+        for field, bad_value in (("uniprot_id", "P99999"),
+                                 ("species", "mouse"),
+                                 ("construct_id", "construct-other")):
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                rows = [dict(row, **{field: bad_value}) for row in self.numbering]
+                with self.assertRaisesRegex(ValueError, f"{field} mismatch with panel draft"):
+                    c.compile_inputs(self.write_panel(root), root / "out",
+                                     numbering_map_path=self.write_numbering_map(root, rows))
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            panel_no_meta = json.loads(json.dumps(self.panel))
+            for key in ("uniprot_id", "species", "construct_id"):
+                panel_no_meta.pop(key, None)
+            rows = [self.numbering[0], dict(self.numbering[1], construct_id="construct-2")]
+            with self.assertRaisesRegex(ValueError, "inconsistent uniprot_id/species/construct_id"):
+                c.compile_inputs(self.write_panel(root, panel_no_meta), root / "out",
+                                 numbering_map_path=self.write_numbering_map(root, rows))
+
+    def test_numbering_missing_requires_blank_observed_aa(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            bad = dict(self.numbering[0], mapping_status="missing", observed_aa="A")
+            with self.assertRaisesRegex(ValueError, "missing mapping requires blank observed_aa"):
+                c.compile_inputs(self.write_panel(root), root / "out",
+                                 numbering_map_path=self.write_numbering_map(
+                                     root, [bad, self.numbering[1]]))
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            ok = dict(self.numbering[0], mapping_status="missing", observed_aa="")
+            audit = c.compile_inputs(self.write_panel(root), root / "out",
+                                     numbering_map_path=self.write_numbering_map(
+                                         root, [ok, self.numbering[1]]))
+            self.assertEqual(audit["numbering"]["status_counts"]["missing"], 1)
+
+    def test_numbering_unresolved_blocked_by_default_and_opt_in(self):
+        unresolved_row = dict(self.numbering[0], mapping_status="unresolved", observed_aa="")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            panel = self.write_panel(root)
+            numbering = self.write_numbering_map(root, [unresolved_row, self.numbering[1]])
+            with self.assertRaisesRegex(ValueError, "unresolved numbering row"):
+                c.compile_inputs(panel, root / "out", numbering_map_path=numbering)
+            self.assertFalse((root / "out").exists())
+
+            audit = c.compile_inputs(panel, root / "out_allowed",
+                                     numbering_map_path=numbering,
+                                     allow_unresolved_numbering=True)
+            self.assertEqual(audit["status"], "compiled_with_unresolved")
+            self.assertEqual(audit["numbering"]["status_counts"]["unresolved"], 1)
+
+            base_cmd = [sys.executable, str(ROOT / "scripts" / "compile_hotspot_inputs.py"),
+                        "--panel-draft", str(panel), "--numbering-map", str(numbering)]
+            self.assertEqual(
+                subprocess.run(base_cmd + ["--out", str(root / "cli_blocked")],
+                               capture_output=True).returncode, 2)
+            subprocess.run(base_cmd + ["--allow-unresolved-numbering",
+                                       "--out", str(root / "cli_ok")],
+                           check=True, capture_output=True)
+            cli_audit = json.loads((root / "cli_ok" / "compile_audit.json").read_text())
+            self.assertEqual(cli_audit["status"], "compiled_with_unresolved")
+
+    def test_source_registry_doi_validation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            registry = root / "source_registry.tsv"
+            with registry.open("w", encoding="utf-8", newline="") as handle:
+                writer = csv.DictWriter(handle, fieldnames=c.SOURCE_REGISTRY,
+                                        delimiter="\t", lineterminator="\n")
+                writer.writeheader()
+                writer.writerow({"source_id": "S1", "doi": ""})
+            with self.assertRaisesRegex(ValueError, "missing/invalid doi"):
+                c.compile_inputs(self.write_panel(root), root / "out",
+                                 source_registry_path=registry)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            registry = root / "source_registry.tsv"
+            with registry.open("w", encoding="utf-8", newline="") as handle:
+                writer = csv.DictWriter(handle, fieldnames=c.SOURCE_REGISTRY,
+                                        delimiter="\t", lineterminator="\n")
+                writer.writeheader()
+                writer.writerow({"source_id": "S1", "doi": "10.0000/other"})
+            with self.assertRaisesRegex(ValueError, "unregistered source DOI"):
+                c.compile_inputs(self.write_panel(root), root / "out",
+                                 self.write_mutations(root), source_registry_path=registry)
 
     def test_cli(self):
         with tempfile.TemporaryDirectory() as temporary:

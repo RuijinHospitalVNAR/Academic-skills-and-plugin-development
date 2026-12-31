@@ -39,6 +39,7 @@ PROVENANCE = (
 )
 AA = set("ACDEFGHIKLMNPQRSTVWY")
 POSITION = re.compile(r"[1-9]\d*")
+VARIANT_PART = re.compile(r"^([ACDEFGHIKLMNPQRSTVWY])([1-9]\d*)([ACDEFGHIKLMNPQRSTVWY])$")
 AUTHOR_RESIDUE = re.compile(r"-?\d+[A-Za-z]?")
 
 
@@ -72,9 +73,15 @@ def optional_text(row: dict[str, Any], key: str) -> str:
 
 def aliased_text(row: dict[str, Any], names: Iterable[str], label: str, *,
                  default: str | None = None) -> str:
+    present: list[tuple[str, str]] = []
     for name in names:
         if name in row:
-            return required_text(row, name, label)
+            present.append((name, required_text(row, name, label)))
+    if present:
+        values = {val for _, val in present}
+        require(len(values) == 1,
+                f"{label}: conflicting alias fields {'/'.join(k for k, _ in present)}")
+        return present[0][1]
     if default is not None:
         return default
     raise ValueError(f"{label}: missing {'/'.join(names)}")
@@ -146,21 +153,41 @@ def read_tsv(path: Path) -> tuple[list[str], list[dict[str, str]]]:
         return fields, rows
 
 
+def _validate_variant_parts(parts: list[tuple[str, str, str]], panel: dict[str, Any],
+                            context: str) -> str:
+    reference = {site[1:]: site[0] for site in panel["sites"]}
+    seen_positions: set[str] = set()
+    formatted: list[str] = []
+    for position, wt, mut in parts:
+        require(POSITION.fullmatch(position) and wt in AA and mut in AA and wt != mut,
+                f"{context}: invalid position or amino acid")
+        require(position not in seen_positions,
+                f"{context}: duplicate position {position} in combination variant")
+        seen_positions.add(position)
+        require(position not in reference or reference[position] == wt,
+                f"{context}: WT mismatch at {wt}{position}")
+        formatted.append(f"{wt}{position}{mut}")
+    return "/".join(formatted)
+
+
 def variant_from_draft(row: dict[str, str], panel: dict[str, Any], line_number: int) -> str:
     positions = row["position"].split("/")
     wts = row["wt_aa"].upper().split("/")
     muts = row["mut_aa"].upper().split("/")
     require(len(positions) == len(wts) == len(muts) and positions,
             f"mutations.draft.tsv:{line_number}: inconsistent combination variant")
-    reference = {site[1:]: site[0] for site in panel["sites"]}
-    parts = []
-    for position, wt, mut in zip(positions, wts, muts):
-        require(POSITION.fullmatch(position) and wt in AA and mut in AA and wt != mut,
-                f"mutations.draft.tsv:{line_number}: invalid position or amino acid")
-        require(position not in reference or reference[position] == wt,
-                f"mutations.draft.tsv:{line_number}: WT mismatch at {wt}{position}")
-        parts.append(f"{wt}{position}{mut}")
-    return "/".join(parts)
+    return _validate_variant_parts(list(zip(positions, wts, muts)), panel,
+                                   f"mutations.draft.tsv:{line_number}")
+
+
+def validate_strict_variant(variant: str, panel: dict[str, Any], context: str) -> None:
+    raw_parts = variant.split("/")
+    parsed: list[tuple[str, str, str]] = []
+    for part in raw_parts:
+        match = VARIANT_PART.fullmatch(part)
+        require(match is not None, f"{context}: invalid variant {variant}")
+        parsed.append((match.group(2), match.group(1), match.group(3)))
+    _validate_variant_parts(parsed, panel, context)
 
 
 def compile_mutations(path: Path, panel: dict[str, Any]) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
@@ -168,7 +195,8 @@ def compile_mutations(path: Path, panel: dict[str, Any]) -> tuple[list[dict[str,
     if fields == list(h.MUT):
         rows = draft_rows
         provenance = []
-        for row in rows:
+        for line_number, row in enumerate(rows, 2):
+            validate_strict_variant(row["variant"], panel, f"{path.name}:{line_number}")
             source_doi, _, figure_or_table = row["source"].partition("#")
             provenance.append({
                 "record_type": "mutation",
@@ -223,16 +251,20 @@ def compile_mutations(path: Path, panel: dict[str, Any]) -> tuple[list[dict[str,
     return rows, provenance
 
 
-def compile_numbering_map(path: Path, panel: dict[str, Any]) -> list[dict[str, str]]:
+def compile_numbering_map(path: Path, panel: dict[str, Any],
+                          structure_provenance: list[dict[str, str]] | None = None,
+                          *, allow_unresolved: bool = False) -> list[dict[str, str]]:
     """Validate an explicit reference-to-author numbering cross-check table."""
     fields, draft_rows = read_tsv(path)
     require(fields == list(NUMBERING_MAP), f"{path.name}: bad numbering map header")
     structures = {structure["id"]: structure for structure in panel["structures"]}
     require(len(structures) == len(panel["structures"]),
             f"{path.name}: duplicate structure id in panel")
+    prov_by_id = {row["record_id"]: row for row in (structure_provenance or [])}
     sites = set(panel["sites"])
     expected = {(structure["id"], site) for structure in panel["structures"] for site in panel["sites"]}
     seen: set[tuple[str, str]] = set()
+    identity_by_structure: dict[str, tuple[str, str, str]] = {}
     rows: list[dict[str, str]] = []
 
     for line_number, row in enumerate(draft_rows, 2):
@@ -252,6 +284,18 @@ def compile_numbering_map(path: Path, panel: dict[str, Any]) -> list[dict[str, s
         require(row["reference_aa"] == reference_site[0],
                 f"{context}: reference_aa mismatch at {reference_site}")
         require(row["target"] == structure["target"], f"{context}: target mismatch")
+
+        # Cross-check structure identity fields within numbering_map and against panel draft metadata.
+        ident = (row["uniprot_id"], row["species"], row["construct_id"])
+        prev_ident = identity_by_structure.setdefault(structure_id, ident)
+        require(prev_ident == ident,
+                f"{context}: inconsistent uniprot_id/species/construct_id for {structure_id}")
+        prov = prov_by_id.get(structure_id)
+        if prov is not None:
+            for field in ("uniprot_id", "species", "construct_id"):
+                if prov.get(field):
+                    require(row[field] == prov[field],
+                            f"{context}: {field} mismatch with panel draft; expected {prov[field]}")
 
         require("chain" in structure, f"{context}: panel chain missing; cannot verify author_chain")
         require(row["author_chain"] == structure["chain"], f"{context}: author_chain mismatch")
@@ -273,6 +317,9 @@ def compile_numbering_map(path: Path, panel: dict[str, Any]) -> list[dict[str, s
         elif status == "substituted":
             require(observed_aa in AA and observed_aa != row["reference_aa"],
                     f"{context}: substituted mapping requires a different standard observed_aa")
+        elif status == "missing":
+            require(observed_aa == "",
+                    f"{context}: missing mapping requires blank observed_aa")
         else:
             require(not observed_aa or observed_aa in AA,
                     f"{context}: invalid observed_aa")
@@ -287,7 +334,32 @@ def compile_numbering_map(path: Path, panel: dict[str, Any]) -> list[dict[str, s
         examples = ", ".join(f"{structure_id}/{site}" for structure_id, site in missing[:5])
         require(False, f"{path.name}: incomplete numbering coverage: missing {len(missing)} "
                        f"structure/site rows; examples: {examples}")
+
+    unresolved = [f"{r['structure_id']}/{r['reference_site']}" for r in rows if r["mapping_status"] == "unresolved"]
+    if unresolved and not allow_unresolved:
+        examples = ", ".join(unresolved[:5])
+        require(False, f"{path.name}: {len(unresolved)} unresolved numbering row(s) ({examples}); "
+                       f"resolve before compiling or pass --allow-unresolved-numbering explicitly")
     return rows
+
+
+def compile_source_registry(path: Path, provenance: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Validate source_registry.tsv and cross-check every referenced non-empty DOI."""
+    fields, registry = read_tsv(path)
+    require(fields == list(SOURCE_REGISTRY), f"{path.name}: bad source registry header")
+    ids: list[str] = []
+    registered_dois: set[str] = set()
+    for line_number, row in enumerate(registry, 2):
+        context = f"{path.name}:{line_number}"
+        ids.append(required_text(row, "source_id", context))
+        registered_dois.add(required_text(row, "doi", context))
+    require(len(ids) == len(set(ids)), f"{path.name}: duplicate source_id")
+
+    referenced_dois = sorted({row["source_doi"] for row in provenance if row.get("source_doi")})
+    unregistered = [doi for doi in referenced_dois if doi not in registered_dois]
+    require(not unregistered,
+            f"{path.name}: unregistered source DOI(s) referenced in draft inputs: {', '.join(unregistered[:5])}")
+    return registry
 
 
 def write_json(path: Path, value: dict[str, Any]) -> None:
@@ -297,21 +369,24 @@ def write_json(path: Path, value: dict[str, Any]) -> None:
 
 def compile_inputs(panel_path: Path, out: Path, mutations_path: Path | None = None,
                    source_registry_path: Path | None = None,
-                   numbering_map_path: Path | None = None) -> dict[str, Any]:
+                   numbering_map_path: Path | None = None,
+                   *, allow_unresolved_numbering: bool = False) -> dict[str, Any]:
     require(not out.exists(), f"output exists: {out}")
     panel, structure_provenance = compile_panel(panel_path)
     mutation_rows: list[dict[str, str]] = []
     mutation_provenance: list[dict[str, str]] = []
     if mutations_path is not None:
         mutation_rows, mutation_provenance = compile_mutations(mutations_path, panel)
+    provenance = structure_provenance + mutation_provenance
+    registry_rows: list[dict[str, str]] = []
     if source_registry_path is not None:
-        fields, registry = read_tsv(source_registry_path)
-        require(fields == list(SOURCE_REGISTRY), f"{source_registry_path.name}: bad source registry header")
-        ids = [required_text(row, "source_id", source_registry_path.name) for row in registry]
-        require(len(ids) == len(set(ids)), f"{source_registry_path.name}: duplicate source_id")
+        registry_rows = compile_source_registry(source_registry_path, provenance)
     numbering_rows: list[dict[str, str]] = []
     if numbering_map_path is not None:
-        numbering_rows = compile_numbering_map(numbering_map_path, panel)
+        numbering_rows = compile_numbering_map(
+            numbering_map_path, panel, structure_provenance,
+            allow_unresolved=allow_unresolved_numbering,
+        )
 
     # Validate with the real runtime parser before creating the final output directory.
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -324,9 +399,10 @@ def compile_inputs(panel_path: Path, out: Path, mutations_path: Path | None = No
     write_json(out / "panel.json", panel)
     if mutations_path is not None:
         h.write(out / "mutations.tsv", h.MUT, mutation_rows)
+    if source_registry_path is not None:
+        h.write(out / "source_registry.tsv", SOURCE_REGISTRY, registry_rows)
     if numbering_map_path is not None:
         h.write(out / "numbering_validation.tsv", NUMBERING_MAP, numbering_rows)
-    provenance = structure_provenance + mutation_provenance
     h.write(out / "provenance_map.tsv", PROVENANCE, provenance)
 
     inputs = {"panel_draft": sha(panel_path)}
@@ -337,7 +413,8 @@ def compile_inputs(panel_path: Path, out: Path, mutations_path: Path | None = No
     if numbering_map_path is not None:
         inputs["numbering_map"] = sha(numbering_map_path)
     outputs = {path.name: sha(path) for path in sorted(out.glob("*")) if path.is_file()}
-    audit = {
+    has_unresolved = any(row["mapping_status"] == "unresolved" for row in numbering_rows)
+    audit: dict[str, Any] = {
         "schema_version": 1,
         "policy": "field compilation only; no hotspot ranking or experimental inference",
         "inputs": inputs,
@@ -348,8 +425,10 @@ def compile_inputs(panel_path: Path, out: Path, mutations_path: Path | None = No
             "mutations": len(mutation_rows),
             "provenance_records": len(provenance),
         },
-        "status": "compiled",
+        "status": "compiled_with_unresolved" if has_unresolved else "compiled",
     }
+    if source_registry_path is not None:
+        audit["source_registry"] = {"rows": len(registry_rows)}
     if numbering_map_path is not None:
         audit["numbering"] = {
             "rows": len(numbering_rows),
@@ -368,11 +447,15 @@ def main() -> None:
     parser.add_argument("--mutations-draft", type=Path)
     parser.add_argument("--source-registry", type=Path)
     parser.add_argument("--numbering-map", type=Path)
+    parser.add_argument("--allow-unresolved-numbering", action="store_true",
+                        help="allow compilation when numbering_map.tsv contains unresolved rows "
+                             "(marks audit status as compiled_with_unresolved)")
     parser.add_argument("--out", required=True, type=Path, help="new output directory")
     args = parser.parse_args()
     try:
         audit = compile_inputs(args.panel_draft, args.out, args.mutations_draft,
-                               args.source_registry, args.numbering_map)
+                               args.source_registry, args.numbering_map,
+                               allow_unresolved_numbering=args.allow_unresolved_numbering)
     except (ValueError, TypeError, OSError, KeyError, ImportError, RuntimeError,
             AttributeError, OverflowError, csv.Error, json.JSONDecodeError) as error:
         parser.error(str(error))

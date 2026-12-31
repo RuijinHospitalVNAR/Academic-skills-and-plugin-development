@@ -110,10 +110,11 @@ target	uniprot_id	species	construct_id	structure_id	reference_site	reference_aa	
 ```
 
 - 每行对应一个“结构 × 位点”，必须完整覆盖面板中的全部组合，不得重复或静默补全；`structure_id` 必须存在，`reference_site` 必须属于运行面板；
-- `target` 必须与对应结构一致；`reference_aa` 必须与 `reference_site` 的参考氨基酸一致；`author_chain` 必须与面板链一致，面板缺链时无法通过核验；
+- `target` 必须与对应结构一致；同一结构在各行的 `uniprot_id`、`species`、`construct_id` 必须自洽，且与结构面板草案中提供的身份字段一致；`reference_aa` 必须与 `reference_site` 的参考氨基酸一致；`author_chain` 必须与面板链一致，面板缺链时无法通过核验；
 - `author_residue_id` 使用字符串，允许负号和单字母插入码，并与面板 `map` 中的作者编号完全一致；未显式配置映射时，编译器只按面板既有规则使用参考残基号；
-- `mapping_status` 只允许 `verified`、`substituted`、`missing`、`unresolved`。`verified` 要求 `observed_aa == reference_aa`；`substituted` 要求观察氨基酸为不同的标准氨基酸，替换位点不得伪装成 WT；`missing` 和 `unresolved` 的观察氨基酸可留空，非空时必须合法；
-- 身份字段和 `evidence` 不得为空，`notes` 可空。编号、链、氨基酸、状态或覆盖范围冲突均直接拒绝，不能靠自由文本备注绕过；
+- `mapping_status` 只允许 `verified`、`substituted`、`missing`、`unresolved`。`verified` 要求 `observed_aa == reference_aa`；`substituted` 要求观察氨基酸为不同的标准氨基酸，替换位点不得伪装成 WT；`missing` 要求 `observed_aa` 留空；`unresolved` 默认阻断编译（需先补齐核验，或显式加 `--allow-unresolved-numbering` 并将审计状态标为 `compiled_with_unresolved`）；
+- 身份字段和 `evidence` 不得为空，`notes` 可空。编号、链、身份、氨基酸、状态、别名冲突或覆盖范围冲突均直接拒绝，不能靠自由文本备注绕过；
+- 提供 `--source-registry` 时，每条来源必须含非空 `source_id` 与 `doi`，且结构面板与突变草案中引用的非空 DOI 必须均已在该登记表中出现；规范化副本随 `provenance_map.tsv` 一并写入输出目录；
 - 同源蛋白先做序列／结构对齐，再连接等价位点；禁止仅凭相同序号比较不同亚型。
 
 编译成功后生成规范化的 `numbering_validation.tsv`；`compile_audit.json` 记录原编号表哈希、总行数及四种状态的数量。该文件只证明交叉检查通过，不代替原文或坐标中的人工生物学核验。
@@ -131,7 +132,7 @@ python3 skills/target-hotspot-analysis/scripts/compile_hotspot_inputs.py \
   --out compiled_hotspot_inputs
 ```
 
-编译器输出严格的 `panel.json`、可选的 `mutations.tsv` 和 `numbering_validation.tsv`，以及 `provenance_map.tsv` 和 `compile_audit.json`。来源、分辨率、原始位点字段、亲和力及备注保留在来源映射中；输入哈希、输出哈希和记录数写入编译审计。已经符合运行 Schema 的 MC4R 风格文件也可作为编译器输入，用于兼容性检查和规范化；未提供 `--numbering-map` 时保持原有行为，不生成编号核验结果。
+编译器输出严格的 `panel.json`、可选的 `mutations.tsv`、`source_registry.tsv` 和 `numbering_validation.tsv`，以及 `provenance_map.tsv` 和 `compile_audit.json`。来源、分辨率、原始位点字段、亲和力及备注保留在来源映射中；输入哈希、输出哈希和记录数写入编译审计。已经符合运行 Schema 的 MC4R 风格文件也可作为编译器输入，用于兼容性检查和规范化；未提供 `--numbering-map` 时保持原有行为，不生成编号核验结果。
 
 编译及人工复核完成后，执行描述性热点分析：
 
